@@ -268,6 +268,36 @@ describe("reportFailure", () => {
     expect(messages).toEqual(["a: an Error", 'b: {"code":12,"reason":"no"}']);
   });
 
+  it("does not report the registry's not-published refusal", async () => {
+    const { reportFailure, sdk } = await started();
+
+    reportFailure(
+      "install_plugin_from_registry",
+      "This plugin has not been published yet. Install it from a .orivo-plugin file.",
+    );
+
+    expect(sdk.captureException).not.toHaveBeenCalled();
+  });
+
+  it("still reports other failures of that command", async () => {
+    const { reportFailure, sdk } = await started();
+
+    reportFailure("install_plugin_from_registry", "The plugin could not be downloaded.");
+
+    expect(sdk.captureException).toHaveBeenCalledTimes(1);
+  });
+
+  it("still reports that sentence from another command", async () => {
+    const { reportFailure, sdk } = await started();
+
+    reportFailure(
+      "install_plugin",
+      "This plugin has not been published yet. Install it from a .orivo-plugin file.",
+    );
+
+    expect(sdk.captureException).toHaveBeenCalledTimes(1);
+  });
+
   it("holds a failure that happens before the SDK arrives, with its tags", async () => {
     const { initErrorReporting, reportFailure } = await freshModule();
     const sdk = fakeSdk();

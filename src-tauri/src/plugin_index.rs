@@ -708,6 +708,11 @@ pub async fn refresh_index(
 /// signature the installer checks next — see [`PackageIntegrity::ReleaseSigned`].
 ///
 /// `on_progress` receives the bytes read and, when known, the total.
+/// Shown to the player as is. `src/sentry.ts` matches this exact text to keep
+/// the refusal out of crash reports, so change both together.
+const NOT_PUBLISHED_MESSAGE: &str =
+    "This plugin has not been published yet. Install it from a .orivo-plugin file.";
+
 pub async fn download_entry(
     entry: &IndexEntry,
     cancelled: &AtomicBool,
@@ -727,10 +732,7 @@ pub async fn download_entry(
         // release has not been published yet. Saying so is the difference
         // between a user retrying forever and a user reaching for sideload.
         return Err(match (response.status().as_u16(), &entry.integrity) {
-            (404, PackageIntegrity::Pinned { .. }) => {
-                "This plugin has not been published yet. Install it from a .orivo-plugin file."
-                    .to_string()
-            }
+            (404, PackageIntegrity::Pinned { .. }) => NOT_PUBLISHED_MESSAGE.to_string(),
             // The release exists — GitHub named it as the latest — but carries
             // no package under the name Orivo builds for it.
             (404, PackageIntegrity::ReleaseSigned) => {
@@ -901,6 +903,15 @@ fn epoch_ms() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn not_published_message_matches_the_frontend_filter() {
+        // src/sentry.ts compares against this text to skip the report.
+        assert_eq!(
+            NOT_PUBLISHED_MESSAGE,
+            "This plugin has not been published yet. Install it from a .orivo-plugin file."
+        );
+    }
     use ed25519_dalek::{Signer, SigningKey};
     use std::sync::atomic::AtomicU64;
     use std::time::UNIX_EPOCH as EPOCH;
