@@ -361,6 +361,29 @@ describe("createQuikyController", () => {
   });
 });
 
+describe("searching the Quiky hub", () => {
+  async function loaded(searchable: boolean) {
+    const search = vi.fn(async () => [title({ slug: "found", title: "Found" })]);
+    const fake = createFakeQuiky({ getStatus: async () => status({ searchable }) });
+    const controller = createQuikyController({ ...fake.client, search });
+    await controller.load(liveSignal());
+    return { controller, search };
+  }
+
+  it("never calls the host when the status is not searchable", async () => {
+    const { controller, search } = await loaded(false);
+    await expect(controller.search("found", liveSignal())).resolves.toEqual([]);
+    expect(search).not.toHaveBeenCalled();
+  });
+
+  it("calls the host when the status is searchable", async () => {
+    const { controller, search } = await loaded(true);
+    const results = await controller.search("found", liveSignal());
+    expect(search).toHaveBeenCalledTimes(1);
+    expect(results.map((r) => r.slug)).toEqual(["found"]);
+  });
+});
+
 describe("an absent Quiky plugin", () => {
   it("yields an unavailable status with no titles when getStatus throws", async () => {
     const fake = createFakeQuiky({

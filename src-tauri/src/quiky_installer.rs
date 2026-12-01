@@ -520,7 +520,7 @@ pub async fn get_quiky_status(
             .collect::<Vec<_>>();
         QuikyStatusView {
             available: true,
-            searchable: load_provider(&plugin).is_some(),
+            searchable: is_searchable(search_supported(), load_provider(&plugin).is_some()),
             plugin_name: plugin.name,
             version: plugin.version,
             message: if titles.is_empty() {
@@ -533,6 +533,17 @@ pub async fn get_quiky_status(
     })
     .await
     .map_err(|_| "The installer plugin could not be read.".to_string())
+}
+
+/// The hub scraper only exists on macOS; `search_quiky` refuses elsewhere.
+fn search_supported() -> bool {
+    cfg!(target_os = "macos")
+}
+
+/// What the status announces: the UI must never offer a search the host
+/// would refuse, so the platform gates the plugin's own declaration.
+fn is_searchable(platform_supported: bool, has_provider: bool) -> bool {
+    platform_supported && has_provider
 }
 
 /// Search the plugin's declared source and return opaque catalogue entries.
@@ -1934,6 +1945,14 @@ fn directory_bytes(path: &Path) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn search_is_not_announced_where_the_host_cannot_run_it() {
+        assert!(!is_searchable(false, true));
+        assert!(!is_searchable(true, false));
+        assert!(is_searchable(true, true));
+        assert_eq!(search_supported(), cfg!(target_os = "macos"));
+    }
 
     /// The plugin lives in its own project and is installed as a package, so
     /// the host suite looks for a checked-out build and skips when there is
