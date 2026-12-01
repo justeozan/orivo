@@ -307,6 +307,16 @@ describe("reportFailure", () => {
     expect(sdk.captureException).not.toHaveBeenCalled();
   });
 
+  it("does not report a deleted iPhone app's refusal, whatever the title", async () => {
+    const { reportFailure, sdk } = await started();
+
+    for (const title of ["Thronefall", "Pokémon: Café (Édition)", "A"]) {
+      reportFailure("launch_game", `${title} is no longer on this device. Press Install to get it again.`);
+    }
+
+    expect(sdk.captureException).not.toHaveBeenCalled();
+  });
+
   it("still reports other failures of fetch_game_artwork", async () => {
     const { reportFailure, sdk } = await started();
 
@@ -315,10 +325,26 @@ describe("reportFailure", () => {
     expect(sdk.captureException).toHaveBeenCalledTimes(1);
   });
 
+  it("still reports other failures of launch_game", async () => {
+    const { reportFailure, sdk } = await started();
+
+    reportFailure("launch_game", "Thronefall could not be opened.");
+
+    expect(sdk.captureException).toHaveBeenCalledTimes(1);
+  });
+
   it("still reports the missing-cover sentence from another command", async () => {
     const { reportFailure, sdk } = await started();
 
     reportFailure("set_game_cover", "No cover art was found for \u201cX\u201d.");
+
+    expect(sdk.captureException).toHaveBeenCalledTimes(1);
+  });
+
+  it("still reports the deleted-app text from another command", async () => {
+    const { reportFailure, sdk } = await started();
+
+    reportFailure("install_game", "Thronefall is no longer on this device. Press Install to get it again.");
 
     expect(sdk.captureException).toHaveBeenCalledTimes(1);
   });

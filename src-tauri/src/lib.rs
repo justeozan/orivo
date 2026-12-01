@@ -113,6 +113,10 @@ use tauri::{
     webview::{NewWindowFeatures, NewWindowResponse, PageLoadEvent},
 };
 
+/// What follows the game's title when its iPhone app was deleted. src/sentry.ts
+/// matches this suffix to skip the report: the player is told on the card and
+/// it goes back to Install, so nothing is broken. Change both together.
+const NOT_ON_DEVICE_SUFFIX: &str = "is no longer on this device. Press Install to get it again.";
 const CATALOG_FILE: &str = "catalog.json";
 /// Enough distinct backups of one source schema to survive repeated recovery
 /// attempts without letting a loop fill the data directory.
@@ -8589,7 +8593,7 @@ async fn launch_game_inner(
             if !opened {
                 // Deleted since: the card goes back to Install.
                 ios_app::forget(&game.id);
-                return Err(format!("{title} is no longer on this device. Press Install to get it again."));
+                return Err(format!("{title} {NOT_ON_DEVICE_SUFFIX}"));
             }
             return Ok(LaunchResult {
                 status: format!("Opening {title}"),
@@ -10838,6 +10842,15 @@ pub(crate) mod tests {
         assert_eq!(
             no_artwork_message("Death Road to Canada-3611"),
             "No cover art was found for \u{201c}Death Road to Canada-3611\u{201d}."
+        );
+    }
+
+    #[test]
+    fn not_on_device_suffix_matches_the_frontend_filter() {
+        // src/sentry.ts compares against this text to skip the report.
+        assert_eq!(
+            NOT_ON_DEVICE_SUFFIX,
+            "is no longer on this device. Press Install to get it again."
         );
     }
 
