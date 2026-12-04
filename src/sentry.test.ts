@@ -287,6 +287,31 @@ describe("reportFailure", () => {
     expect(sdk.captureException).toHaveBeenCalledTimes(1);
   });
 
+  it("does not report a missing cover, whatever the game's title", async () => {
+    const { reportFailure, sdk } = await started();
+
+    reportFailure("fetch_game_artwork", "No cover art was found for “PRAGMATA-3361”.");
+    reportFailure("fetch_game_artwork", 'No cover art was found for “"Odd" Game”.');
+
+    expect(sdk.captureException).not.toHaveBeenCalled();
+  });
+
+  it("still reports other failures of fetch_game_artwork", async () => {
+    const { reportFailure, sdk } = await started();
+
+    reportFailure("fetch_game_artwork", "The located artwork came from an untrusted source.");
+
+    expect(sdk.captureException).toHaveBeenCalledTimes(1);
+  });
+
+  it("still reports the missing-cover sentence from another command", async () => {
+    const { reportFailure, sdk } = await started();
+
+    reportFailure("other_command", "No cover art was found for “PRAGMATA-3361”.");
+
+    expect(sdk.captureException).toHaveBeenCalledTimes(1);
+  });
+
   it("still reports that sentence from another command", async () => {
     const { reportFailure, sdk } = await started();
 

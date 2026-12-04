@@ -70,6 +70,18 @@ const EXPECTED_REFUSALS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   ],
 ]);
 
+/**
+ * Refusals whose text carries the game's title, so no exact message can name
+ * them: matched on source and opening words. Same reasoning as above — the UI
+ * already tells the player; any other failure of the command is still reported.
+ *
+ * The prefix is `NO_ARTWORK_PREFIX` in src-tauri/src/lib.rs, locked there by a
+ * test; change both together.
+ */
+const EXPECTED_REFUSAL_PREFIXES: ReadonlyMap<string, string> = new Map([
+  ["fetch_game_artwork", "No cover art was found for "],
+]);
+
 /** What `captureException` takes as its second argument, in the part Orivo uses. */
 interface CaptureScope {
   extra?: Record<string, unknown>;
@@ -345,6 +357,8 @@ export function reportFailure(source: string, error: unknown): void {
 
   const message = describe(error);
   if (EXPECTED_REFUSALS.get(source)?.has(message)) return;
+  const prefix = EXPECTED_REFUSAL_PREFIXES.get(source);
+  if (prefix !== undefined && message.startsWith(prefix)) return;
   const fingerprint = [source, fingerprintOf(message)];
   const key = fingerprint.join("\n");
   if (reportedFailures.has(key) || reportedFailures.size >= MAX_FAILURE_KINDS) return;

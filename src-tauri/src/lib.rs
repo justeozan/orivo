@@ -125,6 +125,10 @@ const GAME_STATE_FILE: &str = "game-state.json";
 /// WebView simply asks for the next window when it needs more.
 const MAX_MEDIA_RANGE_CHUNK_BYTES: u64 = 8 * 1_024 * 1_024;
 const MEDIA_MAGIC_PROBE_BYTES: usize = 16;
+/// How `fetch_game_artwork` opens its "no art for this title" refusal. The
+/// title follows, so src/sentry.ts matches on this prefix to skip the report;
+/// change both together.
+const NO_ARTWORK_PREFIX: &str = "No cover art was found for ";
 const WINE_PREFIXES_DIRECTORY: &str = "wine-prefixes";
 /// The single Orivo-managed Wine profile that every local Windows `.exe` game
 /// is associated with automatically. It is provisioned without the setup
@@ -5704,7 +5708,7 @@ async fn fetch_game_artwork(
     let url = wallpaper
         .top_artwork_url(&title)
         .await
-        .ok_or_else(|| format!("No cover art was found for \u{201c}{title}\u{201d}."))?;
+        .ok_or_else(|| format!("{NO_ARTWORK_PREFIX}\u{201c}{title}\u{201d}."))?;
     // Only Steam's own CDNs are trusted for a background download.
     let trusted = ["steamstatic.com", "steampowered.com", "akamai"];
     if !trusted.iter().any(|host| url.contains(host)) {
@@ -10822,6 +10826,12 @@ fn bundled_artwork_for_title(title: &str) -> Option<&'static BundledArtwork> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn no_artwork_prefix_matches_the_frontend_filter() {
+        // src/sentry.ts skips the report on this prefix.
+        assert_eq!(NO_ARTWORK_PREFIX, "No cover art was found for ");
+    }
 
     /// The Library's Source mode files a game by the runner it starts through,
     /// and its Platform mode by the console it is for. Both come out of the
