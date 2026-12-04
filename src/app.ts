@@ -1,4 +1,5 @@
 import { getVersion } from "@tauri-apps/api/app";
+import { runArtworkQueue } from "./artwork-queue";
 import { invoke } from "./host";
 import { listen } from "@tauri-apps/api/event";
 import type {
@@ -2510,24 +2511,13 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
     }
   };
 
-  /**
-   * Artwork for freshly added cards, a few lookups at a time so a folder of
-   * fifty shortcuts does not fire fifty requests at once. Best-effort: a game
-   * with no online match keeps its placeholder.
-   */
+  /** Artwork for freshly added cards; see `runArtworkQueue`. */
   const fetchArtworkFor = (gameIds: string[], selectId?: string): void => {
-    const queue = [...gameIds];
-    const worker = async (): Promise<void> => {
-      for (let gameId = queue.shift(); gameId; gameId = queue.shift()) {
-        try {
-          await invoke("fetch_game_artwork", { gameId, force: false });
-          await refreshLibrary(selectId);
-        } catch {
-          // Nothing found for this one; the next still gets its turn.
-        }
-      }
-    };
-    for (let index = 0; index < Math.min(3, queue.length); index += 1) void worker();
+    runArtworkQueue(
+      gameIds,
+      (gameId) => invoke<boolean>("fetch_game_artwork", { gameId, force: false }),
+      () => refreshLibrary(selectId),
+    );
   };
 
   const loadGameFolders = async (): Promise<void> => {

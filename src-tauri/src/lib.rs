@@ -5679,7 +5679,7 @@ async fn fetch_game_artwork(
     wallpaper: State<'_, wallpaper_search::WallpaperSearchService>,
     game_id: String,
     force: bool,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let (title, has_art) = {
         let catalog = state
             .catalog
@@ -5699,12 +5699,12 @@ async fn fetch_game_artwork(
     // already found local art keeps it. The detail page's explicit "Search
     // cover & images" passes `force = true` to re-run and replace.
     if has_art && !force {
-        return Ok(());
+        return Ok(false);
     }
-    let url = wallpaper
-        .top_artwork_url(&title)
-        .await
-        .ok_or_else(|| format!("No cover art was found for \u{201c}{title}\u{201d}."))?;
+    let found = wallpaper.top_artwork_url(&title).await;
+    let Some(url) = artwork_lookup_outcome(found, &title, force)? else {
+        return Ok(false);
+    };
     // Only Steam's own CDNs are trusted for a background download.
     let trusted = ["steamstatic.com", "steampowered.com", "akamai"];
     if !trusted.iter().any(|host| url.contains(host)) {
@@ -5759,7 +5759,22 @@ async fn fetch_game_artwork(
             .map_err(|_| "The game catalog is temporarily unavailable".to_string())?;
         *catalog = next_catalog;
     }
-    Ok(())
+    Ok(true)
+}
+
+/// "No match online" is a normal result for the background pass (a raw folder
+/// title rarely matches), so it is `Ok(None)` and never reaches Sentry; only the
+/// explicit `force` action reports it, so the user still gets feedback.
+fn artwork_lookup_outcome(
+    found: Option<String>,
+    title: &str,
+    force: bool,
+) -> Result<Option<String>, String> {
+    match found {
+        Some(url) => Ok(Some(url)),
+        None if force => Err(format!("No cover art was found for \u{201c}{title}\u{201d}.")),
+        None => Ok(None),
+    }
 }
 
 /// Refill every artwork role from a reliable, high-resolution source.
@@ -10822,6 +10837,17 @@ fn bundled_artwork_for_title(title: &str) -> Option<&'static BundledArtwork> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn artwork_lookup_without_match_is_silent_unless_forced() {
+        assert_eq!(artwork_lookup_outcome(None, "Game-1", false), Ok(None));
+        let forced = artwork_lookup_outcome(None, "Game-1", true).unwrap_err();
+        assert!(forced.contains("Game-1"));
+        assert_eq!(
+            artwork_lookup_outcome(Some("u".into()), "Game-1", false),
+            Ok(Some("u".to_string()))
+        );
+    }
 
     /// The Library's Source mode files a game by the runner it starts through,
     /// and its Platform mode by the console it is for. Both come out of the
