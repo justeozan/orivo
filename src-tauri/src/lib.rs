@@ -5668,6 +5668,16 @@ fn is_games_folder_card(app: &AppHandle, game: &Game) -> bool {
     })
 }
 
+/// Start of the refusal `fetch_game_artwork` gives when Steam has no cover. The
+/// game's title follows, so the frontend (`EXPECTED_REFUSAL_PREFIXES` in
+/// src/sentry.ts) filters it by prefix instead of reporting one issue per game;
+/// change both together.
+const NO_COVER_ART_PREFIX: &str = "No cover art was found for ";
+
+fn no_cover_art_message(title: &str) -> String {
+    format!("{NO_COVER_ART_PREFIX}\u{201c}{title}\u{201d}.")
+}
+
 /// Download best-effort cover/hero art for a game via the keyless Steam Store
 /// and persist it onto the catalog record, so both the library card and the
 /// detail hero paint it. Used right after a manual import and from the game
@@ -5704,7 +5714,7 @@ async fn fetch_game_artwork(
     let url = wallpaper
         .top_artwork_url(&title)
         .await
-        .ok_or_else(|| format!("No cover art was found for \u{201c}{title}\u{201d}."))?;
+        .ok_or_else(|| no_cover_art_message(&title))?;
     // Only Steam's own CDNs are trusted for a background download.
     let trusted = ["steamstatic.com", "steampowered.com", "akamai"];
     if !trusted.iter().any(|host| url.contains(host)) {
@@ -10822,6 +10832,16 @@ fn bundled_artwork_for_title(title: &str) -> Option<&'static BundledArtwork> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// src/sentry.ts matches this sentence by prefix; the test goes red if the
+    /// text changes on one side only.
+    #[test]
+    fn no_cover_art_message_starts_with_the_filtered_prefix() {
+        let message = no_cover_art_message("Blasphemous-1174");
+        assert!(message.starts_with(NO_COVER_ART_PREFIX));
+        assert_eq!(NO_COVER_ART_PREFIX, "No cover art was found for ");
+        assert_eq!(message, "No cover art was found for \u{201c}Blasphemous-1174\u{201d}.");
+    }
 
     /// The Library's Source mode files a game by the runner it starts through,
     /// and its Platform mode by the console it is for. Both come out of the

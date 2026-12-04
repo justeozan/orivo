@@ -287,6 +287,31 @@ describe("reportFailure", () => {
     expect(sdk.captureException).toHaveBeenCalledTimes(1);
   });
 
+  it("does not report a missing cover, whatever the title", async () => {
+    const { reportFailure, sdk } = await started();
+
+    reportFailure("fetch_game_artwork", "No cover art was found for \u201cBlasphemous-1174\u201d.");
+    reportFailure("fetch_game_artwork", "No cover art was found for \u201cOther Game\u201d.");
+
+    expect(sdk.captureException).not.toHaveBeenCalled();
+  });
+
+  it("still reports other failures of the artwork command", async () => {
+    const { reportFailure, sdk } = await started();
+
+    reportFailure("fetch_game_artwork", "The located artwork came from an untrusted source.");
+
+    expect(sdk.captureException).toHaveBeenCalledTimes(1);
+  });
+
+  it("still reports the missing-cover sentence from another command", async () => {
+    const { reportFailure, sdk } = await started();
+
+    reportFailure("other_command", "No cover art was found for \u201cBlasphemous-1174\u201d.");
+
+    expect(sdk.captureException).toHaveBeenCalledTimes(1);
+  });
+
   it("still reports that sentence from another command", async () => {
     const { reportFailure, sdk } = await started();
 
