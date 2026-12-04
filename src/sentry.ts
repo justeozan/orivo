@@ -56,19 +56,32 @@ const MAX_FAILURE_KINDS = 20;
 
 /**
  * Refusals the host gives on purpose and the UI already shows on the row that
- * asked: the player was told, nothing is broken, so they are not reported.
- * Matched on source and exact message, so any other failure of the same command
- * (interrupted download, bad signature) still is.
+ * asked (or ignores, after an import): the player was told, nothing is broken,
+ * so they are not reported. Matched on source, then on the exact message or,
+ * for a message that carries a game title, on its fixed prefix, so any other
+ * failure of the same command (interrupted download, bad signature, untrusted
+ * source) still is.
  *
- * The text is `NOT_PUBLISHED_MESSAGE` in src-tauri/src/plugin_index.rs, locked
- * there by a test; change both together.
+ * The texts are `NOT_PUBLISHED_MESSAGE` in src-tauri/src/plugin_index.rs and
+ * `NO_COVER_ART_PREFIX` in src-tauri/src/lib.rs, locked there by tests; change
+ * both sides together.
  */
-const EXPECTED_REFUSALS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+const EXPECTED_REFUSALS: ReadonlyMap<
+  string,
+  { exact?: ReadonlySet<string>; prefixes?: readonly string[] }
+> = new Map([
   [
     "install_plugin_from_registry",
-    new Set(["This plugin has not been published yet. Install it from a .orivo-plugin file."]),
+    { exact: new Set(["This plugin has not been published yet. Install it from a .orivo-plugin file."]) },
   ],
+  ["fetch_game_artwork", { prefixes: ["No cover art was found for "] }],
 ]);
+
+function isExpectedRefusal(source: string, message: string): boolean {
+  const known = EXPECTED_REFUSALS.get(source);
+  if (!known) return false;
+  return !!known.exact?.has(message) || !!known.prefixes?.some((p) => message.startsWith(p));
+}
 
 /** What `captureException` takes as its second argument, in the part Orivo uses. */
 interface CaptureScope {
@@ -344,7 +357,7 @@ export function reportFailure(source: string, error: unknown): void {
   if (!starting) return;
 
   const message = describe(error);
-  if (EXPECTED_REFUSALS.get(source)?.has(message)) return;
+  if (isExpectedRefusal(source, message)) return;
   const fingerprint = [source, fingerprintOf(message)];
   const key = fingerprint.join("\n");
   if (reportedFailures.has(key) || reportedFailures.size >= MAX_FAILURE_KINDS) return;
