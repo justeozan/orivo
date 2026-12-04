@@ -1031,6 +1031,32 @@ fn rank_steam_apps(query: &str, apps: Vec<(u64, String)>) -> Vec<(u64, String)> 
         .collect()
 }
 
+/// The title as typed, then the same title without a trailing technical
+/// suffix ("Baldur's Gate 3-277", "Game (2)"): a folder or dedupe counter, not
+/// part of the real name. Only a suffix joined by a dash or in parentheses is
+/// removed, so "Baldur's Gate 3" and "Cyberpunk 2077" stay whole.
+fn artwork_query_variants(title: &str) -> Vec<String> {
+    let title = title.trim();
+    let mut variants = vec![title.to_owned()];
+    let stripped = if let Some(rest) = title.strip_suffix(')') {
+        rest.rsplit_once('(')
+            .filter(|(_, digits)| !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()))
+            .map(|(head, _)| head)
+    } else {
+        title
+            .rsplit_once('-')
+            .filter(|(_, digits)| !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()))
+            .map(|(head, _)| head)
+    };
+    if let Some(head) = stripped.map(str::trim) {
+        // "1000" alone, or "-5", must not collapse into an empty query.
+        if head.chars().any(char::is_alphabetic) {
+            variants.push(head.to_owned());
+        }
+    }
+    variants
+}
+
 fn loose_title_match(query: &str, candidate: &str) -> bool {
     let query_key = normalized_title_key(query);
     let candidate_key = normalized_title_key(candidate);
@@ -1973,6 +1999,15 @@ impl WallpaperSearchService {
         if query.is_empty() {
             return None;
         }
+        for variant in artwork_query_variants(query) {
+            if let Some(url) = self.top_artwork_for(&variant).await {
+                return Some(url);
+            }
+        }
+        None
+    }
+
+    async fn top_artwork_for(&self, query: &str) -> Option<String> {
         let candidates = self
             .search_steam_store(WallpaperCategory::Landscape, query)
             .await
@@ -2539,6 +2574,18 @@ pub async fn import_wallpaper_candidate(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn artwork_variants_drop_only_a_technical_suffix() {
+        assert_eq!(
+            artwork_query_variants("Baldur's Gate 3-277"),
+            vec!["Baldur's Gate 3-277", "Baldur's Gate 3"]
+        );
+        assert_eq!(artwork_query_variants("Game (2)"), vec!["Game (2)", "Game"]);
+        for whole in ["Baldur's Gate 3", "Cyberpunk 2077", "1000", "1000-5", "Half-Life"] {
+            assert_eq!(artwork_query_variants(whole), vec![whole]);
+        }
+    }
 
     /// Every row. The picker owns the order it paints them in; this list exists
     /// so a per-row invariant — "no row asks for gameplay", "every default term

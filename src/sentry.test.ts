@@ -287,6 +287,23 @@ describe("reportFailure", () => {
     expect(sdk.captureException).toHaveBeenCalledTimes(1);
   });
 
+  it("does not report a missing cover art, whatever the title", async () => {
+    const { reportFailure, sdk } = await started();
+
+    reportFailure("fetch_game_artwork", "No cover art was found for \u201cBaldur's Gate 3-277\u201d.");
+
+    expect(sdk.captureException).not.toHaveBeenCalled();
+  });
+
+  it("still reports other failures of fetch_game_artwork and that text elsewhere", async () => {
+    const { reportFailure, sdk } = await started();
+
+    reportFailure("fetch_game_artwork", "The artwork came from an untrusted source.");
+    reportFailure("other_command", "No cover art was found for \u201cX\u201d.");
+
+    expect(sdk.captureException).toHaveBeenCalledTimes(2);
+  });
+
   it("still reports that sentence from another command", async () => {
     const { reportFailure, sdk } = await started();
 

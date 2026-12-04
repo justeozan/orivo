@@ -5668,6 +5668,11 @@ fn is_games_folder_card(app: &AppHandle, game: &Game) -> bool {
     })
 }
 
+/// Start of the "nothing found" error. src/sentry.ts matches it
+/// (`EXPECTED_REFUSAL_PREFIXES`): an unknown game is an expected result, not a
+/// failure to report. Change both together.
+const NO_COVER_ART_PREFIX: &str = "No cover art was found for ";
+
 /// Download best-effort cover/hero art for a game via the keyless Steam Store
 /// and persist it onto the catalog record, so both the library card and the
 /// detail hero paint it. Used right after a manual import and from the game
@@ -5704,7 +5709,7 @@ async fn fetch_game_artwork(
     let url = wallpaper
         .top_artwork_url(&title)
         .await
-        .ok_or_else(|| format!("No cover art was found for \u{201c}{title}\u{201d}."))?;
+        .ok_or_else(|| format!("{NO_COVER_ART_PREFIX}\u{201c}{title}\u{201d}."))?;
     // Only Steam's own CDNs are trusted for a background download.
     let trusted = ["steamstatic.com", "steampowered.com", "akamai"];
     if !trusted.iter().any(|host| url.contains(host)) {
@@ -10821,6 +10826,12 @@ fn bundled_artwork_for_title(title: &str) -> Option<&'static BundledArtwork> {
 /// struct it builds.
 #[cfg(test)]
 pub(crate) mod tests {
+    #[test]
+    fn no_cover_art_message_keeps_the_prefix_sentry_filters_on() {
+        // src/sentry.ts (EXPECTED_REFUSAL_PREFIXES) matches this text.
+        assert_eq!(super::NO_COVER_ART_PREFIX, "No cover art was found for ");
+    }
+
     use super::*;
 
     /// The Library's Source mode files a game by the runner it starts through,
