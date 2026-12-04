@@ -5668,6 +5668,17 @@ fn is_games_folder_card(app: &AppHandle, game: &Game) -> bool {
     })
 }
 
+/// A game with no match online is not a failure: the background pass leaves it
+/// on its placeholder instead of reporting every such title. Only the explicit
+/// search (`force`) tells the user nothing was found.
+fn missing_artwork_outcome(force: bool, title: &str) -> Result<(), String> {
+    if force {
+        Err(format!("No cover art was found for \u{201c}{title}\u{201d}."))
+    } else {
+        Ok(())
+    }
+}
+
 /// Download best-effort cover/hero art for a game via the keyless Steam Store
 /// and persist it onto the catalog record, so both the library card and the
 /// detail hero paint it. Used right after a manual import and from the game
@@ -5701,10 +5712,9 @@ async fn fetch_game_artwork(
     if has_art && !force {
         return Ok(());
     }
-    let url = wallpaper
-        .top_artwork_url(&title)
-        .await
-        .ok_or_else(|| format!("No cover art was found for \u{201c}{title}\u{201d}."))?;
+    let Some(url) = wallpaper.top_artwork_url(&title).await else {
+        return missing_artwork_outcome(force, &title);
+    };
     // Only Steam's own CDNs are trusted for a background download.
     let trusted = ["steamstatic.com", "steampowered.com", "akamai"];
     if !trusted.iter().any(|host| url.contains(host)) {
@@ -10822,6 +10832,15 @@ fn bundled_artwork_for_title(title: &str) -> Option<&'static BundledArtwork> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn missing_artwork_is_an_error_only_for_an_explicit_search() {
+        assert_eq!(missing_artwork_outcome(false, "Outer Wilds"), Ok(()));
+        assert_eq!(
+            missing_artwork_outcome(true, "Outer Wilds"),
+            Err("No cover art was found for \u{201c}Outer Wilds\u{201d}.".to_string())
+        );
+    }
 
     /// The Library's Source mode files a game by the runner it starts through,
     /// and its Platform mode by the console it is for. Both come out of the
