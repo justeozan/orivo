@@ -57,17 +57,21 @@ const MAX_FAILURE_KINDS = 20;
 /**
  * Refusals the host gives on purpose and the UI already shows on the row that
  * asked: the player was told, nothing is broken, so they are not reported.
- * Matched on source and exact message, so any other failure of the same command
- * (interrupted download, bad signature) still is.
+ * Matched on source and message, so any other failure of the same command
+ * (interrupted download, bad signature) still is. A message is either exact or,
+ * when it names a game, an anchored pattern.
  *
- * The text is `NOT_PUBLISHED_MESSAGE` in src-tauri/src/plugin_index.rs, locked
- * there by a test; change both together.
+ * The texts are `NOT_PUBLISHED_MESSAGE` in src-tauri/src/plugin_index.rs and
+ * `no_cover_art_message` in src-tauri/src/lib.rs, locked there by tests; change
+ * both together.
  */
-const EXPECTED_REFUSALS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+const EXPECTED_REFUSALS: ReadonlyMap<string, readonly (string | RegExp)[]> = new Map([
   [
     "install_plugin_from_registry",
-    new Set(["This plugin has not been published yet. Install it from a .orivo-plugin file."]),
+    ["This plugin has not been published yet. Install it from a .orivo-plugin file."],
   ],
+  // A local game with no Steam match has no art to find; the title is in the text.
+  ["fetch_game_artwork", [/^No cover art was found for \u201c.*\u201d\.$/s]],
 ]);
 
 /** What `captureException` takes as its second argument, in the part Orivo uses. */
@@ -344,7 +348,10 @@ export function reportFailure(source: string, error: unknown): void {
   if (!starting) return;
 
   const message = describe(error);
-  if (EXPECTED_REFUSALS.get(source)?.has(message)) return;
+  if (
+    EXPECTED_REFUSALS.get(source)?.some((m) => (typeof m === "string" ? m === message : m.test(message)))
+  )
+    return;
   const fingerprint = [source, fingerprintOf(message)];
   const key = fingerprint.join("\n");
   if (reportedFailures.has(key) || reportedFailures.size >= MAX_FAILURE_KINDS) return;

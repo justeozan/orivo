@@ -5668,6 +5668,12 @@ fn is_games_folder_card(app: &AppHandle, game: &Game) -> bool {
     })
 }
 
+/// Shown to the player as is. `src/sentry.ts` matches this sentence to keep the
+/// refusal out of crash reports, so change both together.
+fn no_cover_art_message(title: &str) -> String {
+    format!("No cover art was found for \u{201c}{title}\u{201d}.")
+}
+
 /// Download best-effort cover/hero art for a game via the keyless Steam Store
 /// and persist it onto the catalog record, so both the library card and the
 /// detail hero paint it. Used right after a manual import and from the game
@@ -5704,7 +5710,7 @@ async fn fetch_game_artwork(
     let url = wallpaper
         .top_artwork_url(&title)
         .await
-        .ok_or_else(|| format!("No cover art was found for \u{201c}{title}\u{201d}."))?;
+        .ok_or_else(|| no_cover_art_message(&title))?;
     // Only Steam's own CDNs are trusted for a background download.
     let trusted = ["steamstatic.com", "steampowered.com", "akamai"];
     if !trusted.iter().any(|host| url.contains(host)) {
@@ -10822,6 +10828,15 @@ fn bundled_artwork_for_title(title: &str) -> Option<&'static BundledArtwork> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn no_cover_art_message_keeps_the_text_the_frontend_matches() {
+        // src/sentry.ts matches this sentence to skip the report.
+        assert_eq!(
+            no_cover_art_message("Far Cry 4-742"),
+            "No cover art was found for \u{201c}Far Cry 4-742\u{201d}."
+        );
+    }
 
     /// The Library's Source mode files a game by the runner it starts through,
     /// and its Platform mode by the console it is for. Both come out of the
