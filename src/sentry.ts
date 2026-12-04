@@ -70,6 +70,31 @@ const EXPECTED_REFUSALS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   ],
 ]);
 
+/**
+ * The same, for a refusal whose text quotes the game's title and so cannot be
+ * matched whole: a game with no Steam art (a local import, say) is told so, and
+ * that is not a failure. Only the fixed prefix and the closing full stop are
+ * tested, never the title in between; the host's other `fetch_game_artwork`
+ * errors do not start this way and still are reported.
+ *
+ * The text is built by `no_cover_art_message` in src-tauri/src/lib.rs, locked
+ * there by a test; change both together.
+ */
+const EXPECTED_REFUSAL_PATTERNS: ReadonlyMap<string, { prefix: string; suffix: string }> = new Map([
+  ["fetch_game_artwork", { prefix: "No cover art was found for \u201c", suffix: "\u201d." }],
+]);
+
+function isExpectedRefusal(source: string, message: string): boolean {
+  if (EXPECTED_REFUSALS.get(source)?.has(message)) return true;
+  const pattern = EXPECTED_REFUSAL_PATTERNS.get(source);
+  return (
+    pattern !== undefined &&
+    message.length >= pattern.prefix.length + pattern.suffix.length &&
+    message.startsWith(pattern.prefix) &&
+    message.endsWith(pattern.suffix)
+  );
+}
+
 /** What `captureException` takes as its second argument, in the part Orivo uses. */
 interface CaptureScope {
   extra?: Record<string, unknown>;
@@ -344,7 +369,7 @@ export function reportFailure(source: string, error: unknown): void {
   if (!starting) return;
 
   const message = describe(error);
-  if (EXPECTED_REFUSALS.get(source)?.has(message)) return;
+  if (isExpectedRefusal(source, message)) return;
   const fingerprint = [source, fingerprintOf(message)];
   const key = fingerprint.join("\n");
   if (reportedFailures.has(key) || reportedFailures.size >= MAX_FAILURE_KINDS) return;
