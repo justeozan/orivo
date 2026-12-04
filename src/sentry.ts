@@ -70,6 +70,15 @@ const EXPECTED_REFUSALS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   ],
 ]);
 
+/**
+ * Refusals that carry a title, so only their start is fixed. Same rule: source
+ * and prefix must both match. `NO_COVER_ART_PREFIX` in src-tauri/src/lib.rs,
+ * locked there by a test; change both together.
+ */
+const EXPECTED_REFUSAL_PREFIXES: ReadonlyMap<string, readonly string[]> = new Map([
+  ["fetch_game_artwork", ["No cover art was found for"]],
+]);
+
 /** What `captureException` takes as its second argument, in the part Orivo uses. */
 interface CaptureScope {
   extra?: Record<string, unknown>;
@@ -345,6 +354,7 @@ export function reportFailure(source: string, error: unknown): void {
 
   const message = describe(error);
   if (EXPECTED_REFUSALS.get(source)?.has(message)) return;
+  if (EXPECTED_REFUSAL_PREFIXES.get(source)?.some((prefix) => message.startsWith(prefix))) return;
   const fingerprint = [source, fingerprintOf(message)];
   const key = fingerprint.join("\n");
   if (reportedFailures.has(key) || reportedFailures.size >= MAX_FAILURE_KINDS) return;
