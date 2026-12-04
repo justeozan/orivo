@@ -57,16 +57,27 @@ const MAX_FAILURE_KINDS = 20;
 /**
  * Refusals the host gives on purpose and the UI already shows on the row that
  * asked: the player was told, nothing is broken, so they are not reported.
- * Matched on source and exact message, so any other failure of the same command
- * (interrupted download, bad signature) still is.
+ * Matched per source, so any other failure of the same command (interrupted
+ * download, bad signature) still is. A refusal is an exact message, or a test
+ * for those that carry the game's title.
  *
- * The text is `NOT_PUBLISHED_MESSAGE` in src-tauri/src/plugin_index.rs, locked
- * there by a test; change both together.
+ * The texts are `NOT_PUBLISHED_MESSAGE` in src-tauri/src/plugin_index.rs and
+ * `no_artwork_message` in src-tauri/src/lib.rs, locked there by tests; change
+ * both together.
  */
-const EXPECTED_REFUSALS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+const NOT_PUBLISHED = "This plugin has not been published yet. Install it from a .orivo-plugin file.";
+const NO_ARTWORK_PREFIX = "No cover art was found for \u201c";
+const NO_ARTWORK_SUFFIX = "\u201d.";
+
+const EXPECTED_REFUSALS: ReadonlyMap<string, (message: string) => boolean> = new Map([
+  ["install_plugin_from_registry", (message) => message === NOT_PUBLISHED],
   [
-    "install_plugin_from_registry",
-    new Set(["This plugin has not been published yet. Install it from a .orivo-plugin file."]),
+    "fetch_game_artwork",
+    // The title sits between the quotes and may hold anything, so match the ends.
+    (message) =>
+      message.length > NO_ARTWORK_PREFIX.length + NO_ARTWORK_SUFFIX.length &&
+      message.startsWith(NO_ARTWORK_PREFIX) &&
+      message.endsWith(NO_ARTWORK_SUFFIX),
   ],
 ]);
 
@@ -344,7 +355,7 @@ export function reportFailure(source: string, error: unknown): void {
   if (!starting) return;
 
   const message = describe(error);
-  if (EXPECTED_REFUSALS.get(source)?.has(message)) return;
+  if (EXPECTED_REFUSALS.get(source)?.(message)) return;
   const fingerprint = [source, fingerprintOf(message)];
   const key = fingerprint.join("\n");
   if (reportedFailures.has(key) || reportedFailures.size >= MAX_FAILURE_KINDS) return;

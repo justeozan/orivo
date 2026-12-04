@@ -287,6 +287,32 @@ describe("reportFailure", () => {
     expect(sdk.captureException).toHaveBeenCalledTimes(1);
   });
 
+  it("does not report a game without cover art, whatever its title", async () => {
+    const { reportFailure, sdk } = await started();
+
+    reportFailure("fetch_game_artwork", "No cover art was found for \u201cJust Cause 2-2112\u201d.");
+    reportFailure("fetch_game_artwork", "No cover art was found for \u201cThe \u201cOne\u201d. 3\n4\u201d.");
+
+    expect(sdk.captureException).not.toHaveBeenCalled();
+  });
+
+  it("still reports other artwork failures", async () => {
+    const { reportFailure, sdk } = await started();
+
+    reportFailure("fetch_game_artwork", "The located artwork came from an untrusted source.");
+    reportFailure("fetch_game_artwork", "No cover art was found for \u201cX\u201d. Retry");
+
+    expect(sdk.captureException).toHaveBeenCalledTimes(2);
+  });
+
+  it("still reports the no-artwork sentence from another command", async () => {
+    const { reportFailure, sdk } = await started();
+
+    reportFailure("other_command", "No cover art was found for \u201cX\u201d.");
+
+    expect(sdk.captureException).toHaveBeenCalledTimes(1);
+  });
+
   it("still reports that sentence from another command", async () => {
     const { reportFailure, sdk } = await started();
 

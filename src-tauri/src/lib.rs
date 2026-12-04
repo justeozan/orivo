@@ -5668,6 +5668,13 @@ fn is_games_folder_card(app: &AppHandle, game: &Game) -> bool {
     })
 }
 
+/// The refusal when Steam has no cover for a game. It is expected, so
+/// `EXPECTED_REFUSALS` in src/sentry.ts matches its shape and keeps it out of
+/// Sentry; change both together (a test below locks the format).
+fn no_artwork_message(title: &str) -> String {
+    format!("No cover art was found for \u{201c}{title}\u{201d}.")
+}
+
 /// Download best-effort cover/hero art for a game via the keyless Steam Store
 /// and persist it onto the catalog record, so both the library card and the
 /// detail hero paint it. Used right after a manual import and from the game
@@ -5704,7 +5711,7 @@ async fn fetch_game_artwork(
     let url = wallpaper
         .top_artwork_url(&title)
         .await
-        .ok_or_else(|| format!("No cover art was found for \u{201c}{title}\u{201d}."))?;
+        .ok_or_else(|| no_artwork_message(&title))?;
     // Only Steam's own CDNs are trusted for a background download.
     let trusted = ["steamstatic.com", "steampowered.com", "akamai"];
     if !trusted.iter().any(|host| url.contains(host)) {
@@ -10822,6 +10829,14 @@ fn bundled_artwork_for_title(title: &str) -> Option<&'static BundledArtwork> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn no_artwork_message_keeps_the_shape_sentry_filters_on() {
+        assert_eq!(
+            no_artwork_message("Just Cause 2-2112"),
+            "No cover art was found for \u{201c}Just Cause 2-2112\u{201d}."
+        );
+    }
 
     /// The Library's Source mode files a game by the runner it starts through,
     /// and its Platform mode by the console it is for. Both come out of the
