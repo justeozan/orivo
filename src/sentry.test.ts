@@ -287,6 +287,23 @@ describe("reportFailure", () => {
     expect(sdk.captureException).toHaveBeenCalledTimes(1);
   });
 
+  it("does not report a missing cover, whatever the title", async () => {
+    const { reportFailure, sdk } = await started();
+
+    reportFailure("fetch_game_artwork", "No cover art was found for \u201cPalworld-73\u201d.");
+    reportFailure("fetch_game_artwork", "No cover art was found for \u201cHozy\u201d.");
+
+    expect(sdk.captureException).not.toHaveBeenCalled();
+  });
+
+  it("still reports other failures of fetch_game_artwork", async () => {
+    const { reportFailure, sdk } = await started();
+
+    reportFailure("fetch_game_artwork", "The image could not be downloaded.");
+
+    expect(sdk.captureException).toHaveBeenCalledTimes(1);
+  });
+
   it("still reports that sentence from another command", async () => {
     const { reportFailure, sdk } = await started();
 

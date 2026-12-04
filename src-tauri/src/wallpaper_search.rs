@@ -1007,6 +1007,43 @@ fn normalized_title_key(value: &str) -> String {
         .collect()
 }
 
+/// The refusal `fetch_game_artwork` gives when nothing matches. `src/sentry.ts`
+/// skips the report by this prefix (a game with no online art is normal);
+/// change both together.
+pub fn no_cover_art_message(title: &str) -> String {
+    format!("No cover art was found for \u{201c}{title}\u{201d}.")
+}
+
+/// Titles to try, raw first. A folder or shortcut name often carries a
+/// counter or build tag ("Palworld-73", "Game (2)", "Game_v1.2") that no store
+/// lists, so the cleaned name is the fallback. Only a suffix after `-`, `_` or
+/// in parentheses is cut: "Portal 2" and "Left 4 Dead 2" are real titles.
+fn artwork_query_variants(title: &str) -> Vec<String> {
+    let title = title.trim();
+    let mut variants = vec![title.to_owned()];
+    let is_version = |tail: &str| {
+        let tail = tail.strip_prefix(['v', 'V']).unwrap_or(tail);
+        tail.starts_with(|c: char| c.is_ascii_digit())
+            && tail.chars().all(|c| c.is_ascii_digit() || c == '.')
+            && !tail.ends_with('.')
+    };
+    let stripped = if let Some(inner) = title.strip_suffix(')').and_then(|t| t.rsplit_once('(')) {
+        (inner.1.chars().all(|c| c.is_ascii_digit()) && !inner.1.is_empty()).then_some(inner.0)
+    } else {
+        title
+            .rsplit_once(['-', '_'])
+            .and_then(|(base, tail)| is_version(tail).then_some(base))
+    };
+    if let Some(base) = stripped {
+        let base = base.trim().trim_end_matches(['-', '_']).trim();
+        // A short remainder ("Ys", "A") would match too loosely to trust.
+        if base.chars().filter(|c| c.is_alphanumeric()).count() >= 3 {
+            variants.push(base.to_owned());
+        }
+    }
+    variants
+}
+
 /// A simple fuzzy title check: exact normalized equality, or containment when
 /// the shorter key is substantial enough (three characters) to not match by
 /// accident. Candidate titles carry suffixes ("Elden Ring — header"), so
@@ -1973,19 +2010,26 @@ impl WallpaperSearchService {
         if query.is_empty() {
             return None;
         }
-        let candidates = self
-            .search_steam_store(WallpaperCategory::Landscape, query)
-            .await
-            .ok()?;
         // The store search is fuzzy: an unknown title ("Hozy Playtest") can
         // still return a best-effort hit for a completely different game.
         // Only a candidate whose own title loosely matches the query may win;
         // otherwise the game keeps its neutral placeholder instead of wearing
         // another game's art.
-        candidates
-            .into_iter()
-            .find(|candidate| loose_title_match(query, &candidate.title))
-            .map(|candidate| candidate.url)
+        for variant in artwork_query_variants(query) {
+            let Ok(candidates) = self
+                .search_steam_store(WallpaperCategory::Landscape, &variant)
+                .await
+            else {
+                continue;
+            };
+            if let Some(found) = candidates
+                .into_iter()
+                .find(|candidate| loose_title_match(&variant, &candidate.title))
+            {
+                return Some(found.url);
+            }
+        }
+        None
     }
 
     pub async fn import_candidate(
@@ -2539,6 +2583,29 @@ pub async fn import_wallpaper_candidate(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn artwork_variants_drop_counter_and_version_suffixes() {
+        assert_eq!(artwork_query_variants("Palworld-73"), ["Palworld-73", "Palworld"]);
+        assert_eq!(artwork_query_variants("Palworld (2)"), ["Palworld (2)", "Palworld"]);
+        assert_eq!(artwork_query_variants("Game_v1.2"), ["Game_v1.2", "Game"]);
+    }
+
+    #[test]
+    fn artwork_variants_leave_real_numbered_titles_alone() {
+        for title in ["Portal 2", "Left 4 Dead 2", "2064", "Half-Life 2", "Ys-8", "Palworld"] {
+            assert_eq!(artwork_query_variants(title), [title], "{title}");
+        }
+    }
+
+    #[test]
+    fn no_cover_art_message_matches_the_frontend_filter() {
+        // src/sentry.ts skips the report on this prefix.
+        assert_eq!(
+            no_cover_art_message("X"),
+            "No cover art was found for \u{201c}X\u{201d}."
+        );
+    }
 
     /// Every row. The picker owns the order it paints them in; this list exists
     /// so a per-row invariant — "no row asks for gameplay", "every default term

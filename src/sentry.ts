@@ -61,13 +61,20 @@ const MAX_FAILURE_KINDS = 20;
  * (interrupted download, bad signature) still is.
  *
  * The text is `NOT_PUBLISHED_MESSAGE` in src-tauri/src/plugin_index.rs, locked
- * there by a test; change both together.
+ * there by a test; change both together. `fetch_game_artwork`'s "no cover art"
+ * sentence carries the title, so it is matched by prefix (see
+ * `no_cover_art_message` in wallpaper_search.rs): a game with no online art is
+ * normal and keeps its placeholder.
  */
 const EXPECTED_REFUSALS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   [
     "install_plugin_from_registry",
     new Set(["This plugin has not been published yet. Install it from a .orivo-plugin file."]),
   ],
+]);
+
+const EXPECTED_REFUSAL_PREFIXES: ReadonlyMap<string, string> = new Map([
+  ["fetch_game_artwork", "No cover art was found for \u201c"],
 ]);
 
 /** What `captureException` takes as its second argument, in the part Orivo uses. */
@@ -345,6 +352,8 @@ export function reportFailure(source: string, error: unknown): void {
 
   const message = describe(error);
   if (EXPECTED_REFUSALS.get(source)?.has(message)) return;
+  const prefix = EXPECTED_REFUSAL_PREFIXES.get(source);
+  if (prefix && message.startsWith(prefix)) return;
   const fingerprint = [source, fingerprintOf(message)];
   const key = fingerprint.join("\n");
   if (reportedFailures.has(key) || reportedFailures.size >= MAX_FAILURE_KINDS) return;
