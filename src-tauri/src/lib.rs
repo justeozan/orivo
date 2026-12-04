@@ -5668,6 +5668,14 @@ fn is_games_folder_card(app: &AppHandle, game: &Game) -> bool {
     })
 }
 
+/// Start of the refusal when no cover is found. src/sentry.ts matches on it to
+/// keep this expected outcome out of Sentry; change both together.
+const NO_ARTWORK_PREFIX: &str = "No cover art was found for ";
+
+fn no_artwork_message(title: &str) -> String {
+    format!("{NO_ARTWORK_PREFIX}\u{201c}{title}\u{201d}.")
+}
+
 /// Download best-effort cover/hero art for a game via the keyless Steam Store
 /// and persist it onto the catalog record, so both the library card and the
 /// detail hero paint it. Used right after a manual import and from the game
@@ -5704,7 +5712,7 @@ async fn fetch_game_artwork(
     let url = wallpaper
         .top_artwork_url(&title)
         .await
-        .ok_or_else(|| format!("No cover art was found for \u{201c}{title}\u{201d}."))?;
+        .ok_or_else(|| no_artwork_message(&title))?;
     // Only Steam's own CDNs are trusted for a background download.
     let trusted = ["steamstatic.com", "steampowered.com", "akamai"];
     if !trusted.iter().any(|host| url.contains(host)) {
@@ -10822,6 +10830,16 @@ fn bundled_artwork_for_title(title: &str) -> Option<&'static BundledArtwork> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// src/sentry.ts filters this refusal by its prefix; the player-facing text
+    /// must stay the same.
+    #[test]
+    fn no_artwork_message_keeps_the_prefix_the_frontend_filters_on() {
+        assert_eq!(
+            no_artwork_message("Death Road to Canada-3611"),
+            "No cover art was found for \u{201c}Death Road to Canada-3611\u{201d}."
+        );
+    }
 
     /// The Library's Source mode files a game by the runner it starts through,
     /// and its Platform mode by the console it is for. Both come out of the
