@@ -279,6 +279,33 @@ describe("reportFailure", () => {
     expect(sdk.captureException).not.toHaveBeenCalled();
   });
 
+  it("does not report a missing cover, whatever the title", async () => {
+    const { reportFailure, sdk } = await started();
+
+    reportFailure(
+      "fetch_game_artwork",
+      "No cover art was found for \u201cRatchet & Clank  Rift Apart-1007\u201d.",
+    );
+
+    expect(sdk.captureException).not.toHaveBeenCalled();
+  });
+
+  it("still reports other failures of the artwork command", async () => {
+    const { reportFailure, sdk } = await started();
+
+    reportFailure("fetch_game_artwork", "The located artwork came from an untrusted source.");
+
+    expect(sdk.captureException).toHaveBeenCalledTimes(1);
+  });
+
+  it("still reports the missing-cover sentence from another source", async () => {
+    const { reportFailure, sdk } = await started();
+
+    reportFailure("search_cover", "No cover art was found for \u201cPortal\u201d.");
+
+    expect(sdk.captureException).toHaveBeenCalledTimes(1);
+  });
+
   it("still reports other failures of that command", async () => {
     const { reportFailure, sdk } = await started();
 
