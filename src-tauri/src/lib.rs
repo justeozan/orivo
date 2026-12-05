@@ -5668,10 +5668,12 @@ fn is_games_folder_card(app: &AppHandle, game: &Game) -> bool {
     })
 }
 
-/// Shown to the player as is. `src/sentry.ts` matches this prefix and suffix
-/// to keep the refusal out of crash reports, so change both together.
-fn no_cover_art_message(title: &str) -> String {
-    format!("No cover art was found for \u{201c}{title}\u{201d}.")
+/// Start of the refusal when no cover is found. src/sentry.ts matches on it to
+/// keep this expected outcome out of Sentry; change both together.
+const NO_ARTWORK_PREFIX: &str = "No cover art was found for ";
+
+fn no_artwork_message(title: &str) -> String {
+    format!("{NO_ARTWORK_PREFIX}\u{201c}{title}\u{201d}.")
 }
 
 /// Download best-effort cover/hero art for a game via the keyless Steam Store
@@ -5710,7 +5712,7 @@ async fn fetch_game_artwork(
     let url = wallpaper
         .top_artwork_url(&title)
         .await
-        .ok_or_else(|| no_cover_art_message(&title))?;
+        .ok_or_else(|| no_artwork_message(&title))?;
     // Only Steam's own CDNs are trusted for a background download.
     let trusted = ["steamstatic.com", "steampowered.com", "akamai"];
     if !trusted.iter().any(|host| url.contains(host)) {
@@ -10829,12 +10831,13 @@ fn bundled_artwork_for_title(title: &str) -> Option<&'static BundledArtwork> {
 pub(crate) mod tests {
     use super::*;
 
+    /// src/sentry.ts filters this refusal by its prefix; the player-facing text
+    /// must stay the same.
     #[test]
-    fn no_cover_art_message_matches_the_frontend_filter() {
-        // src/sentry.ts tests this prefix and suffix to skip the report.
+    fn no_artwork_message_keeps_the_prefix_the_frontend_filters_on() {
         assert_eq!(
-            no_cover_art_message("Order of the Sinking Star-3927"),
-            "No cover art was found for \u{201c}Order of the Sinking Star-3927\u{201d}."
+            no_artwork_message("Death Road to Canada-3611"),
+            "No cover art was found for \u{201c}Death Road to Canada-3611\u{201d}."
         );
     }
 

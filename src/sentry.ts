@@ -71,29 +71,13 @@ const EXPECTED_REFUSALS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
 ]);
 
 /**
- * The same, for a refusal whose text quotes the game's title and so cannot be
- * matched whole: a game with no Steam art (a local import, say) is told so, and
- * that is not a failure. Only the fixed prefix and the closing full stop are
- * tested, never the title in between; the host's other `fetch_game_artwork`
- * errors do not start this way and still are reported.
- *
- * The text is built by `no_cover_art_message` in src-tauri/src/lib.rs, locked
- * there by a test; change both together.
+ * Refusals whose message carries a variable part (a game title), matched on
+ * source and prefix. The prefix is `NO_ARTWORK_PREFIX` in src-tauri/src/lib.rs,
+ * locked there by a test; change both together.
  */
-const EXPECTED_REFUSAL_PATTERNS: ReadonlyMap<string, { prefix: string; suffix: string }> = new Map([
-  ["fetch_game_artwork", { prefix: "No cover art was found for \u201c", suffix: "\u201d." }],
+const EXPECTED_REFUSAL_PREFIXES: ReadonlyMap<string, readonly string[]> = new Map([
+  ["fetch_game_artwork", ["No cover art was found for "]],
 ]);
-
-function isExpectedRefusal(source: string, message: string): boolean {
-  if (EXPECTED_REFUSALS.get(source)?.has(message)) return true;
-  const pattern = EXPECTED_REFUSAL_PATTERNS.get(source);
-  return (
-    pattern !== undefined &&
-    message.length >= pattern.prefix.length + pattern.suffix.length &&
-    message.startsWith(pattern.prefix) &&
-    message.endsWith(pattern.suffix)
-  );
-}
 
 /** What `captureException` takes as its second argument, in the part Orivo uses. */
 interface CaptureScope {
@@ -369,7 +353,8 @@ export function reportFailure(source: string, error: unknown): void {
   if (!starting) return;
 
   const message = describe(error);
-  if (isExpectedRefusal(source, message)) return;
+  if (EXPECTED_REFUSALS.get(source)?.has(message)) return;
+  if (EXPECTED_REFUSAL_PREFIXES.get(source)?.some((prefix) => message.startsWith(prefix))) return;
   const fingerprint = [source, fingerprintOf(message)];
   const key = fingerprint.join("\n");
   if (reportedFailures.has(key) || reportedFailures.size >= MAX_FAILURE_KINDS) return;
