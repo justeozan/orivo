@@ -57,17 +57,28 @@ const MAX_FAILURE_KINDS = 20;
 /**
  * Refusals the host gives on purpose and the UI already shows on the row that
  * asked: the player was told, nothing is broken, so they are not reported.
- * Matched on source and exact message, so any other failure of the same command
+ * Matched on source and message, so any other failure of the same command
  * (interrupted download, bad signature) still is.
  *
- * The text is `NOT_PUBLISHED_MESSAGE` in src-tauri/src/plugin_index.rs, locked
- * there by a test; change both together.
+ * `exact` messages are compared whole; `suffixes` cover messages that start
+ * with a variable part (a game's title), compared as literal text, never as a
+ * pattern.
+ *
+ * The texts are `NOT_PUBLISHED_MESSAGE` in src-tauri/src/plugin_index.rs and
+ * `NOT_ON_DEVICE_SUFFIX` in src-tauri/src/lib.rs, locked there by tests;
+ * change both together.
  */
-const EXPECTED_REFUSALS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+const EXPECTED_REFUSALS: ReadonlyMap<
+  string,
+  { exact?: ReadonlySet<string>; suffixes?: readonly string[] }
+> = new Map([
   [
     "install_plugin_from_registry",
-    new Set(["This plugin has not been published yet. Install it from a .orivo-plugin file."]),
+    {
+      exact: new Set(["This plugin has not been published yet. Install it from a .orivo-plugin file."]),
+    },
   ],
+  ["launch_game", { suffixes: [" is no longer on this device. Press Install to get it again."] }],
 ]);
 
 /**
@@ -353,7 +364,10 @@ export function reportFailure(source: string, error: unknown): void {
   if (!starting) return;
 
   const message = describe(error);
-  if (EXPECTED_REFUSALS.get(source)?.has(message)) return;
+  const expected = EXPECTED_REFUSALS.get(source);
+  if (expected?.exact?.has(message) || expected?.suffixes?.some((suffix) => message.endsWith(suffix))) {
+    return;
+  }
   if (EXPECTED_REFUSAL_PREFIXES.get(source)?.some((prefix) => message.startsWith(prefix))) return;
   const fingerprint = [source, fingerprintOf(message)];
   const key = fingerprint.join("\n");
