@@ -56,6 +56,7 @@ import {
   whenMediaSaveSettled,
 } from "./media-save-queue";
 import { fillStoreChoiceMenu, type StoreChoice, type StoreChoicesClient } from "./store-choices";
+import { renderGameEmulator, type GameEmulatorClient } from "./game-emulator";
 
 export interface GameDetailPageClient {
   getDetail(gameId: string, signal: AbortSignal): Promise<GameDetailView>;
@@ -275,6 +276,8 @@ export interface GameDetailPageOptions {
   playportInstalled?(): boolean;
   /** Whether the App Store may sell a GOG or Epic game's iOS version (iOS). */
   appStoreVersions?(): boolean;
+  /** A game's emulator and game file (desktop). Absent: the row is never drawn. */
+  emulator?: GameEmulatorClient;
   client?: GameDetailPageClient;
 }
 
@@ -2583,6 +2586,27 @@ export function createGameDetailPage(options: GameDetailPageOptions): AppPage {
     return section;
   };
 
+  /**
+   * The emulator rows, asked of the host after the page is drawn: hidden until
+   * it answers, and left hidden for a game that takes no emulator.
+   */
+  const renderEmulatorSlot = (detail: GameDetailViewModel): HTMLElement | null => {
+    const client = options.emulator;
+    if (!client) return null;
+    const slot = element("section", "gd-panel gd-info gd-emulator");
+    slot.hidden = true;
+    const gameId = detail.id;
+    void client
+      .get(gameId)
+      .then((view) => {
+        if (view && slot.isConnected) {
+          renderGameEmulator(slot, gameId, view, client, (message) => options.notify?.(message));
+        }
+      })
+      .catch(() => undefined);
+    return slot;
+  };
+
   const renderDetail = (detail: GameDetailViewModel): DocumentFragment => {
     const fragment = document.createDocumentFragment();
     fragment.append(renderHero(detail));
@@ -2600,6 +2624,8 @@ export function createGameDetailPage(options: GameDetailPageOptions): AppPage {
       facts.append(renderGameInfo(detail));
     if (shouldRenderSection(detail, "features"))
       facts.append(renderFeatures(detail));
+    const emulator = renderEmulatorSlot(detail);
+    if (emulator) facts.append(emulator);
     if (facts.childElementCount > 0) body.append(facts);
     const trophies = element("div", "gd-infocard gd-infocard--achievements");
     // The social cards always stand, empty or not: the page has the same

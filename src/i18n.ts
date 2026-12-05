@@ -25,13 +25,14 @@ import * as me from "./locales/me";
 import * as misc from "./locales/misc";
 import * as nxnative from "./locales/nxnative";
 import * as highlights from "./locales/highlights";
+import * as emulators from "./locales/emulators";
 
-const en = { ...core.en, ...app.en, ...detail.en, ...runners.en, ...store.en, ...me.en, ...misc.en, ...nxnative.en, ...highlights.en };
+const en = { ...core.en, ...app.en, ...detail.en, ...runners.en, ...store.en, ...me.en, ...misc.en, ...nxnative.en, ...highlights.en, ...emulators.en };
 
 export type MessageKey = keyof typeof en;
 type Catalogue = Partial<Record<MessageKey, string>>;
 
-const fr: Catalogue = { ...core.fr, ...app.fr, ...detail.fr, ...runners.fr, ...store.fr, ...me.fr, ...misc.fr, ...nxnative.fr, ...highlights.fr };
+const fr: Catalogue = { ...core.fr, ...app.fr, ...detail.fr, ...runners.fr, ...store.fr, ...me.fr, ...misc.fr, ...nxnative.fr, ...highlights.fr, ...emulators.fr };
 
 export const LANGUAGES = ["en", "fr"] as const;
 export type Language = (typeof LANGUAGES)[number];
