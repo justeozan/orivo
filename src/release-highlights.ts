@@ -45,7 +45,9 @@ export const NEXT_RELEASE = "next";
 export const RELEASE_HIGHLIGHTS: readonly ReleaseHighlights[] = [
   {
     version: "next",
-    items: [],
+    items: [
+      { icon: "gamepad", tone: "emulation", titleKey: "highlights.emulators.title", lineKey: "highlights.emulators.line" },
+    ],
   },
   {
     version: "0.4.25",

@@ -8,6 +8,9 @@
  * plain Node to write the GitHub release notes.
  */
 export const en = {
+  "highlights.emulators.title": "Switch and Dolphin, in one press",
+  "highlights.emulators.line": "Or bring your own emulator",
+
   "highlights.iphoneVersion.title": "iPhone versions, played from Orivo",
   "highlights.iphoneVersion.line": "Installed already? Play opens it",
 
@@ -54,6 +57,9 @@ export const en = {
 };
 
 export const fr: Partial<Record<keyof typeof en, string>> = {
+  "highlights.emulators.title": "Switch et Dolphin, en un clic",
+  "highlights.emulators.line": "Ou ajoute ton propre émulateur",
+
   "highlights.iphoneVersion.title": "Versions iPhone, lancées depuis Orivo",
   "highlights.iphoneVersion.line": "Déjà installée ? Jouer l’ouvre",
 
