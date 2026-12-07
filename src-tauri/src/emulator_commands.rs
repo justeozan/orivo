@@ -237,6 +237,10 @@ pub fn emulators_forget(app: AppHandle, id: String) -> Result<EmulatorsView, Str
     })
 }
 
+/// Native pickers exist on desktop only (`rfd` has no phone backend). A phone
+/// never reaches them: `SUPPORTED` is false there, so each command has already
+/// returned its refusal.
+#[cfg(desktop)]
 async fn pick_program(title: String) -> Option<PathBuf> {
     tauri::async_runtime::spawn_blocking(move || {
         let dialog = rfd::FileDialog::new().set_title(title);
@@ -250,8 +254,33 @@ async fn pick_program(title: String) -> Option<PathBuf> {
     .filter(|path| path.exists())
 }
 
+#[cfg(mobile)]
+async fn pick_program(_title: String) -> Option<PathBuf> {
+    None
+}
+
+#[cfg(desktop)]
+async fn pick_game_file(start: Option<PathBuf>) -> Option<PathBuf> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut dialog = rfd::FileDialog::new().set_title("Choose the game file");
+        if let Some(start) = start {
+            dialog = dialog.set_directory(start);
+        }
+        dialog.pick_file()
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+#[cfg(mobile)]
+async fn pick_game_file(_start: Option<PathBuf>) -> Option<PathBuf> {
+    None
+}
+
 /// Ask before something the player should know about. The words come from the
 /// page, already in the player's language.
+#[cfg(desktop)]
 async fn confirm(title: String, body: String) -> bool {
     tauri::async_runtime::spawn_blocking(move || {
         rfd::MessageDialog::new()
@@ -264,6 +293,11 @@ async fn confirm(title: String, body: String) -> bool {
     })
     .await
     .unwrap_or(false)
+}
+
+#[cfg(mobile)]
+async fn confirm(_title: String, _body: String) -> bool {
+    false
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -819,17 +853,7 @@ pub async fn choose_game_rom(
         None
     } else {
         let start = game.executable_path.as_deref().and_then(Path::parent).map(Path::to_path_buf);
-        let picked = tauri::async_runtime::spawn_blocking(move || {
-            let mut dialog = rfd::FileDialog::new().set_title("Choose the game file");
-            if let Some(start) = start {
-                dialog = dialog.set_directory(start);
-            }
-            dialog.pick_file()
-        })
-        .await
-        .ok()
-        .flatten();
-        match picked {
+        match pick_game_file(start).await {
             Some(path) => Some(path),
             None => return Ok(game_view(&load_settings(&app), &game)),
         }
