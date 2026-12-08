@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { blurEverything, currentHash, openRoute } from "./helpers";
+import { blurEverything, currentHash, openRoute, waitForPage } from "./helpers";
 
 /**
  * The keys read a page the way a console does: up and down go from row to row,
@@ -296,27 +296,14 @@ test.describe("the store and settings read the same way", () => {
     await expect(page.locator(".store-section--top-rated .store-card__open").first()).toBeFocused();
   });
 
-  test("the detail keeps the keys inside it until it is closed", async ({ page }) => {
+  test("Enter on a card opens its game's page", async ({ page }) => {
     await openRoute(page, "#/store", "store");
     await blurEverything(page);
 
     const first = page.locator(".store-section--featured .store-card__open").first();
     await first.focus();
     await page.keyboard.press("Enter");
-    const dialog = page.locator("#app-page-store .store-detail");
-    await expect(dialog).toBeVisible();
-
-    for (const key of ["ArrowUp", "ArrowLeft", "ArrowDown", "ArrowRight", "Tab"]) {
-      await page.keyboard.press(key);
-      const inside = await page.evaluate(
-        () => document.querySelector("#app-page-store .store-detail")?.contains(document.activeElement) ?? false,
-      );
-      expect(inside, `${key} must not leave the detail`).toBe(true);
-    }
-
-    await page.keyboard.press("Escape");
-    await expect(dialog).toBeHidden();
-    await expect(first).toBeFocused();
+    await waitForPage(page, "game");
   });
 
   test("the settings column walks with up and down, takes the section with it, and climbs to the topbar", async ({

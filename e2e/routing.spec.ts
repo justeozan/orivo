@@ -28,7 +28,6 @@ test.describe("hash router", () => {
   test("in-app navigation encodes the id the same way a deep link does", async ({ page }) => {
     await openRoute(page, "#/store", "store");
     await page.locator("[data-focus-key='game-store:marvels-spider-man-2']").click();
-    await page.locator("[data-focus-key='detail-page']").click();
     await waitForPage(page, "game");
 
     expect(await currentHash(page)).toBe("#/games/store%3Amarvels-spider-man-2?from=store");
@@ -94,7 +93,6 @@ test.describe("hash router", () => {
 
     // A card opens its detail in place; the detail's "Game page" goes on.
     await page.locator("[data-focus-key='game-store:marvels-spider-man-2']").click();
-    await page.locator("[data-focus-key='detail-page']").click();
     await waitForPage(page, "game");
 
     await page.goBack();

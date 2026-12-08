@@ -56,21 +56,17 @@ test.describe("Store chevrons", () => {
   });
 });
 
-test.describe("Store detail", () => {
-  test("a card opens its game in place, and Escape puts it back", async ({ page }) => {
+test.describe("Store card", () => {
+  test("a card opens its game's page, and back returns to the card", async ({ page }) => {
     await openRoute(page, "#/store", "store");
     await page.locator(`[data-focus-key='game-${STORE_FIRST_GAME_ID}']`).click();
+    await waitForPage(page, "game");
 
-    const dialog = page.locator(`${storeHost} .store-detail`);
-    await expect(dialog).toBeVisible();
-    await expect(dialog).toHaveAttribute("aria-modal", "true");
-    await expect(dialog.locator(".store-detail__title")).toHaveText("Marvel's Spider-Man 2");
-    await expect(dialog.locator(".store-detail__amount")).toHaveText(/^\d+,\d{2}\s?€$/);
-    await expect(dialog.locator(".store-pill--brand")).toHaveText("PlayStation exclusive");
-    await expect(page.locator("[data-focus-key='detail-buy']")).toBeFocused();
+    expect(await currentHash(page)).toBe(`#/games/${encodeURIComponent(STORE_FIRST_GAME_ID)}?from=store`);
+    await expect(page.locator(".gd-back__label")).toHaveText("Back to Store");
 
-    await page.keyboard.press("Escape");
-    await expect(dialog).toBeHidden();
+    await page.locator(".gd-back").click();
+    await waitForPage(page, "store");
     await expect(page.locator(`[data-focus-key='game-${STORE_FIRST_GAME_ID}']`)).toBeFocused();
   });
 });
@@ -114,9 +110,8 @@ test.describe("Store never mutates the Library", () => {
     await wishlist.click();
     await expect(wishlist).toHaveAttribute("aria-pressed", "true");
 
-    // Browse a detail page from the Store as well, through the card's detail.
+    // Browse a game's page from the Store as well: its card opens the page.
     await page.locator(`[data-focus-key='game-${STORE_SECOND_GAME_ID}']`).click();
-    await page.locator("[data-focus-key='detail-page']").click();
     await waitForPage(page, "game");
     await page.locator(".gd-back").click();
     await waitForPage(page, "store");
@@ -155,7 +150,6 @@ test.describe("Store return state", () => {
     await openRoute(page, "#/store", "store");
 
     await page.locator(`[data-focus-key='game-${STORE_SECOND_GAME_ID}']`).click();
-    await page.locator("[data-focus-key='detail-page']").click();
     await waitForPage(page, "game");
 
     await page.locator(".gd-back").click();

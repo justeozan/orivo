@@ -256,41 +256,33 @@ pub enum PrimaryAction {
     /// A local game whose files moved where no search found them.
     Locate,
     ViewOffer,
+    /// A plugin's Store tab lists the game with a page of its own. The host
+    /// opens that page; the WebView only names the game.
+    OpenPluginPage,
     Unavailable,
 }
 
+/// The Store's own offer, shop and availability vocabulary. A game's page names
+/// a shop exactly as its Store card does, so a GOG or Humble offer is never
+/// shown as Steam.
+pub use crate::store::StoreOffer as StoreOfferView;
+
+/// A game a plugin's Store tab lists. The page it gave opens in the browser,
+/// and the price is the plugin's own quote, which Orivo cannot verify.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case")]
-pub enum StoreProviderView {
-    Steam,
-    Ubisoft,
-    Microsoft,
-    Apple,
-    GooglePlay,
-    InstantGaming,
+#[serde(rename_all = "camelCase")]
+pub struct PluginOfferView {
+    /// The plugin's Store tab name: the only shop name Orivo has for it.
+    pub label: String,
+    pub price: Option<PluginPriceView>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-pub struct StoreOfferView {
-    pub id: String,
-    pub game_id: String,
-    pub provider: StoreProviderView,
-    pub provider_label: String,
-    pub price_minor: Option<u64>,
-    pub currency: Option<String>,
-    pub region: String,
-    pub verified_at: Option<String>,
-    pub availability: OfferAvailability,
-    pub stale: bool,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case")]
-pub enum OfferAvailability {
-    Available,
-    Unavailable,
-    Unknown,
+pub struct PluginPriceView {
+    pub currency: String,
+    pub amount_minor: u32,
+    pub regular_amount_minor: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -354,6 +346,10 @@ pub struct GameDetailView {
     /// the UI judges fit against this machine instead of against macOS.
     #[serde(default)]
     pub host_platform: String,
+    /// Set only for a game a plugin's Store tab lists, which the library never
+    /// owns. Every other game leaves it absent.
+    #[serde(default)]
+    pub plugin_offer: Option<PluginOfferView>,
 }
 
 /// Normalised provider/library record accepted by the detail service. Store
@@ -773,6 +769,7 @@ impl GameDetailService {
             install_percent: record.install_percent,
             mac_compatibility: record.mac_compatibility,
             host_platform: crate::current_host_platform().to_string(),
+            plugin_offer: None,
         }))
     }
 }
@@ -795,14 +792,17 @@ pub fn get_game_detail(
 }
 
 /// Wishlist is deliberately stored outside `catalog.json` and does not alter
-/// ownership or Library membership.
+/// ownership or Library membership. `listed_elsewhere` says the Store or a
+/// plugin's Store tab lists the game, which a library that does not own it
+/// cannot tell.
 pub fn set_game_wishlist(
     service: &GameDetailService,
     game_id: String,
     wishlisted: bool,
+    listed_elsewhere: bool,
 ) -> Result<WishlistMutationView, GameDetailError> {
     validate_opaque_id("game id", &game_id)?;
-    if !service.contains(&game_id)? {
+    if !listed_elsewhere && !service.contains(&game_id)? {
         return Err(GameDetailError::NotFound);
     }
     service.state.set_wishlist(&game_id, wishlisted)?;
@@ -970,10 +970,7 @@ fn project_catalog_game(
             _ => PrimaryAction::Unavailable,
         }
     };
-    let description = game
-        .description
-        .clone()
-        .unwrap_or_else(|| "Ready for your next session.".into());
+    let description = game.description.clone().unwrap_or_default();
     let genres = game
         .extra
         .get(STEAM_STORE_GENRE_KEY)
@@ -1852,7 +1849,7 @@ mod tests {
             .upsert_record(record("local:aaa", true, PrimaryAction::Play))
             .unwrap();
 
-        set_game_wishlist(&service, "local:aaa".into(), true).unwrap();
+        set_game_wishlist(&service, "local:aaa".into(), true, false).unwrap();
         let reloaded = GameStateStore::load(path.clone()).unwrap();
 
         assert!(reloaded.wishlisted("local:aaa").unwrap());

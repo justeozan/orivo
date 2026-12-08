@@ -9,6 +9,7 @@ import type {
 } from "./contracts";
 import { WALLPAPER_CATEGORIES } from "./contracts";
 import type { PageActivation } from "./page-lifecycle";
+import type { StoreOffer } from "./contracts";
 import {
   createGameDetailPage,
   type GameDetailPageClient,
@@ -36,6 +37,7 @@ import {
   normaliseWallpaperSearch,
   readGameDetailRestoreState,
   reduceGameDetailState,
+  offerRows,
   resolvePrimaryAction,
   selectActionOffer,
   shouldOfferAboutToggle,
@@ -1029,6 +1031,35 @@ describe("section predicates", () => {
     ]);
   });
 
+  it("leaves achievements and activity to the games the account owns", () => {
+    // A store game has no record in the account: no panel for either, and no
+    // achievement count in the hero. The same data on an owned game still shows.
+    const activity = [
+      {
+        id: "a1",
+        actorName: "PixelNinja",
+        summary: "Reached 100 hours played",
+        detail: "",
+        avatarUrl: "",
+        occurredAt: null,
+      },
+    ];
+    const storeGame = detailWith({ owned: false, activity });
+    expect(visibleSections(storeGame)).not.toContain("achievements");
+    expect(visibleSections(storeGame)).not.toContain("activity");
+    expect(buildStatFacts(storeGame, 0).map((fact) => fact.id)).not.toContain(
+      "achievements",
+    );
+
+    const owned = detailWith({ owned: true, activity });
+    expect(visibleSections(owned)).toEqual(
+      expect.arrayContaining(["achievements", "activity"]),
+    );
+    expect(buildStatFacts(owned, 0).map((fact) => fact.id)).toContain(
+      "achievements",
+    );
+  });
+
   it("never renders friends or activity without real data", () => {
     expect(visibleSections(detailWith()).includes("friends")).toBe(false);
     expect(
@@ -1463,6 +1494,7 @@ function stubClient(
       createFallbackWallpaperSearch(category, ""),
     importWallpaper: async () => [],
     openOffer: async () => undefined,
+    openPluginPage: async () => undefined,
     installEpicGame: async () => undefined,
     uninstallEpicGame: async () => undefined,
     epicInstallStatus: async () => ({
@@ -1810,24 +1842,18 @@ describe("game detail page lifecycle", () => {
       }),
     );
     await page.activate(activationFor(gameRoute).activation);
-    host
-      .querySelector<HTMLButtonElement>("[data-focus-key='primary-action']")
-      ?.click();
+    host.querySelector<HTMLButtonElement>("[data-offer-id='offer_1']")?.click();
     await vi.waitFor(() => expect(openOffer).toHaveBeenCalledTimes(1));
     expect(openOffer).toHaveBeenCalledWith("offer_1", expect.anything());
   });
 
-  it("keeps the social cards in place, empty, when there is nothing to show", async () => {
+  it("leaves out the social cards when there is nothing to show", async () => {
     const { page, host } = mountPage(stubClient());
     await page.activate(activationFor(gameRoute).activation);
-    expect(host.querySelector(".gd-friends .gd-panel__empty")?.textContent).toBe(
-      "None of your friends play this yet.",
-    );
-    expect(host.querySelector(".gd-activity .gd-panel__empty")?.textContent).toBe(
-      "No recent activity.",
-    );
-    expect(host.querySelector(".gd-related .gd-panel__empty")).not.toBeNull();
-    expect(host.querySelectorAll(".gd-friends__item, .gd-activity__item")).toHaveLength(0);
+    expect(host.querySelector(".gd-friends")).toBeNull();
+    expect(host.querySelector(".gd-activity")).toBeNull();
+    expect(host.querySelector(".gd-related")).toBeNull();
+    expect(host.querySelector(".gd-panel__empty")).toBeNull();
   });
 
   it("renders a game with no media at all without breaking", async () => {
@@ -1937,5 +1963,257 @@ describe("game detail page lifecycle", () => {
       ),
     );
     expect(host.querySelector(".gd-search__status")).toBeNull();
+  });
+});
+
+describe("a plugin's game, on the same page", () => {
+  const quote = {
+    label: "Demo deals",
+    price: { currency: "EUR", amountMinor: 1_999, regularAmountMinor: null },
+  };
+
+  it("opens the page the plugin gave, names its tab, and prints the plugin's own price", () => {
+    const action = resolvePrimaryAction(
+      detailWith({ primaryAction: "open-plugin-page", pluginOffer: quote }),
+      "game_1",
+    );
+
+    expect(action).toMatchObject({
+      kind: "open-plugin-page",
+      label: "Buy on Demo deals",
+      intent: "open-plugin-page",
+      disabled: false,
+      hint: "Price from Demo deals, not verified by Orivo.",
+    });
+    expect(action.price).toMatch(/19[.,]99/);
+  });
+
+  it("says where it opens when the plugin quoted no price, rather than printing one", () => {
+    const action = resolvePrimaryAction(
+      detailWith({
+        primaryAction: "open-plugin-page",
+        pluginOffer: { label: "Demo deals", price: null },
+      }),
+      "game_1",
+    );
+
+    expect(action.price).toBeUndefined();
+    expect(action.hint).toBe("Opens the page Demo deals gives for this game.");
+  });
+
+  it("reads the host's quote, and keeps a missing amount missing rather than free", () => {
+    const base = {
+      id: "com.orivo.demo:alpha",
+      title: "Alpha",
+      source: "store",
+      primaryAction: "open-plugin-page",
+    };
+
+    expect(
+      normaliseGameDetail({ ...base, pluginOffer: { label: "Demo", price: { currency: "EUR" } } })
+        ?.pluginOffer,
+    ).toEqual({ label: "Demo", price: null });
+    expect(
+      normaliseGameDetail({
+        ...base,
+        pluginOffer: { label: "Demo", price: { currency: "EUR", amountMinor: 0, regularAmountMinor: 1_999 } },
+      })?.pluginOffer,
+    ).toEqual({
+      label: "Demo",
+      price: { currency: "EUR", amountMinor: 0, regularAmountMinor: 1_999 },
+    });
+    expect(normaliseGameDetail({ ...base })?.pluginOffer).toBeNull();
+  });
+
+  it("keeps the shop a Store game names: a GOG or Humble offer is never shown as Steam", () => {
+    const detail = normaliseGameDetail({
+      id: "gog:fixture",
+      title: "Fixture",
+      source: "store",
+      primaryAction: "view-offer",
+      offers: [
+        { id: "offer_gog", gameId: "gog:fixture", provider: "gog", providerLabel: "GOG", priceMinor: 999, currency: "EUR", region: "fr", availability: "available", stale: false },
+        { id: "offer_humble", gameId: "gog:fixture", provider: "humble", providerLabel: "Humble", priceMinor: null, currency: null, region: "fr", availability: "unknown", stale: false },
+      ],
+    });
+
+    expect(detail?.offers.map((offer) => offer.provider)).toEqual(["gog", "humble"]);
+  });
+});
+
+describe("purchase action", () => {
+  const steamOffer = (overrides: Partial<StoreOffer> = {}): StoreOffer => ({
+    id: "offer_steam",
+    gameId: "game_1",
+    provider: "steam",
+    providerLabel: "Steam",
+    priceMinor: 2_999,
+    currency: "USD",
+    region: "us",
+    verifiedAt: new Date().toISOString(),
+    availability: "available",
+    stale: false,
+    ...overrides,
+  });
+
+  it("names the shop, prints what it asks, and says how fresh that price is", () => {
+    const action = resolvePrimaryAction(
+      detailWith({ primaryAction: "view-offer", offers: [steamOffer()] }),
+      "game_1",
+    );
+
+    expect(action).toMatchObject({
+      kind: "view-offer",
+      label: "Buy on Steam",
+      intent: "open-offer",
+      disabled: false,
+      offerId: "offer_steam",
+      hint: "Steam · verified today",
+    });
+    expect(action.price).toMatch(/29[.,]99/);
+  });
+
+  it("prints no price it could not verify, and says so instead", () => {
+    const action = resolvePrimaryAction(
+      detailWith({
+        primaryAction: "view-offer",
+        offers: [steamOffer({ priceMinor: null, currency: null })],
+      }),
+      "game_1",
+    );
+
+    expect(action.price).toBeUndefined();
+    expect(action.hint).toBe("Available on Steam · price not verified");
+  });
+
+  it("dates a reading that is no longer recent, rather than passing it off as today's", () => {
+    const action = resolvePrimaryAction(
+      detailWith({
+        primaryAction: "view-offer",
+        offers: [steamOffer({ verifiedAt: new Date(Date.now() - 30 * 60 * 60 * 1_000).toISOString(), stale: true })],
+      }),
+      "game_1",
+    );
+
+    expect(action.hint).toMatch(/^Steam · read on .+$/);
+    expect(action.price).toMatch(/29[.,]99/);
+  });
+
+  it("stays disabled for an offer the shop no longer sells", () => {
+    expect(
+      resolvePrimaryAction(
+        detailWith({
+          primaryAction: "view-offer",
+          offers: [steamOffer({ availability: "unavailable" })],
+        }),
+        "game_1",
+      ),
+    ).toMatchObject({ intent: "none", disabled: true, offerId: null });
+  });
+});
+
+describe("offer rows: every shop that sells a store game", () => {
+  const offer = (overrides: Partial<StoreOffer> = {}): StoreOffer => ({
+    id: "offer_steam",
+    gameId: "game_1",
+    provider: "steam",
+    providerLabel: "Steam",
+    priceMinor: 2_999,
+    currency: "USD",
+    region: "us",
+    verifiedAt: new Date().toISOString(),
+    availability: "available",
+    stale: false,
+    ...overrides,
+  });
+  const gog: Partial<StoreOffer> = {
+    id: "offer_gog",
+    provider: "gog",
+    providerLabel: "GOG",
+    priceMinor: 1_999,
+  };
+
+  it("gives every shop its own row, cheapest first, with the best one marked", () => {
+    const rows = offerRows(
+      detailWith({ primaryAction: "view-offer", offers: [offer(), offer(gog)] }),
+    );
+
+    expect(rows.map((row) => row.offerId)).toEqual(["offer_gog", "offer_steam"]);
+    expect(rows.map((row) => row.label)).toEqual(["GOG", "Steam"]);
+    expect(rows.map((row) => row.best)).toEqual([true, false]);
+    expect(rows[0]?.price).toMatch(/19[.,]99/);
+  });
+
+  it("names each row's shop, so the button can take that shop's colour", () => {
+    const rows = offerRows(
+      detailWith({ primaryAction: "view-offer", offers: [offer(), offer(gog)] }),
+    );
+
+    expect(rows.map((row) => row.provider)).toEqual(["gog", "steam"]);
+  });
+
+  it("prints the name people say on a shop's button, not the store's legal one", () => {
+    const rows = offerRows(
+      detailWith({
+        primaryAction: "view-offer",
+        offers: [
+          offer({ id: "offer_xbox", provider: "microsoft", providerLabel: "Microsoft/Xbox" }),
+          offer({ id: "offer_ps", provider: "playstation", providerLabel: "PlayStation Store" }),
+        ],
+      }),
+    );
+
+    expect(rows.map((row) => row.label).sort()).toEqual(["PlayStation", "Xbox"]);
+  });
+
+  it("keeps a shop that no longer sells the game in its place, disabled and marked", () => {
+    const rows = offerRows(
+      detailWith({
+        primaryAction: "view-offer",
+        offers: [offer({ ...gog, availability: "unavailable" }), offer()],
+      }),
+    );
+
+    expect(rows.map((row) => row.offerId)).toEqual(["offer_steam", "offer_gog"]);
+    expect(rows[0]).toMatchObject({ best: true, disabled: false, stale: false });
+    expect(rows[1]).toMatchObject({ best: false, disabled: true, price: "Unavailable" });
+  });
+
+  it("prints a dash for a price nobody verified, and keeps that shop buyable", () => {
+    const [row] = offerRows(
+      detailWith({
+        primaryAction: "view-offer",
+        offers: [offer({ priceMinor: null, currency: null })],
+      }),
+    );
+
+    expect(row?.price).toBe("—");
+    expect(row?.hint).toMatch(/not verified|non vérifié/);
+    expect(row?.disabled).toBe(false);
+  });
+
+  it("never calls a missing price stale, since there is no reading to have aged", () => {
+    const [row] = offerRows(
+      detailWith({
+        primaryAction: "view-offer",
+        offers: [offer({ priceMinor: null, currency: null, stale: true })],
+      }),
+    );
+
+    expect(row?.stale).toBe(false);
+  });
+
+  it("dims a stale price on its own row, and keeps that shop buyable", () => {
+    const [row] = offerRows(
+      detailWith({ primaryAction: "view-offer", offers: [offer({ stale: true })] }),
+    );
+
+    expect(row).toMatchObject({ stale: true, disabled: false, best: true });
+    expect(row?.price).toMatch(/29[.,]99/);
+  });
+
+  it("has no rows for a game no shop sells", () => {
+    expect(offerRows(detailWith({ primaryAction: "unavailable", offers: [] }))).toEqual([]);
+    expect(offerRows(null)).toEqual([]);
   });
 });

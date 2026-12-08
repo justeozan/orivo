@@ -332,7 +332,24 @@ export interface GameDetailView extends GameSummary {
     | "configure-wine"
     | "locate"
     | "view-offer"
+    | "open-plugin-page"
     | "unavailable";
+  /**
+   * Set only for a game a plugin's Store tab lists, which the library does not
+   * own: the tab's name and the plugin's own quote. Absent for every other game.
+   */
+  pluginOffer?: PluginOffer | null;
+}
+
+/** A plugin's game as its Store tab presents it. The page opens in the browser. */
+export interface PluginOffer {
+  /** The plugin's Store tab name: the only shop name Orivo has for it. */
+  label: string;
+  price: {
+    currency: string;
+    amountMinor: number;
+    regularAmountMinor: number | null;
+  } | null;
 }
 
 /**

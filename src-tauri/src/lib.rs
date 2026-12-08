@@ -1407,18 +1407,38 @@ fn game_detail_message(error: GameDetailError) -> String {
 #[tauri::command]
 fn get_game_detail(
     game_id: String,
+    app: AppHandle,
     detail: State<'_, Arc<GameDetailService>>,
+    plugin_tabs: State<'_, Arc<plugin_store_tabs::PluginStoreTabs>>,
 ) -> Result<Option<GameDetailView>, String> {
-    game_detail::get_game_detail(detail.inner(), game_id).map_err(game_detail_message)
+    let owned = game_detail::get_game_detail(detail.inner(), game_id.clone())
+        .map_err(game_detail_message)?;
+    if owned.is_some() {
+        return Ok(owned);
+    }
+    // Not in the library: the Store lists the game, or a plugin's Store tab
+    // does. The page is the same one; only what the player can do differs.
+    let wishlisted = detail
+        .state()
+        .wishlisted(&game_id)
+        .map_err(game_detail_message)?;
+    match store::store_game_detail(&app, &game_id, wishlisted)? {
+        Some(view) => Ok(Some(view)),
+        None => Ok(plugin_tabs.game_detail(&game_id, wishlisted)),
+    }
 }
 
 #[tauri::command]
 fn set_game_wishlist(
     game_id: String,
     wishlisted: bool,
+    app: AppHandle,
     detail: State<'_, Arc<GameDetailService>>,
+    plugin_tabs: State<'_, Arc<plugin_store_tabs::PluginStoreTabs>>,
 ) -> Result<WishlistMutationView, String> {
-    game_detail::set_game_wishlist(detail.inner(), game_id, wishlisted).map_err(game_detail_message)
+    let listed_elsewhere = store::lists_game(&app, &game_id)? || plugin_tabs.lists_game(&game_id);
+    game_detail::set_game_wishlist(detail.inner(), game_id, wishlisted, listed_elsewhere)
+        .map_err(game_detail_message)
 }
 
 /// The single catalog write path. Persisting and republishing the derived
@@ -9451,7 +9471,7 @@ fn owned_steam_game_to_catalog_game(
         arguments: Vec::new(),
         description: Some(
             if installed {
-                "Installed through Steam. Ready for your next session."
+                "Installed through Steam."
             } else {
                 "Owned on Steam. Install it in Steam to play."
             }
@@ -10256,10 +10276,7 @@ fn game_view(game: &Game, catalog: &Catalog, cache_dir: Option<&Path>) -> GameVi
     GameView {
         id: game.id.clone(),
         title: game.title.clone(),
-        description: game
-            .description
-            .clone()
-            .unwrap_or_else(|| "Ready for your next session.".into()),
+        description: game.description.clone().unwrap_or_default(),
         metadata: game
             .metadata
             .clone()
@@ -11730,7 +11747,7 @@ pub(crate) mod tests {
             assert_eq!(view.summary.id, game.id);
             assert!(!view.summary.cover_url.is_empty(), "{}", game.id);
             assert!(
-                game_detail::set_game_wishlist(&detail, game.id.clone(), true).is_ok(),
+                game_detail::set_game_wishlist(&detail, game.id.clone(), true, false).is_ok(),
                 "{}",
                 game.id
             );

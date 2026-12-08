@@ -1,4 +1,5 @@
 import "./game-detail-page.css";
+import { ambientPalette } from "./ambient-colour";
 import { applyLogoFit, prepareLogo } from "./logo-fit";
 import { invoke } from "./host";
 import { WALLPAPER_CATEGORIES } from "./contracts";
@@ -18,7 +19,6 @@ import { t } from "./i18n";
 import { sourceBadge } from "./source-model";
 import type { AppPage, PageActivation } from "./page-lifecycle";
 import {
-  buildMetaFacts,
   buildStatFacts,
   createFallbackGameDetail,
   createFallbackImportedWallpaper,
@@ -34,13 +34,16 @@ import {
   normaliseStoreMedia,
   normaliseWallpaperSearch,
   platformLabels,
-  statusChips,
   previewedMedia,
   reduceGameDetailState,
+  offerRows,
+  type PrimaryActionDescriptor,
   resolvePrimaryAction,
   storeMovieSource,
   shouldOfferAboutToggle,
+  hasAchievementsContent,
   shouldRenderSection,
+  showsLibrarySections,
   toGameDetailRestoreState,
   withSampleSocialData,
   type GameDetailPageAction,
@@ -56,6 +59,20 @@ import {
   whenMediaSaveSettled,
 } from "./media-save-queue";
 import { fillStoreChoiceMenu, type StoreChoice, type StoreChoicesClient } from "./store-choices";
+import { takeOpenOrigin, type OpenOrigin } from "./detail-origin";
+import { prefersReducedMotion } from "./motion";
+import { shopMark } from "./shop-marks";
+import {
+  createDefaultQuikyClient,
+  createQuikyController,
+  formatQuikyLabel,
+  isQuikyBusy,
+  matchTitle,
+  quikyPercent,
+  type QuikyClient,
+  type QuikyController,
+  type QuikyTitle,
+} from "./quiky-install";
 
 export interface GameDetailPageClient {
   getDetail(gameId: string, signal: AbortSignal): Promise<GameDetailView>;
@@ -99,6 +116,8 @@ export interface GameDetailPageClient {
     signal: AbortSignal,
   ): Promise<GameMediaView[]>;
   openOffer(offerId: string, signal: AbortSignal): Promise<void>;
+  /** Open the page a plugin's Store tab gave for this game, in the browser. */
+  openPluginPage(gameId: string, signal: AbortSignal): Promise<void>;
   /** Ask the local Epic Games Launcher to start downloading an owned game. */
   installEpicGame(gameId: string, signal: AbortSignal): Promise<void>;
   /** Read what that launcher reports for the game right now. */
@@ -275,6 +294,11 @@ export interface GameDetailPageOptions {
   playportInstalled?(): boolean;
   /** Whether the App Store may sell a GOG or Epic game's iOS version (iOS). */
   appStoreVersions?(): boolean;
+  /**
+   * The installer a repack is offered through (`quiky-install.ts`). Absent means
+   * the real host; a test hands it a recorder.
+   */
+  quiky?: QuikyClient;
   client?: GameDetailPageClient;
 }
 
@@ -360,6 +384,10 @@ export function createDefaultGameDetailPageClient(): GameDetailPageClient {
     async openOffer(offerId, signal) {
       if (!isTauriRuntime()) return;
       await invokeWhileActive("open_store_offer", { offerId }, signal);
+    },
+    async openPluginPage(gameId, signal) {
+      if (!isTauriRuntime()) return;
+      await invokeWhileActive("open_plugin_store_page", { gameId }, signal);
     },
     async installEpicGame(gameId, signal) {
       if (!isTauriRuntime()) return;
@@ -564,6 +592,11 @@ export function createGameDetailPage(options: GameDetailPageOptions): AppPage {
   let epicProgressTimer: ReturnType<typeof setTimeout> | null = null;
   /** The percentage the poll last measured, so the hero chip moves with it. */
   let epicProgressPercent: number | null = null;
+  /** The installer for a repack offered beside the purchase; one per activation. */
+  let quiky: QuikyController | null = null;
+  let quikyOff: (() => void) | null = null;
+  /** Where the store card stood when this game was opened, until its first paint takes it. */
+  let pendingOpen: OpenOrigin | null = null;
 
   const isActive = (context = activation): context is PageActivation =>
     Boolean(context && context.isCurrent() && !context.signal.aborted);
@@ -764,6 +797,145 @@ export function createGameDetailPage(options: GameDetailPageOptions): AppPage {
     openMoreMenu(button, menu);
   };
 
+  // ---------------------------------------------------------------------------
+  // Install with Quicky
+  // ---------------------------------------------------------------------------
+
+  /**
+   * The repack a page offers beside its purchase, for a game the machine does
+   * not play yet. Quicky either names the title already, and its install paints
+   * on the button, or it can search its sources for a game it does not name yet,
+   * and the shopper starts that search from the button.
+   */
+  type QuickyOffer = { kind: "title"; title: QuikyTitle } | { kind: "search" };
+
+  const quickyOfferFor = (detail: GameDetailViewModel): QuickyOffer | null => {
+    if (detail.primaryAction === "play") return null;
+    const status = quiky?.status();
+    if (!status?.available) return null;
+    const title = matchTitle(status.titles, detail.title);
+    if (title) return title.installed ? null : { kind: "title", title };
+    return status.searchable && !detail.owned ? { kind: "search" } : null;
+  };
+
+  const teardownQuicky = (): void => {
+    quikyOff?.();
+    quikyOff = null;
+    quiky?.dispose();
+    quiky = null;
+  };
+
+  const handleQuickyInstall = async (slug: string): Promise<void> => {
+    const controller = quiky;
+    const context = activation;
+    const gameId = state.gameId;
+    if (!controller || !isActive(context) || !gameId) return;
+    // One control, two jobs: while the host works on it, it is the way out.
+    if (isQuikyBusy(controller.progressFor(slug))) {
+      await controller.cancel(slug);
+      return;
+    }
+    await controller.install(slug, gameId);
+    const progress = controller.progressFor(slug);
+    if (progress?.phase === "failed" && progress.message) showTransientStatus(progress.message);
+  };
+
+  /**
+   * The search a button starts for a game Quicky does not name. A title that
+   * matches exactly installs at once; a looser hit is listed beside the button,
+   * so the shopper picks the repack and Orivo never guesses one.
+   */
+  const handleQuickySearch = async (
+    query: string,
+    button: HTMLButtonElement,
+    menu: HTMLElement,
+  ): Promise<void> => {
+    const controller = quiky;
+    const context = activation;
+    const gameId = state.gameId;
+    if (!controller || !isActive(context) || !gameId) return;
+    if (!menu.hidden) {
+      closeMoreMenu(button, menu);
+      return;
+    }
+    setQuickySearching(button, true);
+    let hits: QuikyTitle[];
+    try {
+      hits = await controller.search(query, context.signal);
+    } catch (error) {
+      if (isFresh(context, gameId) && !isUserCancellation(error)) {
+        showTransientStatus(requestErrorMessage(error, t("store.quiky.failed")));
+      }
+      return;
+    } finally {
+      setQuickySearching(button, false);
+    }
+    if (!isFresh(context, gameId)) return;
+    const exact = matchTitle(hits, query);
+    if (exact) {
+      if (!exact.installed) await handleQuickyInstall(exact.slug);
+      return;
+    }
+    const choices = hits
+      .filter((hit) => !hit.installed)
+      .map((hit) => ({
+        id: hit.slug,
+        label: hit.title,
+        detail:
+          hit.source === "fitgirl" ? t("store.quiky.fitgirl") : t("store.quiky.windowsInstaller"),
+      }));
+    if (choices.length === 0) {
+      showTransientStatus(t("store.quiky.empty"));
+      return;
+    }
+    fillStoreChoiceMenu(menu, choices, (choice) => {
+      closeMoreMenu(button, menu);
+      void handleQuickyInstall(choice.id);
+    });
+    openMoreMenu(button, menu);
+  };
+
+  /** The search's own state on the button: busy, and not clickable while it runs. */
+  const setQuickySearching = (button: HTMLButtonElement, busy: boolean): void => {
+    button.disabled = busy;
+    const label = button.querySelector(".gd-button__label");
+    if (label) label.textContent = busy ? t("store.quiky.searching") : t("runners.quiky.install");
+  };
+
+  /**
+   * Every installer tick. Whether this game is offered a repack changes the hero
+   * and rebuilds it; a tick on the same offer repaints its one button, so a
+   * download never restarts the trailer playing behind it.
+   */
+  const onQuickyChange = (): void => {
+    if (!state.detail) return;
+    const offer = quickyOfferFor(state.detail);
+    const button = pageRoot?.querySelector<HTMLElement>(".gd-quicky-install") ?? null;
+    if (offer?.kind === "title" && button?.dataset.slug === offer.title.slug) {
+      paintQuickyInstall(button, offer.title);
+      return;
+    }
+    // A search that found only looser hits leaves the same offer on screen, and
+    // its results open beside the button: a repaint would close them.
+    if (offer?.kind === "search" && button?.dataset.quickyMode === "search") return;
+    if (offer || button) render();
+  };
+
+  /** Every shop page opens in the browser and says the same thing about it. */
+  const openShopPage = async (
+    context: PageActivation,
+    gameId: GameId,
+    open: () => Promise<void>,
+  ): Promise<void> => {
+    try {
+      await open();
+      if (isFresh(context, gameId)) showTransientStatus(t("detail.offer.opened"));
+    } catch (error) {
+      if (!isFresh(context, gameId) || isUserCancellation(error)) return;
+      showTransientStatus(requestErrorMessage(error, t("detail.offer.openFailed")));
+    }
+  };
+
   const handlePrimaryAction = async (button?: HTMLElement, menu?: HTMLElement): Promise<void> => {
     const context = activation;
     const gameId = state.gameId;
@@ -808,17 +980,13 @@ export function createGameDetailPage(options: GameDetailPageOptions): AppPage {
       }
       return;
     }
-    if (action.intent !== "open-offer" || !action.offerId) return;
-    try {
-      await client.openOffer(action.offerId, context.signal);
-      if (isFresh(context, gameId))
-        showTransientStatus(t("detail.offer.opened"));
-    } catch (error) {
-      if (!isFresh(context, gameId) || isUserCancellation(error)) return;
-      showTransientStatus(
-        requestErrorMessage(error, t("detail.offer.openFailed")),
-      );
+    if (action.intent === "open-plugin-page") {
+      await openShopPage(context, gameId, () => client.openPluginPage(gameId, context.signal));
+      return;
     }
+    const offerId = action.offerId;
+    if (action.intent !== "open-offer" || !offerId) return;
+    await openShopPage(context, gameId, () => client.openOffer(offerId, context.signal));
   };
 
   /**
@@ -1253,7 +1421,7 @@ export function createGameDetailPage(options: GameDetailPageOptions): AppPage {
 
   const renderFactList = (
     className: string,
-    facts: ReturnType<typeof buildMetaFacts>,
+    facts: ReturnType<typeof buildStatFacts>,
     separator: boolean,
   ): HTMLElement => {
     const list = element("ul", className);
@@ -1271,6 +1439,124 @@ export function createGameDetailPage(options: GameDetailPageOptions): AppPage {
     return list;
   };
 
+  /** The repack's install, beside the purchase. Its label and bar are painted in place. */
+  const renderQuickyInstall = (detail: GameDetailViewModel): HTMLElement | null => {
+    const offer = quickyOfferFor(detail);
+    if (!offer) return null;
+    return offer.kind === "search"
+      ? renderQuickySearch(detail.title)
+      : renderQuickyTitle(offer.title);
+  };
+
+  const renderQuickyTitle = (title: QuikyTitle): HTMLElement => {
+    const button = element("button", "gd-button gd-button--ghost gd-quicky-install");
+    button.type = "button";
+    button.dataset.focusKey = "quicky-install";
+    button.dataset.slug = title.slug;
+    const fill = element("span", "gd-quicky-install__fill");
+    fill.setAttribute("aria-hidden", "true");
+    button.append(fill, iconElement("bolt"), element("span", "gd-button__label"));
+    button.addEventListener("click", () => void handleQuickyInstall(title.slug));
+    paintQuickyInstall(button, title);
+    return button;
+  };
+
+  /**
+   * A game Quicky does not name yet: the button searches for it, and whatever
+   * the search finds opens beside the button. Its label is the install's own.
+   */
+  const renderQuickySearch = (query: string): HTMLElement => {
+    const control = element("span", "play-control gd-quicky");
+    const menu = element("div", "play-launch-menu");
+    menu.setAttribute("role", "menu");
+    menu.setAttribute("aria-label", t("store.quiky.resultsLabel"));
+    menu.hidden = true;
+    const button = element("button", "gd-button gd-button--ghost gd-quicky-install");
+    button.type = "button";
+    button.dataset.focusKey = "quicky-install";
+    button.dataset.quickyMode = "search";
+    button.title = t("detail.quicky.searchHint", { title: query });
+    button.setAttribute("aria-haspopup", "menu");
+    button.setAttribute("aria-expanded", "false");
+    button.append(
+      iconElement("bolt"),
+      element("span", "gd-button__label", t("runners.quiky.install")),
+    );
+    button.addEventListener("click", () => void handleQuickySearch(query, button, menu));
+    control.append(button, menu);
+    return control;
+  };
+
+  /** The installer's ticks land here: the label and the bar, on the node that exists. */
+  const paintQuickyInstall = (button: HTMLElement, title: QuikyTitle): void => {
+    const progress = quiky?.progressFor(title.slug) ?? null;
+    const busy = isQuikyBusy(progress);
+    const label = formatQuikyLabel(progress, title);
+    const text = button.querySelector(".gd-button__label");
+    if (text) text.textContent = label;
+    const fill = button.querySelector<HTMLElement>(".gd-quicky-install__fill");
+    if (fill) fill.style.width = busy ? `${quikyPercent(progress)}%` : "0%";
+    button.dataset.phase = progress?.phase ?? "idle";
+    button.setAttribute(
+      "aria-label",
+      busy
+        ? t("store.install.cancelAria", { title: title.title, phase: label })
+        : t("store.install.aria", { title: title.title }),
+    );
+  };
+
+  /**
+   * What the primary action will do, named as the Library's Play button names
+   * it (`styles.css`, `.play-button[data-kind]`): the same keys, so the two
+   * pages dress the same answer the same way, and the scene's colour is allowed
+   * in only where something can be started. This page never streams or
+   * emulates — those are launch kinds the host resolves in the Library.
+   */
+  type PrimaryActionKind = "play" | "install" | "locate" | "downloading" | "unavailable";
+
+  const primaryActionKind = (descriptor: PrimaryActionDescriptor): PrimaryActionKind => {
+    // The button is the bar while a download runs, whatever it is disabled by.
+    if (typeof descriptor.progress === "number") return "downloading";
+    // Nothing to start keeps the grey, whichever reason stands behind it: an
+    // unavailable game, a host it cannot run on, a shop with nothing to open.
+    if (descriptor.disabled) return "unavailable";
+    if (descriptor.kind === "play") return "play";
+    if (descriptor.kind === "locate") return "locate";
+    return "install";
+  };
+
+  /**
+   * The lights take their colour from the picture behind them, exactly as the
+   * Library's Play does (`ambient-colour.ts`): this band's own artwork, read
+   * once per source and shared with the scene above it. A game with no picture,
+   * or one whose pixels cannot be read, keeps the palette `data-kind` picked;
+   * a page that has moved on to another game never paints a late answer onto
+   * its button.
+   */
+  const applyPrimaryAmbient = (button: HTMLButtonElement): void => {
+    // The chosen wallpaper or the hero art — never the slideshow, which rotates
+    // screenshots and would re-tint the button every few seconds.
+    const source = heroImageUrl(state);
+    if (!source) return;
+    const gameId = state.gameId;
+    void ambientPalette(source).then((palette) => {
+      if (!palette || !button.isConnected || state.gameId !== gameId) return;
+      button.style.setProperty("--ambient-a", palette.a);
+      button.style.setProperty("--ambient-b", palette.b);
+      button.style.setProperty("--ambient-c", palette.c);
+      button.style.setProperty("--ambient-spark", palette.spark);
+      button.style.setProperty("--ambient-rim", palette.rim);
+      button.dataset.ambient = source;
+    });
+  };
+
+  /**
+   * The band's one call to action: the Library's Play button — the same glass
+   * pill, the same three drifting lights and turning rim (styles.css) — in this
+   * page's row, at this row's size (game-detail-page.css). What it will do
+   * picks the palette, the artwork behind it tints it, and only the size and
+   * the quiet states are this page's to say.
+   */
   const renderPrimaryAction = (detail: GameDetailViewModel): HTMLElement => {
     const descriptor = resolvePrimaryAction(
       detail,
@@ -1278,25 +1564,27 @@ export function createGameDetailPage(options: GameDetailPageOptions): AppPage {
       epicProgressPercent,
       actionOptions(),
     );
-    const button = element(
-      "button",
-      "gd-button gd-button--primary gd-primary-action",
-    );
+    const button = element("button", "play-button gd-primary-action");
     button.type = "button";
     button.dataset.focusKey = "primary-action";
     // What the keys land on when the page opens: the thing it is for.
     button.dataset.navAnchor = "";
     button.dataset.action = descriptor.kind;
+    button.dataset.kind = primaryActionKind(descriptor);
     button.disabled = descriptor.disabled;
     button.title = descriptor.hint;
     button.setAttribute(
       "aria-label",
       `${descriptor.label}: ${descriptor.hint}`,
     );
+    const aura = element("span", "play-button__aura");
+    aura.setAttribute("aria-hidden", "true");
+    aura.append(element("i"), element("i"), element("i"));
+    button.append(aura);
     // The fill sits under the label rather than replacing it, so the button
     // stays a button — same size, same position — while it doubles as the bar.
     if (typeof descriptor.progress === "number") {
-      const fill = element("span", "gd-primary-action__fill");
+      const fill = element("span", "play-button__fill");
       fill.style.width = `${Math.min(100, Math.max(0, descriptor.progress))}%`;
       button.append(fill);
       button.dataset.progress = String(descriptor.progress);
@@ -1305,10 +1593,14 @@ export function createGameDetailPage(options: GameDetailPageOptions): AppPage {
       button.setAttribute("aria-valuemin", "0");
       button.setAttribute("aria-valuemax", "100");
     }
-    button.append(
-      iconElement(descriptor.icon),
-      element("span", "gd-button__label", descriptor.label),
-    );
+    const glyph = element("span", "play-button__icon");
+    glyph.setAttribute("aria-hidden", "true");
+    // The icon the descriptor names, not the kind's: this page says "Configure
+    // Wine" with a gear where the Library would only ever say "Install".
+    glyph.innerHTML = icon(descriptor.icon);
+    button.append(glyph, element("span", "play-button__label", descriptor.label));
+    if (descriptor.price) button.append(element("span", "gd-button__price", descriptor.price));
+    applyPrimaryAmbient(button);
     if (descriptor.intent !== "store-choices") {
       button.addEventListener("click", () => void handlePrimaryAction());
       return button;
@@ -1335,6 +1627,58 @@ export function createGameDetailPage(options: GameDetailPageOptions): AppPage {
   /** The primary action is a single pill — the old split "Play ▾" chevron is gone. */
   const renderPrimaryActionGroup = (detail: GameDetailViewModel): HTMLElement =>
     renderPrimaryAction(detail);
+
+  /**
+   * A store game is bought from whichever shop the shopper picks, so every shop
+   * that sells it gets its own button, coloured by that shop, with its price.
+   * Two to a row at most; nothing is folded behind a menu.
+   */
+  const renderOfferRows = (detail: GameDetailViewModel): HTMLElement => {
+    const group = element("div", "gd-offers");
+    group.setAttribute("role", "group");
+    group.setAttribute("aria-label", t("detail.offers.label"));
+    for (const row of offerRows(detail)) {
+      const button = element("button", "gd-button gd-offer");
+      button.type = "button";
+      button.dataset.focusKey = `offer-${row.offerId}`;
+      button.dataset.offerId = row.offerId;
+      button.dataset.provider = row.provider;
+      if (row.stale) button.dataset.stale = "";
+      // What the keys land on when the page opens: the best way in.
+      if (row.best) button.dataset.navAnchor = "";
+      button.disabled = row.disabled;
+      button.title = row.hint;
+      button.setAttribute(
+        "aria-label",
+        `${t("store.detail.buy", { provider: row.label })}, ${row.price}. ${row.hint}`,
+      );
+      // The shop's symbol, not its name; the name stays in the aria-label and
+      // the tooltip. A shop with no symbol keeps its name, never a blank button.
+      const mark = shopMark(row.provider);
+      if (mark) {
+        const symbol = element("span", "gd-offer__symbol");
+        // A constant SVG from `shop-marks.ts`, never store text.
+        symbol.innerHTML = mark;
+        button.append(symbol, element("span", "gd-offer__price", row.price));
+      } else {
+        button.append(
+          element("span", "gd-offer__label", row.label),
+          element("span", "gd-offer__price", row.price),
+        );
+      }
+      button.addEventListener("click", () => void openOfferRow(row.offerId));
+      group.append(button);
+    }
+    return group;
+  };
+
+  /** One shop's page, the shopper's own pick: never the best offer by default. */
+  const openOfferRow = async (offerId: string): Promise<void> => {
+    const context = activation;
+    const gameId = state.gameId;
+    if (!isActive(context) || !gameId) return;
+    await openShopPage(context, gameId, () => client.openOffer(offerId, context.signal));
+  };
 
   /** Optimistic favourite toggle; a failed save flips the button back. */
   const handleWishlist = async (): Promise<void> => {
@@ -1373,14 +1717,8 @@ export function createGameDetailPage(options: GameDetailPageOptions): AppPage {
         ? t("detail.wishlist.remove", { title: detail.title })
         : t("detail.wishlist.add", { title: detail.title }),
     );
-    button.append(
-      iconElement(detail.wishlisted ? "heart-filled" : "heart"),
-      element(
-        "span",
-        "gd-button__label",
-        t("detail.favourite"),
-      ),
-    );
+    // Icon only: the label lives in aria-label and the title.
+    button.append(iconElement(detail.wishlisted ? "heart-filled" : "heart"));
     button.addEventListener("click", () => void handleWishlist());
     return button;
   };
@@ -2215,51 +2553,8 @@ export function createGameDetailPage(options: GameDetailPageOptions): AppPage {
     return modal;
   };
 
-  /**
-   * The larger source logo under the title: each store's own mark for a game
-   * that came from a connected account, a local-machine glyph for everything
-   * living on this device. A logo, not a text badge — the label only exists for
-   * assistive tech and the tooltip.
-   */
-  const renderSourceBadge = (detail: GameDetailViewModel): HTMLElement => {
-    const source = sourceBadge(detail.source) ?? {
-      label: t("detail.source.local"),
-      icon: "local" as const,
-    };
-    const badge = element("span", "gd-source");
-    badge.dataset.source = detail.source;
-    badge.setAttribute("role", "img");
-    badge.setAttribute("aria-label", t("detail.source.label", { source: source.label }));
-    badge.title = source.label;
-    badge.innerHTML = icon(source.icon);
-    return badge;
-  };
-
-  /**
-   * "Not installed" and "Windows only" are the two facts the Play button cannot
-   * express, so they get their own row rather than being folded into the meta
-   * line — which deliberately strips runtime state.
-   */
-  const renderStatusChips = (
-    detail: GameDetailViewModel,
-  ): HTMLElement | null => {
-    const chips = statusChips(detail);
-    if (chips.length === 0) return null;
-    const row = element("div", "gd-chiprow");
-    for (const chip of chips) {
-      const item = element("span", "gd-chiprow__chip");
-      item.dataset.tone = chip.tone;
-      item.dataset.chip = chip.id;
-      item.append(iconElement(chip.icon, "gd-chiprow__icon"));
-      item.append(element("span", "gd-chiprow__label", chip.label));
-      row.append(item);
-    }
-    return row;
-  };
-
   const renderHero = (detail: GameDetailViewModel): HTMLElement => {
     const hero = element("section", "gd-hero");
-    hero.append(renderHeroMedia(detail), element("div", "gd-hero__veil"));
     // The back control and media rail float over the art, matching the
     // reference; the copy column is inset to the shared left margin.
     hero.append(renderBackButton());
@@ -2286,21 +2581,17 @@ export function createGameDetailPage(options: GameDetailPageOptions): AppPage {
         title.setAttribute("aria-label", detail.title);
       });
     }
-    // The approved design's meta row starts straight at the developer name —
-    // no source logo in front of it.
-    const subline = element("div", "gd-hero__subline");
-    subline.append(renderSourceBadge(detail));
-    const metaFacts = buildMetaFacts(detail);
-    if (metaFacts.length > 0)
-      subline.append(renderFactList("gd-meta", metaFacts, true));
-    copy.append(subline);
-    const chips = renderStatusChips(detail);
-    if (chips) copy.append(chips);
     // No summary here: "About this game" carries it a few hundred pixels below,
     // and printing it twice cost the hero the height its actions needed.
     const actions = element("div", "gd-hero__actions");
+    const quickyInstall = renderQuickyInstall(detail);
+    // A store game's band is shops first; the shops keep the house button's size.
+    const shops = detail.primaryAction === "view-offer";
     actions.append(
-      renderPrimaryActionGroup(detail),
+      ...(shops
+        ? [renderOfferRows(detail)]
+        : [renderPrimaryActionGroup(detail)]),
+      ...(quickyInstall ? [quickyInstall] : []),
       renderFavouriteButton(detail),
       renderMoreButton(detail),
     );
@@ -2312,8 +2603,8 @@ export function createGameDetailPage(options: GameDetailPageOptions): AppPage {
   };
 
   const renderAbout = (detail: GameDetailViewModel): HTMLElement => {
-    const section = element("section", "gd-panel gd-about");
-    section.append(element("h2", "gd-panel__title", t("detail.about.title")));
+    // No heading of its own: it reads as the start of Game info.
+    const section = element("div", "gd-about");
     const body = element("div", "gd-about__body");
     body.classList.toggle("gd-about__body--clamped", !state.aboutExpanded);
     for (const paragraph of detail.about
@@ -2353,6 +2644,7 @@ export function createGameDetailPage(options: GameDetailPageOptions): AppPage {
   const renderGameInfo = (detail: GameDetailViewModel): HTMLElement => {
     const section = element("section", "gd-panel gd-info");
     section.append(element("h2", "gd-panel__title", t("detail.info.title")));
+    if (shouldRenderSection(detail, "about")) section.append(renderAbout(detail));
     const list = element("dl", "gd-info__list");
     // Store comes first and is always known: a game Orivo can show came from
     // somewhere. Without it this panel vanished entirely for any title whose
@@ -2371,22 +2663,17 @@ export function createGameDetailPage(options: GameDetailPageOptions): AppPage {
       ],
       [t("detail.info.genre"), detail.genres.length > 0 ? detail.genres.join(", ") : null],
     ];
-    // Every row stands even when its source said nothing: a card of one line
-    // read as broken, and the same rows in the same places on every game are
-    // what make the panel scannable. An unknown is a quiet dash.
+    // A missing fact is not drawn: no label and no dash. Only what is known.
     for (const [label, value] of rows) {
+      if (!value) continue;
       list.append(
         element("dt", "gd-info__term", label),
-        value
-          ? element("dd", "gd-info__value", value)
-          : element("dd", "gd-info__value gd-info__value--unknown", "—"),
+        element("dd", "gd-info__value", value),
       );
     }
     // Platform renders as brand glyphs, matching the reference's Windows mark.
-    list.append(element("dt", "gd-info__term", t("detail.info.platform")));
-    if (detail.supportedPlatforms.length === 0) {
-      list.append(element("dd", "gd-info__value gd-info__value--unknown", "—"));
-    } else {
+    if (detail.supportedPlatforms.length > 0) {
+      list.append(element("dt", "gd-info__term", t("detail.info.platform")));
       const value = element("dd", "gd-info__value gd-info__value--icons");
       for (const platform of detail.supportedPlatforms) {
         const glyph = iconElement(platformIcon(platform), "gd-info__platform");
@@ -2585,31 +2872,47 @@ export function createGameDetailPage(options: GameDetailPageOptions): AppPage {
 
   const renderDetail = (detail: GameDetailViewModel): DocumentFragment => {
     const fragment = document.createDocumentFragment();
-    fragment.append(renderHero(detail));
+    // The art is a page layer, not the hero's: it fills the whole screen behind
+    // the band and the panels, so the hero only adds its veil and copy.
+    // The veil is a page layer too, so its bottom fade reaches the screen's foot.
+    fragment.append(
+      renderHeroMedia(detail),
+      element("div", "gd-hero__veil"),
+      renderHero(detail),
+    );
 
     // One grid, not two stacked rows. The page is a fixed frame now: the hero
     // takes the top band and every panel shares what is left, so a game's
     // information is seen rather than scrolled to. A panel with more than fits
     // scrolls inside its own card.
     const body = element("div", "gd-body");
-    if (shouldRenderSection(detail, "about")) body.append(renderAbout(detail));
     // The design's raised zone is two glass cards: Game info + Features share
-    // one (split by a hairline), Achievements stands in its own.
+    // one (split by a hairline), Achievements stands in its own. The summary
+    // lives inside Game info, so that card also stands when only it has text.
     const facts = element("div", "gd-infocard gd-infocard--facts");
-    if (shouldRenderSection(detail, "info"))
+    if (
+      shouldRenderSection(detail, "info") ||
+      shouldRenderSection(detail, "about")
+    )
       facts.append(renderGameInfo(detail));
     if (shouldRenderSection(detail, "features"))
       facts.append(renderFeatures(detail));
     if (facts.childElementCount > 0) body.append(facts);
-    const trophies = element("div", "gd-infocard gd-infocard--achievements");
-    // The social cards always stand, empty or not: the page has the same
-    // shape for every game, and an empty card says "nothing yet" where a
-    // missing one read as a layout that failed to load.
-    trophies.append(renderAchievements(detail));
-    if (trophies.childElementCount > 0) body.append(trophies);
-    body.append(renderFriends(detail));
-    body.append(renderActivity(detail));
-    body.append(renderRelated(detail));
+    // Achievements and the activity feed are the account's record of an owned
+    // game. A store game has none, so it gets neither card. For an owned game
+    // the cards always stand, empty or not: the page has the same shape for
+    // every game, and an empty card says "nothing yet" where a missing one read
+    // as a layout that failed to load.
+    // An empty section is not drawn at all: no card, no "nothing yet" line.
+    if (hasAchievementsContent(detail)) {
+      const trophies = element("div", "gd-infocard gd-infocard--achievements");
+      trophies.append(renderAchievements(detail));
+      body.append(trophies);
+    }
+    if ((detail.friends ?? []).length > 0) body.append(renderFriends(detail));
+    if (showsLibrarySections(detail) && (detail.activity ?? []).length > 0)
+      body.append(renderActivity(detail));
+    if (detail.relatedGames.length > 0) body.append(renderRelated(detail));
     // Each panel scrolls on its own (`.gd-body > *`). Their classes tell them
     // apart, which stays true when a neighbouring panel appears or goes.
     for (const panel of body.children) {
@@ -2684,6 +2987,29 @@ export function createGameDetailPage(options: GameDetailPageOptions): AppPage {
     }
   };
 
+  /**
+   * The page grows out of the store card it was opened from: its frame starts on
+   * the card's rectangle and settles where it stands. The frame is the hero when
+   * the game loaded, and the notice when it could not, so a failed open still
+   * moves. Under reduced motion it simply appears.
+   */
+  const animateOpenFrom = (origin: OpenOrigin): void => {
+    const frame = pageRoot?.querySelector<HTMLElement>(".gd-hero, .gd-notice");
+    if (!frame || prefersReducedMotion() || typeof frame.animate !== "function") return;
+    const to = frame.getBoundingClientRect();
+    if (origin.width <= 0 || to.width <= 0) return;
+    const dx = origin.left + origin.width / 2 - (to.left + to.width / 2);
+    const dy = origin.top + origin.height / 2 - (to.top + to.height / 2);
+    const scale = origin.width / to.width;
+    frame.animate(
+      [
+        { transform: `translate(${dx}px, ${dy}px) scale(${scale})`, opacity: 0.4 },
+        { transform: "none", opacity: 1 },
+      ],
+      { duration: 480, easing: "cubic-bezier(0.2, 0.8, 0.2, 1)" },
+    );
+  };
+
   const render = (): void => {
     if (!pageRoot) return;
     // A repaint discards the menu DOM, so drop its document listeners first.
@@ -2731,6 +3057,18 @@ export function createGameDetailPage(options: GameDetailPageOptions): AppPage {
     // short, centred states that would look stranded stretched over a viewport.
     pageRoot.classList.toggle("gd-page--fit", Boolean(state.detail));
     pageRoot.replaceChildren(fragment);
+    // The skeleton is no frame to grow from: the origin waits for the hero or the
+    // notice that replaces it, so a slow load still moves when it lands.
+    const framed =
+      Boolean(state.detail) ||
+      state.phase === "not-found" ||
+      state.phase === "error" ||
+      state.phase === "offline";
+    if (pendingOpen && framed && state.gameId === pendingOpen.gameId) {
+      const origin = pendingOpen;
+      pendingOpen = null;
+      animateOpenFrom(origin);
+    }
     writeScrollTop(scrollTop);
     writeInnerScrolls(innerScrolls);
     // The activity feed alone fades at its foot, and only once it is longer
@@ -2775,6 +3113,12 @@ export function createGameDetailPage(options: GameDetailPageOptions): AppPage {
       heroSlide = 0;
       startHeroSlideshow();
       const gameId = context.route.gameId;
+      pendingOpen = takeOpenOrigin(gameId);
+      teardownQuicky();
+      const controller = createQuikyController(options.quiky ?? createDefaultQuikyClient());
+      quiky = controller;
+      quikyOff = controller.onChange(onQuickyChange);
+      void controller.load(context.signal);
       // Coming back to the same game keeps what the store already gave; a
       // different game must not flash the last one's trailers.
       if (storeMediaGameId !== gameId) {
@@ -2812,6 +3156,8 @@ export function createGameDetailPage(options: GameDetailPageOptions): AppPage {
       statusTimer = null;
       stopEpicProgress();
       stopHeroSlideshow();
+      pendingOpen = null;
+      teardownQuicky();
       moreMenuCleanup?.();
       moreMenuCleanup = null;
       const restoreState = toGameDetailRestoreState(

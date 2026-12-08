@@ -22,12 +22,11 @@ test.describe("game detail origins", () => {
     expect(await currentHash(page)).toBe("#/library");
   });
 
-  test("opens from the Store's detail with from=store and returns to the same store", async ({ page }) => {
+  test("opens from the Store's card with from=store and returns to the same store", async ({ page }) => {
     await openRoute(page, "#/store?q=lana", "store");
     const count = await page.locator("#app-page-store:not([hidden]) .store-card").count();
 
     await page.locator("[data-focus-key='game-steam:1608230']").click();
-    await page.locator("[data-focus-key='detail-page']").click();
     await waitForPage(page, "game");
 
     expect(await currentHash(page)).toBe("#/games/steam%3A1608230?from=store");

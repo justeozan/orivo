@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   GameSummary,
+  StoreOffer,
   WallpaperCandidateView,
   WallpaperCategory,
 } from "./contracts";
+import { rememberOpenOrigin } from "./detail-origin";
 import { createFallbackGameDetail } from "./game-detail-model";
 import {
   createGameDetailPage,
@@ -11,6 +13,12 @@ import {
   type GameDetailPageOptions,
 } from "./game-detail-page";
 import { PageLifecycleHost } from "./page-lifecycle";
+import {
+  normaliseTitle,
+  type QuikyClient,
+  type QuikyProgress,
+  type QuikyTitle,
+} from "./quiky-install";
 
 const flush = (): Promise<void> =>
   new Promise((resolve) => setTimeout(resolve, 0));
@@ -78,6 +86,7 @@ function clientWithDetail(
       return [];
     },
     async openOffer() {},
+    async openPluginPage() {},
     async installEpicGame() {},
     async uninstallEpicGame() {},
     async epicInstallStatus() {
@@ -235,27 +244,14 @@ describe("game detail page social rendering", () => {
     // Reading order inside the grid still runs About → facts → achievements →
     // friends → activity → related.
     const panels = [...(body?.children ?? [])].map((node) => node.className);
-    expect(panels[0]).toContain("gd-about");
+    expect(panels[0]).toContain("gd-infocard--facts");
+    expect(container.querySelector(".gd-info .gd-about")).not.toBeNull();
     expect(panels.at(-1)).toContain("gd-related");
   });
 
-  it("gives the meta row glyphs and an accent-toned score, and the stats row icons", async () => {
+  it("gives the stats row icons", async () => {
     await mountWith(createFallbackGameDetail(GAME_ID));
 
-    // The reference meta row carries a clock, a star and a thumbs-up glyph.
-    expect(container.querySelector(".gd-meta__item .gd-icon")).not.toBeNull();
-    // Dot separators still join the facts.
-    expect(
-      container.querySelector(".gd-meta__item")?.getAttribute("data-separator"),
-    ).toBe("dot");
-    // The review score is accent-toned.
-    expect(
-      container.querySelector(".gd-meta__item[data-tone='accent']"),
-    ).not.toBeNull();
-    expect(
-      container.querySelector(".gd-meta__item[data-fact-id='review']")
-        ?.textContent,
-    ).toBe("97%");
     expect(container.querySelector(".gd-stats__item .gd-icon")).not.toBeNull();
   });
 
@@ -282,16 +278,8 @@ describe("game detail page social rendering", () => {
     );
   });
 
-  it("puts Favourite and the more menu under the title, behind the source mark", async () => {
+  it("puts Favourite and the more menu under the title", async () => {
     await mountWith(createFallbackGameDetail(GAME_ID));
-
-    // The meta row opens on the store a game came from. Now that a library can
-    // be stitched together from six connected accounts, which one owns a game
-    // is the first thing the row has to answer — the small Steam/local glyph
-    // this design dropped was replaced by each store's own mark.
-    expect(
-      container.querySelector(".gd-hero__subline .gd-source"),
-    ).not.toBeNull();
 
     // Play, Favourite and the "…" actions control share the row below the copy.
     // The library is what you already own, so nothing user-facing says
@@ -300,8 +288,10 @@ describe("game detail page social rendering", () => {
       "[data-focus-key='wishlist']",
     );
     expect(favourite).not.toBeNull();
-    expect(favourite?.textContent).toContain("Favourite");
-    expect(favourite?.textContent).not.toContain("Wishlist");
+    // Icon only: the name is carried by the accessible label, not by visible text.
+    expect(favourite?.textContent).toBe("");
+    expect(favourite?.getAttribute("aria-label")).toContain("favourites");
+    expect(favourite?.getAttribute("aria-label")).not.toContain("Wishlist");
     expect(container.querySelector(".gd-hero__copy .gd-more")).not.toBeNull();
   });
 
@@ -361,7 +351,7 @@ describe("game detail page social rendering", () => {
     ).toBeNull();
   });
 
-  it("shows the social cards empty when the detail ships no social data", async () => {
+  it("leaves out the social cards when the detail ships no social data", async () => {
     const detail = createFallbackGameDetail(GAME_ID);
     detail.friends = [];
     detail.activity = [];
@@ -371,7 +361,7 @@ describe("game detail page social rendering", () => {
     await mountWith(detail);
 
     for (const card of [".gd-achievements", ".gd-friends", ".gd-activity", ".gd-related"]) {
-      expect(container.querySelector(`${card} .gd-panel__empty`), card).not.toBeNull();
+      expect(container.querySelector(card), card).toBeNull();
     }
   });
 });
@@ -1176,7 +1166,7 @@ describe("game detail page store media", () => {
 
     // Opened like a store page: the trailer is already in the hero, muted,
     // with no play button over it.
-    let video = container.querySelector<HTMLVideoElement>(".gd-hero .gd-hero__video");
+    let video = container.querySelector<HTMLVideoElement>(".gd-hero__video");
     expect(video?.getAttribute("src")).toBe(
       "https://video.akamai.steamstatic.com/movie_max.mp4",
     );
@@ -1193,7 +1183,7 @@ describe("game detail page store media", () => {
 
     // ...and choosing it plays it with sound.
     tiles()[0]?.click();
-    video = container.querySelector<HTMLVideoElement>(".gd-hero .gd-hero__video");
+    video = container.querySelector<HTMLVideoElement>(".gd-hero__video");
     expect(video).not.toBeNull();
     expect(video?.muted).toBe(false);
   });
@@ -1433,5 +1423,389 @@ describe("wallpaper dialog quality badges and the 4K-only background search", ()
     expect(tiles[0].querySelector(".gd-wallgrid__quality")?.textContent).toBe(
       "4K",
     );
+  });
+});
+
+/** A Quicky host with one title on offer, and a way to push the installer's ticks. */
+/**
+ * A Quicky host: the titles it names up front, whether it can search its
+ * sources, what a search finds, and the installs the page asked it to start.
+ */
+function fakeQuiky(titles: QuikyTitle[], options: { searchable?: boolean; hits?: QuikyTitle[] } = {}) {
+  let onProgress: ((progress: QuikyProgress) => void) | null = null;
+  const searches: string[] = [];
+  const installs: string[] = [];
+  const client: QuikyClient = {
+    async getStatus() {
+      return {
+        available: true,
+        searchable: options.searchable === true,
+        pluginName: "Quicky",
+        version: "1",
+        message: "",
+        titles,
+      };
+    },
+    async search(query) {
+      searches.push(query);
+      return options.hits ?? [];
+    },
+    async startInstall(slug) {
+      installs.push(slug);
+    },
+    async cancelInstall() {},
+    subscribe(callback) {
+      onProgress = callback;
+      return () => {
+        onProgress = null;
+      };
+    },
+  };
+  return {
+    client,
+    searches,
+    installs,
+    emit: (progress: QuikyProgress) => onProgress?.(progress),
+  };
+}
+
+describe("buying and installing from the game page", () => {
+  const astroTitle: QuikyTitle = {
+    slug: "astro-bot",
+    title: "Astro Bot",
+    matchTitles: [normaliseTitle("Astro Bot")],
+    downloadBytes: 1,
+    installed: false,
+    installPath: null,
+  };
+
+  function astroDetail(primaryAction: "view-offer" | "play" = "view-offer") {
+    const detail = createFallbackGameDetail(GAME_ID);
+    detail.title = "Astro Bot";
+    detail.primaryAction = primaryAction;
+    detail.offers = [
+      {
+        id: "offer_steam",
+        gameId: GAME_ID,
+        provider: "steam",
+        providerLabel: "Steam",
+        priceMinor: 2_999,
+        currency: "USD",
+        region: "us",
+        verifiedAt: new Date().toISOString(),
+        availability: "available",
+        stale: false,
+      },
+    ];
+    return detail;
+  }
+
+  it("opens a plugin game's page through the host from the same game page", async () => {
+    const detail = createFallbackGameDetail(GAME_ID);
+    detail.primaryAction = "open-plugin-page";
+    detail.offers = [];
+    detail.pluginOffer = {
+      label: "Demo deals",
+      price: { currency: "EUR", amountMinor: 1_999, regularAmountMinor: null },
+    };
+    const openPluginPage = vi.fn(async () => undefined);
+    await mountWith(detail, { openPluginPage });
+
+    const button = container.querySelector<HTMLButtonElement>(".gd-primary-action")!;
+    expect(button.disabled).toBe(false);
+    expect(button.textContent).toMatch(/Buy on Demo deals/);
+    expect(button.textContent).toMatch(/19[.,]99/);
+
+    button.click();
+    await flush();
+    expect(openPluginPage).toHaveBeenCalledWith(GAME_ID, expect.anything());
+  });
+
+  it("offers the repack's install beside the purchase, and repaints its progress without rebuilding the hero", async () => {
+    const quiky = fakeQuiky([astroTitle]);
+    await mountWith(astroDetail(), {}, { quiky: quiky.client });
+
+    // The shop is its mark, not its name: the name lives in the aria-label.
+    expect(container.querySelector(".gd-offer")?.textContent).not.toMatch(/Steam/);
+    expect(container.querySelector(".gd-offer")?.getAttribute("aria-label")).toMatch(/Steam/);
+    expect(container.querySelector(".gd-offer .gd-offer__symbol svg")).not.toBeNull();
+    expect(container.querySelector(".gd-offer")?.textContent).toMatch(/29[.,]99/);
+    const install = container.querySelector<HTMLButtonElement>("[data-focus-key='quicky-install']");
+    expect(install?.dataset.slug).toBe("astro-bot");
+    const hero = container.querySelector(".gd-hero");
+
+    quiky.emit({ slug: "astro-bot", phase: "downloading", percent: 42, message: "", installPath: null });
+
+    expect(container.querySelector(".gd-hero")).toBe(hero);
+    expect(container.querySelector<HTMLElement>(".gd-quicky-install__fill")?.style.width).toBe("42%");
+    expect(container.querySelector(".gd-quicky-install")?.getAttribute("aria-label")).toMatch(/Astro Bot/);
+  });
+
+  it("offers no repack install for a game the machine already plays", async () => {
+    await mountWith(astroDetail("play"), {}, { quiky: fakeQuiky([astroTitle]).client });
+
+    expect(container.querySelector("[data-focus-key='quicky-install']")).toBeNull();
+  });
+
+  it("grows the hero out of the store card it was opened from", async () => {
+    const animate = vi.fn((_frames: Array<{ transform: string }>, _timing?: unknown) => ({ finished: Promise.resolve() }));
+    Object.defineProperty(HTMLElement.prototype, "animate", { configurable: true, value: animate });
+    const rect = vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue({
+      left: 0,
+      top: 0,
+      width: 1000,
+      height: 500,
+      right: 1000,
+      bottom: 500,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+    try {
+      rememberOpenOrigin({ gameId: GAME_ID, left: 100, top: 50, width: 250, height: 140 });
+      await mountWith(astroDetail("play"));
+
+      // The card's centre is (225, 120); the hero's is (500, 250); the card is a quarter as wide.
+      const frames = animate.mock.calls[0]?.[0] as Array<{ transform: string }> | undefined;
+      expect(frames?.[0]?.transform).toBe("translate(-275px, -130px) scale(0.25)");
+    } finally {
+      rect.mockRestore();
+      delete (HTMLElement.prototype as { animate?: unknown }).animate;
+    }
+  });
+});
+
+describe("a store game on the game page", () => {
+  const repack: QuikyTitle = {
+    slug: "astro-bot-repack",
+    title: "Astro Bot",
+    matchTitles: [normaliseTitle("Astro Bot")],
+    downloadBytes: 1,
+    installed: false,
+    installPath: null,
+  };
+
+  function storeOffer(
+    id: string,
+    provider: StoreOffer["provider"],
+    providerLabel: string,
+    priceMinor: number,
+  ): StoreOffer {
+    return {
+      id,
+      gameId: GAME_ID,
+      provider,
+      providerLabel,
+      priceMinor,
+      currency: "USD",
+      region: "us",
+      verifiedAt: new Date().toISOString(),
+      availability: "available",
+      stale: false,
+    };
+  }
+
+  function storeDetail(offers: StoreOffer[]) {
+    const detail = createFallbackGameDetail(GAME_ID);
+    detail.title = "Astro Bot";
+    detail.owned = false;
+    detail.primaryAction = "view-offer";
+    detail.offers = offers;
+    return detail;
+  }
+
+  /** The hero's grow-in, observed: the element animation and the card's rectangle. */
+  function stubOpenAnimation() {
+    const animate = vi.fn((_frames: Array<{ transform: string }>, _timing?: unknown) => ({
+      finished: Promise.resolve(),
+    }));
+    Object.defineProperty(HTMLElement.prototype, "animate", { configurable: true, value: animate });
+    const rect = vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue({
+      left: 0,
+      top: 0,
+      width: 1000,
+      height: 500,
+      right: 1000,
+      bottom: 500,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+    return {
+      animate,
+      restore() {
+        rect.mockRestore();
+        delete (HTMLElement.prototype as { animate?: unknown }).animate;
+      },
+    };
+  }
+
+  it("buys from any shop that sells it, each at its own price, the cheapest filled", async () => {
+    const openOffer = vi.fn(async () => undefined);
+    await mountWith(
+      storeDetail([
+        storeOffer("offer_steam", "steam", "Steam", 2_999),
+        storeOffer("offer_gog", "gog", "GOG", 1_999),
+      ]),
+      { openOffer },
+    );
+
+    const rows = [...container.querySelectorAll<HTMLButtonElement>(".gd-offer")];
+    expect(rows.map((row) => row.dataset.offerId)).toEqual(["offer_gog", "offer_steam"]);
+    // Each button carries its shop, which the stylesheet paints in that shop's colour.
+    expect(rows.map((row) => row.dataset.provider)).toEqual(["gog", "steam"]);
+    // The name is in the aria-label, the button shows the shop's mark and price.
+    expect(rows[0]?.textContent).not.toMatch(/GOG/);
+    expect(rows[0]?.querySelector(".gd-offer__symbol svg")).not.toBeNull();
+    expect(rows[0]?.textContent).toMatch(/19[.,]99/);
+    expect(rows[0]?.getAttribute("aria-label")).toMatch(/Buy on GOG/);
+
+    container.querySelector<HTMLButtonElement>("[data-offer-id='offer_steam']")?.click();
+    await flush();
+    expect(openOffer).toHaveBeenCalledWith("offer_steam", expect.anything());
+  });
+
+  it("says a Windows-only game once, and still lets a Mac buy it", async () => {
+    const detail = storeDetail([storeOffer("offer_steam", "steam", "Steam", 2_999)]);
+    detail.hostPlatform = "macos";
+    detail.supportedPlatforms = ["windows"];
+    await mountWith(detail);
+
+    // The platform lives in Game info, not as a chip under the title.
+    expect(container.querySelector("[data-chip='mac']")).toBeNull();
+    expect(container.querySelector<HTMLButtonElement>(".gd-offer")?.disabled).toBe(false);
+  });
+
+  it("dims a price read some time ago, and leaves a fresh one plain", async () => {
+    await mountWith(
+      storeDetail([
+        { ...storeOffer("offer_steam", "steam", "Steam", 2_999), stale: true },
+        storeOffer("offer_gog", "gog", "GOG", 1_999),
+      ]),
+    );
+
+    const rows = [...container.querySelectorAll<HTMLButtonElement>(".gd-offer")];
+    expect(rows.find((row) => row.dataset.offerId === "offer_steam")?.hasAttribute("data-stale")).toBe(true);
+    expect(rows.find((row) => row.dataset.offerId === "offer_gog")?.hasAttribute("data-stale")).toBe(false);
+  });
+
+  it("gives a store game no achievements or activity panel, though its data is there", async () => {
+    const detail = storeDetail([storeOffer("offer_steam", "steam", "Steam", 2_999)]);
+    detail.activity = [
+      {
+        id: "a1",
+        actorName: "PixelNinja",
+        summary: "Reached 100 hours played",
+        detail: "",
+        avatarUrl: "",
+        occurredAt: null,
+      },
+    ];
+    await mountWith(detail);
+
+    expect(container.querySelector(".gd-infocard--achievements")).toBeNull();
+    expect(container.querySelector(".gd-achievements")).toBeNull();
+    expect(container.querySelector(".gd-activity")).toBeNull();
+    // The rest of the page stands: the purchases and the game's own information.
+    expect(container.querySelector(".gd-offer")).not.toBeNull();
+    expect(container.querySelector(".gd-infocard--facts")).not.toBeNull();
+  });
+
+  it("searches Quicky for a store game it does not name, and installs the exact title it finds", async () => {
+    const quiky = fakeQuiky([], { searchable: true, hits: [repack] });
+    await mountWith(
+      storeDetail([storeOffer("offer_steam", "steam", "Steam", 2_999)]),
+      {},
+      { quiky: quiky.client },
+    );
+
+    const search = container.querySelector<HTMLButtonElement>("[data-quicky-mode='search']");
+    expect(search?.textContent).toMatch(/Install/);
+    search?.click();
+
+    await vi.waitFor(() => expect(quiky.installs).toEqual(["astro-bot-repack"]));
+    expect(quiky.searches).toEqual(["Astro Bot"]);
+  });
+
+  it("lists looser Quicky hits beside the button, and installs only the one picked", async () => {
+    const deluxe: QuikyTitle = {
+      ...repack,
+      slug: "astro-bot-deluxe",
+      title: "Astro Bot: Deluxe Edition",
+      matchTitles: [],
+    };
+    const quiky = fakeQuiky([], { searchable: true, hits: [deluxe] });
+    await mountWith(
+      storeDetail([storeOffer("offer_steam", "steam", "Steam", 2_999)]),
+      {},
+      { quiky: quiky.client },
+    );
+
+    container.querySelector<HTMLButtonElement>("[data-quicky-mode='search']")?.click();
+    await vi.waitFor(() =>
+      expect(container.querySelector<HTMLElement>(".gd-quicky .play-launch-menu")?.hidden).toBe(false),
+    );
+    expect(container.querySelector("[data-store-choice='astro-bot-deluxe']")?.textContent).toMatch(
+      /Astro Bot: Deluxe Edition/,
+    );
+    expect(quiky.installs).toEqual([]);
+
+    container.querySelector<HTMLButtonElement>("[data-store-choice='astro-bot-deluxe']")?.click();
+    await vi.waitFor(() => expect(quiky.installs).toEqual(["astro-bot-deluxe"]));
+  });
+
+  it("offers no Quicky search where the host cannot run one", async () => {
+    const quiky = fakeQuiky([], { searchable: false });
+    await mountWith(
+      storeDetail([storeOffer("offer_steam", "steam", "Steam", 2_999)]),
+      {},
+      { quiky: quiky.client },
+    );
+
+    expect(container.querySelector("[data-quicky-mode='search']")).toBeNull();
+  });
+
+  it("grows the notice out of the card when the game cannot be loaded", async () => {
+    const stub = stubOpenAnimation();
+    try {
+      rememberOpenOrigin({ gameId: GAME_ID, left: 100, top: 50, width: 250, height: 140 });
+      await mountWith(storeDetail([]), {
+        getDetail: async () => {
+          throw new Error("The store did not answer.");
+        },
+      });
+
+      expect(container.querySelector(".gd-notice")).not.toBeNull();
+      expect(stub.animate).toHaveBeenCalledTimes(1);
+      const frames = stub.animate.mock.calls[0]?.[0] as Array<{ transform: string }> | undefined;
+      expect(frames?.[0]?.transform).toBe("translate(-275px, -130px) scale(0.25)");
+    } finally {
+      stub.restore();
+    }
+  });
+
+  it("keeps the card's origin through a slow load, and grows the hero when it lands", async () => {
+    const stub = stubOpenAnimation();
+    try {
+      const detail = storeDetail([storeOffer("offer_steam", "steam", "Steam", 2_999)]);
+      let land!: (value: typeof detail) => void;
+      rememberOpenOrigin({ gameId: GAME_ID, left: 100, top: 50, width: 250, height: 140 });
+      await mountWith(detail, {
+        getDetail: () =>
+          new Promise((resolve) => {
+            land = resolve;
+          }),
+      });
+
+      expect(container.querySelector(".gd-skeleton")).not.toBeNull();
+      expect(stub.animate).not.toHaveBeenCalled();
+
+      land(detail);
+      await flush();
+      expect(container.querySelector(".gd-hero")).not.toBeNull();
+      expect(stub.animate).toHaveBeenCalledTimes(1);
+    } finally {
+      stub.restore();
+    }
   });
 });
