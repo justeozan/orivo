@@ -1183,15 +1183,22 @@ pub fn run() {
             // appears without waiting for a plugin.
             plugin_installer::start_background_maintenance(app.handle().clone(), plugin_installer);
             #[cfg(not(feature = "app-store"))]
-            app.manage(Arc::new(quiky_installer::QuikyService::new(
-                app_data.join(PLUGINS_DIRECTORY),
-                app_data.join(WINE_PREFIXES_DIRECTORY),
-                app.path()
-                    .app_cache_dir()
-                    .unwrap_or_else(|_| app_data.clone()),
-                games_root,
-                env!("CARGO_PKG_VERSION"),
-            )));
+            {
+                let qs = Arc::new(quiky_installer::QuikyService::new(
+                    app_data.join(PLUGINS_DIRECTORY),
+                    app_data.join(WINE_PREFIXES_DIRECTORY),
+                    app.path()
+                        .app_cache_dir()
+                        .unwrap_or_else(|_| app_data.clone()),
+                    games_root,
+                    env!("CARGO_PKG_VERSION"),
+                ));
+                let qs2 = qs.clone();
+                std::thread::spawn(move || {
+                    let _ = qs2.plugin();
+                });
+                app.manage(qs);
+            }
             Ok(())
         })
         // Media files stay behind a host-owned scheme instead of a broad

@@ -60,9 +60,16 @@ export interface QuikyClient {
   getStatus(signal: AbortSignal): Promise<QuikyStatus>;
   /** Optional so an older host (or a test double) still satisfies the client. */
   search?(query: string, signal: AbortSignal): Promise<QuikyTitle[]>;
+  /** The rolling install log the host already keeps on disk. */
+  diagnostics?(signal: AbortSignal): Promise<QuikyDiagnostics>;
   startInstall(slug: string, gameId: string | null, signal: AbortSignal): Promise<void>;
   cancelInstall(slug: string, signal: AbortSignal): Promise<void>;
   subscribe(onProgress: (progress: QuikyProgress) => void): () => void;
+}
+
+/** What the host's `quiky-install.log` holds, oldest of the tail first. */
+export interface QuikyDiagnostics {
+  logLines: string[];
 }
 
 /** One live install session, owned by one activation of the Store page. */
@@ -71,6 +78,8 @@ export interface QuikyController {
   status(): QuikyStatus;
   /** Search the plugin's source and merge the results into `status().titles`. */
   search(query: string, signal: AbortSignal): Promise<QuikyTitle[]>;
+  /** The install log, or no lines at all when the host cannot produce it. */
+  diagnostics(signal: AbortSignal): Promise<QuikyDiagnostics>;
   progressFor(slug: string): QuikyProgress | null;
   install(slug: string, gameId?: string | null): Promise<void>;
   cancel(slug: string): Promise<void>;
@@ -177,6 +186,11 @@ export function createDefaultQuikyClient(): QuikyClient {
       const results = await invoke<unknown>("search_quiky", { query });
       assertActive(signal);
       return readQuikyTitles(results);
+    },
+    async diagnostics(signal) {
+      if (!isTauriRuntime()) return { logLines: [] };
+      assertActive(signal);
+      return await invoke<QuikyDiagnostics>("get_quiky_diagnostics");
     },
     async startInstall(slug, gameId, signal) {
       if (!isTauriRuntime()) return;
@@ -356,6 +370,17 @@ export function createQuikyController(client: QuikyClient): QuikyController {
       status = { ...status, titles: [...known.values()] };
       notify();
       return results.map((result) => known.get(result.slug) ?? result);
+    },
+
+    async diagnostics(signal) {
+      if (disposed || !client.diagnostics) return { logLines: [] };
+      try {
+        return await client.diagnostics(signal);
+      } catch {
+        // The log is a courtesy, not the install: a host that cannot read it
+        // leaves the panel empty rather than failing the page.
+        return { logLines: [] };
+      }
     },
 
     progressFor(slug) {

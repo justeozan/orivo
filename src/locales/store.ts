@@ -63,6 +63,11 @@ export const en = {
   "store.install.meterPhase": "{title} — {phase}",
   "store.install.cancelAria": "Cancel the installation of {title} — {phase}",
   "store.install.alreadyAria": "{title} is already installed",
+  "store.install.logs": "View log",
+  "store.install.logsHide": "Hide log",
+  "store.install.logsAria": "Install log for {title}",
+  "store.install.logsLoading": "Reading the install log…",
+  "store.install.logsEmpty": "No log lines for this title yet.",
   "store.card.open": "Open {title}",
   "store.empty.title": "No game matches",
 
@@ -159,6 +164,11 @@ export const fr: Partial<Record<keyof typeof en, string>> = {
   "store.install.meterPhase": "{title} — {phase}",
   "store.install.cancelAria": "Annuler l'installation de {title} — {phase}",
   "store.install.alreadyAria": "{title} est déjà installé",
+  "store.install.logs": "Voir le journal",
+  "store.install.logsHide": "Masquer le journal",
+  "store.install.logsAria": "Journal d'installation de {title}",
+  "store.install.logsLoading": "Lecture du journal d'installation…",
+  "store.install.logsEmpty": "Aucune ligne de journal pour ce titre pour l'instant.",
   "store.card.open": "Ouvrir {title}",
   "store.empty.title": "Aucun jeu ne correspond",
 

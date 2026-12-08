@@ -224,7 +224,7 @@ impl QuikyService {
         }
     }
 
-    fn plugin(&self) -> Option<InstallerPlugin> {
+    pub(crate) fn plugin(&self) -> Option<InstallerPlugin> {
         // Deliberately *not* `plugin_compile_cache::permit()`. `get_quiky_status`
         // reaches this from the Store page, and a user whose `startPage` is the
         // Store opens that page at launch — so permitting here would read the
@@ -1952,6 +1952,45 @@ mod tests {
         assert!(!is_searchable(true, false));
         assert!(is_searchable(true, true));
         assert_eq!(search_supported(), cfg!(target_os = "macos"));
+    }
+
+    /// TEMPORARY diagnostic: what does the *installed* plugin actually answer?
+    #[test]
+    fn diagnostic_installed_plugin_status() {
+        let plugin_root = std::env::var("HOME")
+            .ok()
+            .map(|home| {
+                PathBuf::from(home).join("Library/Application Support/io.orivo.desktop/plugins")
+            })
+            .filter(|root| root.join("com.orivo.quiky/manifest.json").is_file());
+        let Some(plugin_root) = plugin_root else {
+            eprintln!("DIAG: no installed plugin found, skipping");
+            return;
+        };
+        let service = QuikyService::new(
+            plugin_root,
+            std::env::temp_dir().join("quiky-diag-wine"),
+            std::env::temp_dir().join("quiky-diag-cache"),
+            std::env::temp_dir().join("quiky-diag-games"),
+            env!("CARGO_PKG_VERSION"),
+        );
+        match service.plugin() {
+            None => eprintln!("DIAG: plugin() -> None (not discovered or not Ready)"),
+            Some(plugin) => {
+                eprintln!(
+                    "DIAG: id={} name={} version={} state={:?} message={} domains={:?}",
+                    plugin.id, plugin.name, plugin.version, plugin.state, plugin.message, plugin.network_domains
+                );
+                let titles = load_catalog(&plugin);
+                eprintln!(
+                    "DIAG: catalog titles ({}): {:?}",
+                    titles.len(),
+                    titles.iter().map(|t| (t.slug.clone(), t.title.clone())).collect::<Vec<_>>()
+                );
+                let tunic = titles.iter().find(|t| t.title.eq_ignore_ascii_case("TUNIC") || t.slug == "tunic");
+                eprintln!("DIAG: tunic entry -> {:?}", tunic.map(|t| t.slug.clone()));
+            }
+        }
     }
 
     /// The plugin lives in its own project and is installed as a package, so
