@@ -1,0 +1,26 @@
+Create an image now (no questions, no text answer): the XBOX version of my ORIVO Store screen, landscape 16:9, rendered ONLY as the app interface edge to edge (no TV, no device frame).
+
+TWO ATTACHED IMAGES:
+- Image 1 (the PlayStation store screen) = the EXACT reference for layout, proportions, card sizes, spacing, typography and level of polish. Reproduce the same composition, only the store changes from PlayStation to Xbox.
+- Image 2 (the dark wireframe with thin blue outlines) = the layout skeleton it follows. Outlines and handwritten labels are zone markers only: do NOT draw them.
+
+ART DIRECTION
+The selected store is Xbox, so the whole screen is one LUMINOUS Xbox-green universe: deep emerald (#06331A) rising to vivid Xbox green (#107C10), with soft white-green volumetric light and subtle reflections on a glossy floor. Bright, joyful and premium, never dark or muddy, no neon. Same clean SF Pro style typography and very little text as image 1.
+
+LAYOUT (same as image 1, positions in % of screen width / height)
+1. Nothing above the header: no navigation bar, no clock, no icons, no avatar.
+2. STORE LOGO (left, x 8–37 %, y 14–29 %): the white Xbox sphere logo with the wordmark "Xbox Store" beside it, floating on the green background with a soft glow, no box or panel.
+3. CONSOLE CAROUSEL (right, centered around x 66 %, y 4–33 %): ONLY Xbox hardware, three consoles overlapping like a carousel.
+   - Center, large, in front, fully lit and sharp: the black Xbox Series X tower standing upright with a black Xbox Wireless Controller at its foot, green rim light.
+   - Left, smaller, partly hidden BEHIND the Series X: the white Xbox Series S lying flat with a white controller, clearly DIMMED (about 45 % brightness) and slightly blurred = previous console.
+   - Right, smaller, partly hidden BEHIND the Series X: the glossy white Xbox 360 console standing upright, clearly DIMMED and slightly blurred = next console.
+   No PlayStation, no Nintendo, no non-Xbox device. No chevrons, no tabs, no dots, no console names.
+4. EMPTY BREATHING SPACE between the header and the cards (y 33–42 %), filled only by the atmospheric light.
+5. CARD ROW 1 (y 43–67 %): exactly 3 large landscape game cards, same size, ~1.6:1 ratio, big rounded corners, filling the width with the same margins and gaps as image 1. Small white semibold title "Recommended For You" just above the first card, left-aligned.
+   Cards: Forza Horizon 5 (THE FOCUSED CARD: slightly scaled up, crisp white border, soft green halo), Halo Infinite, Starfield.
+6. CARD ROW 2 (starts at y 75 %, cut off by the bottom edge of the screen = scroll hint): same 3 columns, same card size. Small white title "Trending Now" above the first card. Each card has a big thin outlined rank numeral "1", "2", "3" overlapping its left edge. Cards: Indiana Jones and the Great Circle, Sea of Thieves, Gears 5.
+
+CONTENT INTEGRITY
+- 6 different games, each shown once. Artworks are official-style key art evoking each game with its correctly spelled title logo; if one can't be reproduced, paint an original cinematic scene of that game's world with its title logo.
+- The only words allowed: "Xbox Store", "Recommended For You", "Trending Now", and the game logos inside the artworks. No captions under cards, no prices, no badges, no controller legend, no footer.
+- Keep the composition symmetric and airy exactly as in image 1: no extra panels, rows, sidebars or hero banner.

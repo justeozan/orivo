@@ -1,0 +1,730 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#050A19">
+<title>Orivo · Launch button POC</title>
+<link rel="icon" href="data:,">
+<script src="https://cdn.tailwindcss.com"></script>
+<script>
+  tailwind.config = {
+    theme: { extend: {
+      fontFamily: { sans: ['-apple-system','BlinkMacSystemFont','"SF Pro Text"','"SF Pro Display"','Inter','system-ui','sans-serif'] },
+      colors: { navy: { 950: '#050A19', 900: '#081028' } }
+    } }
+  }
+</script>
+<style>
+  @property --a1 { syntax: '<color>'; inherits: true; initial-value: #1B2C8F; }
+  @property --a2 { syntax: '<color>'; inherits: true; initial-value: #0F1A4A; }
+  @property --a3 { syntax: '<color>'; inherits: true; initial-value: #2BB3C0; }
+  @property --sun { syntax: '<color>'; inherits: true; initial-value: #7FE7F2; }
+
+  :root {
+    --teal: #67E4F0; --mid: #93B4FF; --lav: #B9A2F2; --navy: #050A19;
+    --ease: cubic-bezier(.2, .9, .25, 1);
+    transition: --a1 .9s, --a2 .9s, --a3 .9s, --sun .9s;
+  }
+  html, body { height: 100%; background: var(--navy); color: #fff; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", Inter, system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased; overflow: hidden; -webkit-tap-highlight-color: transparent;
+  }
+  button { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; outline: none; }
+
+  /* ---------- Key art (fake game hero) ---------- */
+  #art { position: fixed; inset: 0; z-index: 0; overflow: hidden; }
+  #art .wash { position: absolute; inset: -10%;
+    background:
+      radial-gradient(55% 45% at 72% 30%, color-mix(in srgb, var(--a1) 70%, transparent), transparent 70%),
+      radial-gradient(45% 40% at 18% 20%, color-mix(in srgb, var(--a3) 35%, transparent), transparent 70%),
+      radial-gradient(60% 50% at 50% 110%, color-mix(in srgb, var(--a2) 90%, transparent), transparent 70%),
+      #050A19; }
+  #art .land { position: absolute; inset: 0; width: 100%; height: 100%; }
+  #art .vignette { position: absolute; inset: 0;
+    background:
+      linear-gradient(90deg, rgba(5,10,25,.88) 0%, rgba(5,10,25,.45) 42%, rgba(5,10,25,.05) 100%),
+      linear-gradient(0deg, rgba(5,10,25,.75) 0%, rgba(5,10,25,0) 45%); }
+  #art .grain { position: absolute; inset: 0; opacity: .07; mix-blend-mode: overlay; pointer-events: none;
+    background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='160'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>"); }
+
+  /* ---------- Glass capsule (reference style) ---------- */
+  .glass {
+    position: relative; display: inline-flex; align-items: center; height: 56px; border-radius: 9999px; color: #fff;
+    background: linear-gradient(180deg, rgba(255,255,255,.16) 0%, rgba(255,255,255,.06) 55%, rgba(255,255,255,.09) 100%);
+    -webkit-backdrop-filter: blur(24px) saturate(170%); backdrop-filter: blur(24px) saturate(170%);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.26), 0 16px 40px -16px rgba(0,0,0,.75);
+    transition: transform .32s var(--ease), box-shadow .32s var(--ease), background .32s, opacity .2s;
+    cursor: pointer; touch-action: none; white-space: nowrap;
+  }
+  /* iridescent rim: teal left -> lavender right */
+  .glass::before {
+    content: ""; position: absolute; inset: 0; border-radius: inherit; padding: 1.5px; pointer-events: none;
+    background: linear-gradient(90deg, var(--teal) 0%, var(--mid) 50%, var(--lav) 100%);
+    -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor; mask-composite: exclude;
+    opacity: var(--rim, 1); transition: opacity .32s;
+  }
+  .glow {
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.26),
+      -14px 0 30px -14px rgba(103,228,240,.75), 14px 0 30px -14px rgba(185,162,242,.75),
+      0 16px 40px -16px rgba(0,0,0,.75);
+  }
+  .ico-wrap { width: 20px; height: 20px; display: grid; place-items: center; flex: none; }
+  .ico-wrap svg { width: 20px; height: 20px; }
+
+  .btn-main { padding: 0 28px 0 22px; gap: 12px; font-size: 17px; font-weight: 600; letter-spacing: -.012em; z-index: 1; overflow: hidden; }
+  .btn-main .ico-wrap svg { width: 18px; height: 18px; }
+
+  /* ---------- 01 · Hold: stacked glass layers ---------- */
+  .host { position: relative; display: inline-flex; isolation: isolate; }
+  .layer {
+    position: absolute; inset: 0; border-radius: 9999px; pointer-events: none;
+    background: linear-gradient(180deg, color-mix(in srgb, var(--tint) 30%, rgba(255,255,255,.06)), color-mix(in srgb, var(--tint) 14%, rgba(255,255,255,.03)));
+    -webkit-backdrop-filter: blur(18px) saturate(150%); backdrop-filter: blur(18px) saturate(150%);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tint) 75%, transparent),
+                inset 0 -1px 0 color-mix(in srgb, var(--tint) 90%, white),
+                0 10px 22px -10px color-mix(in srgb, var(--tint) 90%, transparent);
+    transition: transform .42s var(--ease), opacity .25s;
+  }
+  .layer.l1 { z-index: -1; transform: translateY(9px) scale(.94); opacity: 1; }
+  .layer.l2 { z-index: -2; transform: translateY(17px) scale(.88); opacity: .72; }
+  @media (hover: hover) {
+    .host.has-stack:hover:not(.is-pressed) .l1 { transform: translateY(11px) scale(.94); }
+    .host.has-stack:hover:not(.is-pressed) .l2 { transform: translateY(21px) scale(.88); }
+  }
+  body[data-input="gamepad"] .host.has-stack:not(.is-pressed) .l1,
+  body[data-input="keyboard"] .host.has-stack:not(.is-pressed) .l1 { transform: translateY(11px) scale(.94); }
+  body[data-input="gamepad"] .host.has-stack:not(.is-pressed) .l2,
+  body[data-input="keyboard"] .host.has-stack:not(.is-pressed) .l2 { transform: translateY(21px) scale(.88); }
+  .host.is-pressed .btn-main { transform: scale(.97); }
+  .host.is-holding .btn-main { transform: scale(.95); transition-duration: .42s; }
+  .host.is-holding .layer { transition: transform .42s cubic-bezier(.4, 0, .2, 1), opacity .25s; }
+  .host.is-holding .l1 { transform: translateY(-12px) scale(.93); }
+  .host.is-holding .l2 { transform: translateY(-22px) scale(.86); }
+  .host.is-open .btn-main, .host.is-open .layer { opacity: 0; }
+
+  /* hold gauge: outline that fills like a progress ring */
+  .gauge { position: absolute; overflow: visible; pointer-events: none; z-index: 2; }
+  .gauge path { fill: none; stroke: url(#gGrad); stroke-width: 2.5; stroke-linecap: round; opacity: 0;
+    filter: drop-shadow(0 0 6px rgba(103,228,240,.55)); }
+
+  /* gamepad "A" glyph with hold ring */
+  .pad-a { position: relative; width: 40px; height: 40px; display: grid; place-items: center;
+    opacity: 0; transform: scale(.85); transition: opacity .25s, transform .3s var(--ease); pointer-events: none; }
+  body[data-input="gamepad"] .pad-a { opacity: 1; transform: none; }
+  .pad-a svg { position: absolute; inset: 0; width: 40px; height: 40px; transform: rotate(-90deg); }
+  .pad-a .trk { fill: none; stroke: rgba(255,255,255,.10); stroke-width: 2; }
+  .pad-a .arc { fill: none; stroke: url(#gGrad); stroke-width: 2.5; stroke-linecap: round; stroke-dasharray: 113.1; stroke-dashoffset: 113.1; }
+  .pad-a b { position: absolute; inset: 6px; border-radius: 999px; display: grid; place-items: center; font-size: 13px; font-weight: 700;
+    background: rgba(255,255,255,.10); box-shadow: inset 0 0 0 1px rgba(255,255,255,.16); }
+  .pad-a.single svg { display: none; }
+  body[data-input="gamepad"] .host .btn-main, body[data-input="keyboard"] .host .btn-main:focus { transform: translateY(-2px) scale(1.03); }
+  body[data-input="gamepad"] .host.is-pressed .btn-main, body[data-input="keyboard"] .host.is-pressed .btn-main { transform: scale(.97); }
+  body[data-input="gamepad"] .host.is-holding .btn-main, body[data-input="keyboard"] .host.is-holding .btn-main { transform: scale(.95); }
+
+  /* chooser (fan rising from the stack) */
+  #scrim { position: fixed; inset: 0; z-index: 40; background: rgba(3,7,18,.5);
+    -webkit-backdrop-filter: blur(3px) saturate(120%); backdrop-filter: blur(3px) saturate(120%); opacity: 0; transition: opacity .28s; }
+  #scrim.on { opacity: 1; }
+  #chooser { position: fixed; z-index: 50; display: flex; gap: 8px; }
+  #chooser.up { flex-direction: column-reverse; }
+  #chooser.down { flex-direction: column; }
+  .item { width: 100%; padding: 0 24px 0 20px; gap: 12px; justify-content: flex-start; font-size: 17px; font-weight: 600; letter-spacing: -.012em;
+    --rim: 0; background: linear-gradient(180deg, rgba(255,255,255,.10), rgba(255,255,255,.04));
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.14), inset 0 0 0 1px rgba(255,255,255,.07), 0 16px 40px -18px rgba(0,0,0,.85); }
+  .item .meta { margin-left: auto; padding-left: 24px; font-size: 13px; font-weight: 500; color: rgba(255,255,255,.42); font-variant-numeric: tabular-nums; letter-spacing: 0; }
+  .item:not(.is-active) .label, .item:not(.is-active) .ico-wrap { opacity: .7; }
+  .item.is-active { --rim: 1; transform: scale(1.025);
+    background: linear-gradient(180deg, rgba(255,255,255,.22), rgba(255,255,255,.08));
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.3), -14px 0 30px -14px rgba(103,228,240,.8), 14px 0 30px -14px rgba(185,162,242,.8), 0 16px 40px -16px rgba(0,0,0,.8); }
+  .item.is-active .meta { color: rgba(255,255,255,.72); }
+  .item.enter { animation: itemIn .42s var(--ease) both; animation-delay: calc(var(--i) * 28ms); }
+  .item.leave { animation: itemOut .22s cubic-bezier(.4, 0, 1, 1) both; }
+  @keyframes itemIn { from { opacity: 0; transform: translateY(calc(var(--i) * 64px * var(--dir))) scale(.92); } to { opacity: 1; transform: none; } }
+  @keyframes itemOut { to { opacity: 0; transform: translateY(calc(var(--i) * 64px * var(--dir))) scale(.92); } }
+
+  /* ---------- 02 · Row: primary + round secondaries ---------- */
+  .row { display: flex; align-items: center; gap: 12px; }
+  .sec { min-width: 56px; padding: 0 18px; justify-content: center; font-size: 17px; font-weight: 600; letter-spacing: -.012em;
+    --rim: 0; background: linear-gradient(180deg, rgba(255,255,255,.11), rgba(255,255,255,.04));
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.18), inset 0 0 0 1px rgba(255,255,255,.10), 0 16px 40px -16px rgba(0,0,0,.75); }
+  .sec .sec-label { display: inline-flex; align-items: baseline; gap: 6px; max-width: 0; margin-left: 0; opacity: 0; overflow: hidden;
+    transition: max-width .38s var(--ease), margin-left .38s var(--ease), opacity .2s; }
+  .sec .sec-label .meta { font-size: 13px; font-weight: 500; color: rgba(255,255,255,.55); font-variant-numeric: tabular-nums; letter-spacing: 0; }
+  .sec .ico-wrap { opacity: .82; transition: opacity .2s; }
+  .sec.is-focused { --rim: 1; background: linear-gradient(180deg, rgba(255,255,255,.22), rgba(255,255,255,.08)); }
+  .sec.is-focused .sec-label { max-width: 240px; margin-left: 10px; opacity: 1; transition-delay: 0s, 0s, .06s; }
+  .sec.is-focused .ico-wrap { opacity: 1; }
+  .row .is-focused { transform: translateY(-2px) scale(1.04);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,.3), -16px 0 34px -14px rgba(103,228,240,.85), 16px 0 34px -14px rgba(185,162,242,.85), 0 20px 44px -16px rgba(0,0,0,.8); }
+  .row.has-focus-sec .btn-main { --rim: .45; box-shadow: inset 0 1px 0 rgba(255,255,255,.2), 0 16px 40px -16px rgba(0,0,0,.75); }
+
+  /* ---------- feedback ---------- */
+  .morph .label, .morph .ico-wrap { animation: morphIn .5s var(--ease) both; }
+  .morph .ico-wrap { animation-delay: .05s; }
+  @keyframes morphIn { from { opacity: 0; filter: blur(6px); transform: translateY(8px); } to { opacity: 1; filter: none; transform: none; } }
+  .is-launching { animation: launchPulse .5s var(--ease); }
+  .is-launching::after { content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
+    background: linear-gradient(105deg, transparent 35%, rgba(255,255,255,.4) 50%, transparent 65%); background-size: 300% 100%;
+    animation: sheen .85s cubic-bezier(.3, .6, .2, 1) both; }
+  @keyframes sheen { from { background-position: 100% 0; } to { background-position: 0 0; } }
+  @keyframes launchPulse { 0% { transform: scale(1); } 30% { transform: scale(.955); } 100% { transform: scale(1); } }
+
+  #toast { position: fixed; left: 50%; top: 88px; z-index: 70; height: 48px; padding: 0 20px 0 16px; gap: 10px; font-size: 15px;
+    transform: translate(-50%, -12px); opacity: 0; pointer-events: none; transition: opacity .3s, transform .45s var(--ease); --rim: .7; }
+  #toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+  /* ---------- POC chrome (dev bar, input glyphs) ---------- */
+  .seg { display: inline-flex; padding: 4px; border-radius: 999px; background: rgba(255,255,255,.06);
+    box-shadow: inset 0 0 0 1px rgba(255,255,255,.08); -webkit-backdrop-filter: blur(20px); backdrop-filter: blur(20px); }
+  .seg button { height: 32px; padding: 0 14px; border-radius: 999px; font-size: 13px; font-weight: 500; color: rgba(255,255,255,.55); transition: background .2s, color .2s; }
+  .seg button:hover { color: rgba(255,255,255,.85); }
+  .seg button[aria-pressed="true"] { background: rgba(255,255,255,.14); color: #fff; box-shadow: inset 0 1px 0 rgba(255,255,255,.14); }
+  .seg button:focus-visible, .icon-btn:focus-visible { box-shadow: 0 0 0 2px var(--teal); }
+  .icon-btn { width: 40px; height: 40px; border-radius: 999px; display: grid; place-items: center; color: rgba(255,255,255,.7);
+    background: rgba(255,255,255,.06); box-shadow: inset 0 0 0 1px rgba(255,255,255,.08); transition: color .2s, background .2s; }
+  .icon-btn:hover { color: #fff; background: rgba(255,255,255,.1); }
+  .icon-btn svg { width: 18px; height: 18px; }
+  .inp { width: 32px; height: 32px; border-radius: 999px; display: grid; place-items: center; color: rgba(255,255,255,.28);
+    transition: color .25s, background .25s, box-shadow .25s; }
+  .inp svg { width: 18px; height: 18px; }
+  .inp.on { color: #fff; background: rgba(255,255,255,.08); box-shadow: inset 0 0 0 1px rgba(255,255,255,.14); }
+  #help { transform-origin: top right; transition: opacity .2s, transform .25s var(--ease); }
+  #help[hidden] { display: block; opacity: 0; transform: scale(.96) translateY(-4px); pointer-events: none; }
+  #help kbd { display: inline-grid; place-items: center; min-width: 22px; height: 22px; padding: 0 6px; border-radius: 6px;
+    font: 600 11px/1 -apple-system, system-ui, sans-serif; background: rgba(255,255,255,.1); box-shadow: inset 0 -1px 0 rgba(255,255,255,.08); }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
+  }
+</style>
+</head>
+<body data-input="mouse">
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <linearGradient id="gGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#67E4F0"/><stop offset=".5" stop-color="#93B4FF"/><stop offset="1" stop-color="#B9A2F2"/>
+    </linearGradient>
+  </defs>
+</svg>
+
+<div id="art" aria-hidden="true">
+  <div class="wash"></div>
+  <svg class="land" viewBox="0 0 1600 900" preserveAspectRatio="xMidYMax slice">
+    <defs>
+      <radialGradient id="sunG">
+        <stop offset="0" style="stop-color:var(--sun)" stop-opacity=".9"/>
+        <stop offset=".55" style="stop-color:var(--sun)" stop-opacity=".22"/>
+        <stop offset="1" style="stop-color:var(--sun)" stop-opacity="0"/>
+      </radialGradient>
+    </defs>
+    <circle cx="1120" cy="390" r="300" fill="url(#sunG)"/>
+    <circle cx="1120" cy="390" r="118" style="fill:var(--sun)" opacity=".85"/>
+    <g style="fill:var(--sun)" opacity=".5">
+      <circle cx="240" cy="150" r="1.6"/><circle cx="420" cy="90" r="1.2"/><circle cx="640" cy="210" r="1.4"/>
+      <circle cx="860" cy="120" r="1.1"/><circle cx="1420" cy="160" r="1.5"/><circle cx="1530" cy="300" r="1.1"/>
+    </g>
+    <path style="fill:var(--a2)" opacity=".95" d="M0 640 L140 590 L300 625 L470 520 L640 600 L800 545 L980 610 L1140 500 L1320 585 L1480 540 L1600 570 V900 H0Z"/>
+    <path style="fill:var(--a1)" opacity=".5" d="M0 720 L200 650 L380 700 L560 630 L760 710 L940 660 L1120 720 L1300 640 L1460 700 L1600 670 V900 H0Z"/>
+    <path fill="#050A19" opacity=".92" d="M0 800 L240 742 L460 782 L700 730 L940 792 L1180 746 L1400 790 L1600 760 V900 H0Z"/>
+  </svg>
+  <div class="vignette"></div>
+  <div class="grain"></div>
+</div>
+
+<!-- POC controls (not part of the design) -->
+<header id="devbar" class="fixed inset-x-0 top-0 z-[60] flex flex-wrap items-center gap-3 px-5 py-4 sm:px-8">
+  <div class="mr-2 flex items-center gap-2">
+    <span class="h-2.5 w-2.5 rounded-full" style="background:linear-gradient(90deg,var(--teal),var(--lav))"></span>
+    <span class="text-[15px] font-semibold tracking-tight">orivo</span>
+    <span class="text-[13px] text-white/35">launch · poc</span>
+  </div>
+  <div class="seg" id="segPattern">
+    <button data-p="hold">01 · Maintien</button>
+    <button data-p="row">02 · Rangée</button>
+  </div>
+  <div class="seg" id="segGame">
+    <button data-g="0">1 mode</button>
+    <button data-g="1">2 modes</button>
+    <button data-g="2">3 modes</button>
+  </div>
+  <div class="relative ml-auto flex items-center gap-2">
+    <button class="icon-btn" id="reset" title="Oublier le dernier mode utilisé" aria-label="Réinitialiser la mémoire">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12a8 8 0 1 0 2.35-5.65"/><path d="M4 4v4h4"/></svg>
+    </button>
+    <button class="icon-btn text-[15px] font-semibold" id="helpBtn" aria-label="Commandes" aria-expanded="false">?</button>
+    <div id="help" hidden class="absolute right-0 top-12 w-[340px] rounded-3xl p-5 text-[13px] leading-6 text-white/75"
+         style="background:rgba(12,20,44,.82);-webkit-backdrop-filter:blur(24px);backdrop-filter:blur(24px);box-shadow:inset 0 0 0 1px rgba(255,255,255,.1),0 24px 60px -20px rgba(0,0,0,.8)">
+      <p class="mb-2 text-[11px] font-semibold uppercase tracking-[.08em] text-white/40">01 · Maintien</p>
+      <p><span class="text-white">Souris</span> clic = lancer · maintenir = choisir · glisser, relâcher · clic droit = choisir</p>
+      <p><span class="text-white">Tactile</span> tap = lancer · appui long, glisser, relâcher</p>
+      <p><span class="text-white">Clavier</span> <kbd>↵</kbd> lancer · maintenir <kbd>↵</kbd> ou <kbd>O</kbd> choisir · <kbd>↑</kbd><kbd>↓</kbd> · <kbd>esc</kbd></p>
+      <p><span class="text-white">Manette</span> <kbd>A</kbd> lancer · maintenir <kbd>A</kbd> + stick · <kbd>Y</kbd> choisir · <kbd>B</kbd> fermer</p>
+      <p class="mb-2 mt-4 text-[11px] font-semibold uppercase tracking-[.08em] text-white/40">02 · Rangée</p>
+      <p>Survol / focus = détail du mode · <kbd>←</kbd><kbd>→</kbd> ou stick · <kbd>A</kbd> / <kbd>↵</kbd> lancer · tactile : 1er tap = détail, 2e = lancer</p>
+      <p class="mb-2 mt-4 text-[11px] font-semibold uppercase tracking-[.08em] text-white/40">POC</p>
+      <p><kbd>1</kbd><kbd>2</kbd><kbd>3</kbd> jeu · manette <kbd>LB</kbd>/<kbd>RB</kbd> modèle, <kbd>View</kbd>/<kbd>Menu</kbd> jeu · le dernier mode lancé devient le défaut</p>
+    </div>
+  </div>
+</header>
+
+<main id="stage" class="relative z-10 flex h-[100dvh] flex-col justify-end px-6 pb-10 sm:px-[8vw] sm:pb-[11vh]">
+  <h1 id="title" class="text-[40px] font-bold leading-[1.02] tracking-[-0.03em] sm:text-[64px]"></h1>
+  <p id="sub" class="mt-3 text-[15px] text-white/55"></p>
+  <div id="launch" class="mt-10 flex min-h-[72px] items-center"></div>
+  <div id="inputs" class="mt-12 flex items-center gap-2" aria-hidden="true">
+    <span class="inp" data-k="gamepad"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="M8 6.5h8a4.5 4.5 0 0 1 4.4 3.6l1.05 5.2a2.6 2.6 0 0 1-4.5 2.2L15 15.5H9l-1.95 2a2.6 2.6 0 0 1-4.5-2.2l1.05-5.2A4.5 4.5 0 0 1 8 6.5z"/><path d="M8 9.75v3M6.5 11.25h3"/><path d="M15.5 10.4h.01M17.2 12.3h.01" stroke-width="2.4"/></svg></span>
+    <span class="inp" data-k="mouse"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="6.5" y="3" width="11" height="18" rx="5.5"/><path d="M12 7v3"/></svg></span>
+    <span class="inp" data-k="keyboard"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="6" width="19" height="12" rx="2.5"/><path d="M6.5 10h.01M10 10h.01M14 10h.01M17.5 10h.01M8 14h8"/></svg></span>
+    <span class="inp" data-k="touch"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11V5.5a1.5 1.5 0 0 1 3 0V11m0-1.5a1.5 1.5 0 0 1 3 0V11m0-.5a1.5 1.5 0 0 1 3 0v3.5a6 6 0 0 1-6 6h-.6a5 5 0 0 1-4.1-2.1L4.6 14a1.5 1.5 0 0 1 2.3-1.9L9 14"/></svg></span>
+  </div>
+</main>
+
+<div id="toast" class="glass" role="status" aria-live="polite"></div>
+
+<script>
+(() => {
+  'use strict';
+
+  // ---------- data ----------
+  const ICON = {
+    play: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" transform="translate(.4 .5)" d="M7.2 4.6c0-1.1 1.2-1.8 2.2-1.2l10.6 6.9c.9.6.9 1.9 0 2.5L9.4 19.6c-1 .6-2.2-.1-2.2-1.2V4.6z"/></svg>',
+    cloud: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linejoin="round"><path d="M7.5 18.5h9.75a4.25 4.25 0 0 0 .55-8.46A5.75 5.75 0 0 0 6.9 9.2a4.66 4.66 0 0 0 .6 9.3z"/></svg>',
+    classic: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><path d="M8 6.5h8a4.5 4.5 0 0 1 4.4 3.6l1.05 5.2a2.6 2.6 0 0 1-4.5 2.2L15 15.5H9l-1.95 2a2.6 2.6 0 0 1-4.5-2.2l1.05-5.2A4.5 4.5 0 0 1 8 6.5z"/><path d="M8 9.75v3M6.5 11.25h3"/><path d="M15.5 10.4h.01M17.2 12.3h.01" stroke-width="2.6"/></svg>',
+  };
+  const MODES = {
+    native:  { label: 'Play',         meta: '4K · 120 fps', icon: 'play',    tint: '#A9D8FF' },
+    stream:  { label: 'Stream',       meta: '15 ms',        icon: 'cloud',   tint: '#67E4F0' },
+    classic: { label: 'Play Classic', meta: 'Switch',       icon: 'classic', tint: '#B9A2F2' },
+  };
+  const ORDER = ['native', 'stream', 'classic'];
+  const GAMES = [
+    { id: 'aster', title: 'Aster Drift',   sub: '2024 · Exploration · Installed',      modes: ['native'],
+      art: { a1: '#1E6F9F', a2: '#0D2160', a3: '#2BB3C0', sun: '#8EEAF4' } },
+    { id: 'neon',  title: 'Neon Meridian', sub: '2025 · Action RPG · 42 h played',     modes: ['native', 'stream'],
+      art: { a1: '#6D3FE0', a2: '#1A2378', a3: '#D9479E', sun: '#CDB2FF' } },
+    { id: 'kyoto', title: 'Kyoto Ronin',   sub: '2019 · Adventure · Switch original',  modes: ['native', 'stream', 'classic'],
+      art: { a1: '#B4441C', a2: '#2E1B63', a3: '#E0475F', sun: '#FDC48A' } },
+  ];
+  const DELAY = 180, FILL = 420, TAP = 230;        // ms: hold starts, gauge fill, tap threshold
+  const RING = 2 * Math.PI * 18;                   // pad "A" ring length
+
+  // ---------- state ----------
+  const gi = parseInt(localStorage.getItem('orivo.game'), 10);
+  const S = {
+    pattern: localStorage.getItem('orivo.pattern') === 'row' ? 'row' : 'hold',
+    game: [0, 1, 2].includes(gi) ? gi : 2,
+    mem: JSON.parse(localStorage.getItem('orivo.mem') || '{}'),
+    input: matchMedia('(hover: none) and (pointer: coarse)').matches ? 'touch' : 'mouse',
+    busy: false,
+  };
+  const save = () => {
+    localStorage.setItem('orivo.pattern', S.pattern);
+    localStorage.setItem('orivo.game', S.game);
+    localStorage.setItem('orivo.mem', JSON.stringify(S.mem));
+  };
+  const G = () => GAMES[S.game];
+  const def = g => (g.modes.includes(S.mem[g.id]) ? S.mem[g.id] : ORDER.find(m => g.modes.includes(m)));
+  const ordered = g => { const d = def(g); return [d, ...ORDER.filter(m => m !== d && g.modes.includes(m))]; };
+  const $ = s => document.querySelector(s);
+  const launchEl = $('#launch');
+
+  let host = null, mainBtn = null, gaugeLen = 0;
+  let H = null;   // active hold gesture
+  let C = null;   // open chooser
+  let F = null;   // focused index in row pattern
+  let lastPT = null;
+
+  // ---------- helpers ----------
+  function haptic(ms = 8) {
+    if (S.input === 'touch') { try { navigator.vibrate && navigator.vibrate(ms); } catch (e) {} }
+    if (S.input === 'gamepad') {
+      const gp = [...(navigator.getGamepads ? navigator.getGamepads() : [])].find(Boolean);
+      const act = gp && gp.vibrationActuator;
+      if (act && act.playEffect) act.playEffect('dual-rumble', { duration: ms * 4, strongMagnitude: .12, weakMagnitude: .35 }).catch(() => {});
+    }
+  }
+  function setInput(k) {
+    if (S.input === k) return;
+    S.input = k;
+    document.body.dataset.input = k;
+    document.querySelectorAll('#inputs [data-k]').forEach(n => n.classList.toggle('on', n.dataset.k === k));
+    if (k === 'keyboard' || k === 'gamepad') {
+      if (S.pattern === 'row' && F == null) setFocus(0);
+      if (S.pattern === 'hold' && mainBtn) mainBtn.focus({ preventScroll: true });
+    }
+  }
+  function toast(g, k) {
+    const t = $('#toast'), m = MODES[k];
+    t.innerHTML = `<span class="ico-wrap">${ICON[m.icon]}</span><span class="font-semibold">${g.title}</span><span class="text-white/50">${m.label} · ${m.meta}</span>`;
+    t.classList.remove('show'); void t.offsetWidth; t.classList.add('show');
+    clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('show'), 1900);
+  }
+  function animateWidth(btn, from) {
+    if (!btn || from == null) return;
+    const to = btn.offsetWidth;
+    if (Math.abs(to - from) < 1) return;
+    btn.style.transition = 'width .42s var(--ease), transform .32s var(--ease), box-shadow .32s, opacity .2s';
+    btn.style.width = from + 'px'; void btn.offsetWidth; btn.style.width = to + 'px';
+    setTimeout(() => { btn.style.width = ''; btn.style.transition = ''; }, 460);
+  }
+  function doLaunch(k, el) {
+    S.busy = true;
+    const g = G(); S.mem[g.id] = k; save();
+    if (el) { el.classList.remove('is-launching'); void el.offsetWidth; el.classList.add('is-launching'); }
+    haptic(14);
+    toast(g, k);
+    setTimeout(() => { el && el.classList.remove('is-launching'); S.busy = false; }, 900);
+  }
+
+  // ---------- render ----------
+  function render(opts = {}) {
+    const g = G();
+    $('#title').textContent = g.title;
+    $('#sub').textContent = g.sub;
+    const r = document.documentElement.style;
+    Object.entries(g.art).forEach(([k, v]) => r.setProperty('--' + k, v));
+    document.querySelectorAll('#segPattern [data-p]').forEach(b => b.setAttribute('aria-pressed', b.dataset.p === S.pattern));
+    document.querySelectorAll('#segGame [data-g]').forEach(b => b.setAttribute('aria-pressed', +b.dataset.g === S.game));
+    document.querySelectorAll('#inputs [data-k]').forEach(n => n.classList.toggle('on', n.dataset.k === S.input));
+    document.body.dataset.input = S.input;
+    if (S.pattern === 'hold') renderHold(opts); else renderRow(opts);
+  }
+
+  // ===== 01 · Hold =====
+  function renderHold({ morph = false, fromWidth = null } = {}) {
+    const g = G(), list = ordered(g), m = MODES[list[0]], multi = list.length > 1;
+    const layers = list.slice(1).map((k, i) => `<span class="layer l${i + 1}" style="--tint:${MODES[k].tint}"></span>`).join('');
+    launchEl.innerHTML = `
+      <div class="flex items-center gap-4">
+        <div class="host ${multi ? 'has-stack' : ''}" id="host">
+          ${layers}
+          <button class="glass btn-main glow ${morph ? 'morph' : ''}" id="mainBtn" aria-label="${m.label}" ${multi ? 'aria-haspopup="menu"' : ''}>
+            <span class="ico-wrap">${ICON[m.icon]}</span><span class="label">${m.label}</span>
+          </button>
+          <svg class="gauge" aria-hidden="true"><path/></svg>
+        </div>
+        <div class="pad-a ${multi ? '' : 'single'}" aria-hidden="true">
+          <svg viewBox="0 0 40 40"><circle class="trk" cx="20" cy="20" r="18"/><circle class="arc" cx="20" cy="20" r="18"/></svg><b>A</b>
+        </div>
+      </div>`;
+    host = $('#host'); mainBtn = $('#mainBtn');
+    sizeGauge();
+    bindHold();
+    animateWidth(mainBtn, fromWidth);
+    if (S.input === 'keyboard' || S.input === 'gamepad') mainBtn.focus({ preventScroll: true });
+  }
+
+  function sizeGauge() {
+    const svg = host.querySelector('.gauge'), p = svg.querySelector('path');
+    const o = 5, s = 1.25, W = mainBtn.offsetWidth + o * 2, Hh = mainBtn.offsetHeight + o * 2, r = (Hh - 2 * s) / 2;
+    svg.setAttribute('width', W); svg.setAttribute('height', Hh);
+    svg.style.left = -o + 'px'; svg.style.top = -o + 'px';
+    p.setAttribute('d', `M ${W / 2} ${s} H ${W - s - r} A ${r} ${r} 0 0 1 ${W - s - r} ${Hh - s} H ${s + r} A ${r} ${r} 0 0 1 ${s + r} ${s} Z`);
+    gaugeLen = p.getTotalLength();
+    p.style.transition = 'none';
+    p.style.strokeDasharray = gaugeLen; p.style.strokeDashoffset = gaugeLen; p.style.opacity = 0;
+  }
+  function setGauge(state) {   // 'fill' | 'off' | 'done'
+    const p = host && host.querySelector('.gauge path');
+    const a = launchEl.querySelector('.pad-a .arc');
+    if (!p) return;
+    if (state === 'fill') {
+      p.style.transition = `stroke-dashoffset ${FILL}ms linear, opacity .12s`;
+      p.style.strokeDashoffset = 0; p.style.opacity = 1;
+      if (a) { a.style.transition = `stroke-dashoffset ${FILL}ms linear`; a.style.strokeDashoffset = 0; }
+    } else if (state === 'off') {
+      p.style.transition = 'stroke-dashoffset .22s ease-out, opacity .22s';
+      p.style.strokeDashoffset = gaugeLen; p.style.opacity = 0;
+      if (a) { a.style.transition = 'stroke-dashoffset .22s ease-out'; a.style.strokeDashoffset = RING; }
+    } else {
+      p.style.transition = 'opacity .25s'; p.style.opacity = 0;
+      if (a) { a.style.transition = 'stroke-dashoffset .3s ease-out'; a.style.strokeDashoffset = RING; }
+      setTimeout(() => { if (p.isConnected) { p.style.transition = 'none'; p.style.strokeDashoffset = gaugeLen; } }, 280);
+    }
+  }
+
+  function bindHold() {
+    mainBtn.addEventListener('pointerdown', e => {
+      if (e.button !== 0 || S.busy) return;
+      setInput(e.pointerType === 'mouse' ? 'mouse' : 'touch');
+      e.preventDefault();
+      try { mainBtn.setPointerCapture(e.pointerId); } catch (err) {}
+      startHold('pointer', e);
+    });
+    mainBtn.addEventListener('pointermove', e => { if (H && H.source === 'pointer' && C && !C.released) track(e); });
+    mainBtn.addEventListener('pointerup', e => {
+      if (!H || H.source !== 'pointer') return;
+      if (C && !C.released) track(e);
+      endHold();
+    });
+    mainBtn.addEventListener('pointercancel', () => { if (H && H.source === 'pointer') cancelHold(); });
+    mainBtn.addEventListener('contextmenu', e => {
+      e.preventDefault();
+      if (!H && !C && G().modes.length > 1) { setInput('mouse'); openChooser(); }
+    });
+  }
+
+  function startHold(source, e) {
+    if (S.busy || C || H) return;
+    H = { source, t0: performance.now(), sx: e ? e.clientX : 0, sy: e ? e.clientY : 0 };
+    host.classList.add('is-pressed');
+    if (G().modes.length < 2) return;                       // bare button: tap only
+    sizeGauge();
+    H.t1 = setTimeout(() => { host.classList.add('is-holding'); setGauge('fill'); }, DELAY);
+    H.t2 = setTimeout(() => openChooser({ fromHold: true }), DELAY + FILL);
+  }
+  function endHold() {
+    if (!H) return;
+    const h = H; H = null;
+    clearTimeout(h.t1); clearTimeout(h.t2);
+    host && host.classList.remove('is-pressed', 'is-holding');
+    if (C) {
+      if (!C.released) {
+        C.released = true;
+        if (C.moved) { if (C.active != null) launchFromChooser(C.active); else closeChooser(); }
+        // not moved: the chooser stays open (tap / click / arrows / A to pick)
+      }
+      return;
+    }
+    setGauge('off');
+    if (G().modes.length < 2 || performance.now() - h.t0 < TAP) doLaunch(def(G()), mainBtn);
+    // a hold released before the menu opened = cancel
+  }
+  function cancelHold() {
+    if (!H) return;
+    clearTimeout(H.t1); clearTimeout(H.t2); H = null;
+    host && host.classList.remove('is-pressed', 'is-holding');
+    setGauge('off');
+    if (C && !C.released) closeChooser();
+  }
+
+  function openChooser({ fromHold = false } = {}) {
+    const g = G();
+    if (g.modes.length < 2 || C || S.busy || !host) return;
+    if (H) { clearTimeout(H.t1); clearTimeout(H.t2); }
+    const list = ordered(g);
+    const hr = host.getBoundingClientRect();
+    const w = Math.max(hr.width, 304);
+    const dir = hr.bottom - list.length * 64 < 80 ? 'down' : 'up';
+    const scrim = document.createElement('div'); scrim.id = 'scrim';
+    const root = document.createElement('div'); root.id = 'chooser'; root.className = dir; root.setAttribute('role', 'menu');
+    root.style.width = w + 'px';
+    root.style.left = Math.max(16, Math.min(hr.left, innerWidth - 16 - w)) + 'px';
+    if (dir === 'up') root.style.bottom = (innerHeight - hr.bottom) + 'px'; else root.style.top = hr.top + 'px';
+    root.style.setProperty('--dir', dir === 'up' ? 1 : -1);
+    root.innerHTML = list.map((k, i) => {
+      const m = MODES[k];
+      return `<button class="glass item enter ${i === 0 ? 'is-active' : ''}" role="menuitem" style="--i:${i}" aria-label="${m.label}, ${m.meta}">
+        <span class="ico-wrap">${ICON[m.icon]}</span><span class="label">${m.label}</span><span class="meta">${m.meta}</span></button>`;
+    }).join('');
+    document.body.append(scrim, root);
+    const els = [...root.children];
+    els.forEach((b, i) => {
+      b.addEventListener('animationend', ev => { if (ev.animationName === 'itemIn') b.classList.remove('enter'); });
+      // pointermove (not pointerenter): items sliding in under a still cursor must not steal the selection
+      b.addEventListener('pointermove', ev => { if (C && C.released && ev.pointerType === 'mouse' && C.active !== i) setActive(i); });
+      b.addEventListener('click', () => { if (C && C.released) launchFromChooser(i); });
+    });
+    scrim.addEventListener('click', () => closeChooser());
+    requestAnimationFrame(() => scrim.classList.add('on'));
+    host.classList.add('is-open');
+    setGauge('done');
+    C = { list, els, root, scrim, dir, active: 0, released: !fromHold, moved: false };
+    haptic(10);
+  }
+  function setActive(i) {
+    if (!C) return;
+    C.active = i;
+    C.els.forEach((b, j) => b.classList.toggle('is-active', j === i));
+  }
+  function track(e) {
+    if (Math.hypot(e.clientX - H.sx, e.clientY - H.sy) > 10) C.moved = true;
+    let hit = null;
+    C.els.forEach((b, i) => {
+      const r = b.getBoundingClientRect();
+      if (e.clientX > r.left - 32 && e.clientX < r.right + 32 && e.clientY > r.top - 4 && e.clientY < r.bottom + 4) hit = i;
+    });
+    if (hit !== C.active) { setActive(hit); if (hit != null) haptic(4); }
+  }
+  function navChooser(key) {   // 'up' | 'down'
+    if (!C) return;
+    const step = (key === 'up') === (C.dir === 'up') ? 1 : -1;
+    const i = Math.max(0, Math.min(C.els.length - 1, (C.active == null ? 0 : C.active + step)));
+    if (i !== C.active) { setActive(i); haptic(4); }
+    if (!C.released) C.moved = true;
+  }
+  function launchFromChooser(i) {
+    if (!C || S.busy) return;
+    const k = C.list[i], prev = def(G()), fromWidth = mainBtn ? mainBtn.offsetWidth : null;
+    setActive(i);
+    doLaunch(k, C.els[i]);
+    setTimeout(() => {
+      closeChooser();
+      if (S.pattern === 'hold') renderHold({ morph: k !== prev, fromWidth: k !== prev ? fromWidth : null });
+    }, 420);
+  }
+  function closeChooser() {
+    if (!C) return;
+    const c = C; C = null;
+    c.scrim.classList.remove('on');
+    c.els.forEach(b => { b.classList.remove('enter'); b.classList.add('leave'); });
+    host && host.classList.remove('is-open');
+    setTimeout(() => { c.scrim.remove(); c.root.remove(); }, 260);
+  }
+
+  // ===== 02 · Row =====
+  function renderRow({ swap = false, fromWidth = null } = {}) {
+    const g = G(), list = ordered(g);
+    launchEl.innerHTML = `<div class="row" id="row" role="toolbar" aria-label="Launch options">${list.map((k, i) => {
+      const m = MODES[k];
+      return i === 0
+        ? `<button class="glass btn-main glow ${swap ? 'morph' : ''}" data-i="0" aria-label="${m.label}"><span class="ico-wrap">${ICON[m.icon]}</span><span class="label">${m.label}</span></button>`
+        : `<button class="glass sec" data-i="${i}" aria-label="${m.label}, ${m.meta}"><span class="ico-wrap">${ICON[m.icon]}</span><span class="sec-label"><span>${m.label}</span><span class="meta">· ${m.meta}</span></span></button>`;
+    }).join('')}</div>`;
+    host = null; mainBtn = null;
+    const row = $('#row'), btns = [...row.querySelectorAll('[data-i]')];
+    btns.forEach((b, i) => {
+      b.addEventListener('pointerenter', e => { if (e.pointerType === 'mouse') { setInput('mouse'); setFocus(i, false); } });
+      b.addEventListener('pointerdown', e => { lastPT = e.pointerType; setInput(e.pointerType === 'mouse' ? 'mouse' : 'touch'); });
+      b.addEventListener('focus', () => { if (S.input === 'keyboard' || S.input === 'gamepad') setFocus(i, false); });
+      b.addEventListener('click', e => {
+        if (S.busy) return;
+        if (e.detail === 0) return;                         // keyboard activation handled globally
+        if (lastPT !== 'mouse' && i > 0 && F !== i) { setFocus(i, false); lastPT = null; return; }  // touch: 1st tap reveals
+        lastPT = null;
+        rowLaunch(i);
+      });
+    });
+    row.addEventListener('pointerleave', e => { if (e.pointerType === 'mouse') setFocus(null, false); });
+    F = (S.input === 'keyboard' || S.input === 'gamepad') ? 0 : null;
+    applyFocus(true);
+    animateWidth(btns[0], fromWidth);
+  }
+  function setFocus(i, dom = true) { F = i; applyFocus(dom); }
+  function applyFocus(dom) {
+    const row = $('#row'); if (!row) return;
+    const btns = [...row.querySelectorAll('[data-i]')];
+    btns.forEach((b, j) => b.classList.toggle('is-focused', j === F));
+    row.classList.toggle('has-focus-sec', F != null && F > 0);
+    if (dom && F != null && (S.input === 'keyboard' || S.input === 'gamepad')) btns[F] && btns[F].focus({ preventScroll: true });
+  }
+  function navRow(d) {
+    const row = $('#row'); if (!row) return;
+    const n = row.querySelectorAll('[data-i]').length;
+    const i = F == null ? 0 : Math.max(0, Math.min(n - 1, F + d));
+    if (i !== F) { setFocus(i); haptic(4); }
+  }
+  function rowLaunch(i) {
+    if (S.busy) return;
+    const row = $('#row'); if (!row) return;
+    const g = G(), list = ordered(g), k = list[i], b = row.querySelectorAll('[data-i]')[i];
+    if (!k) return;
+    const fromWidth = row.querySelector('[data-i="0"]').offsetWidth;
+    doLaunch(k, b);
+    if (i > 0) setTimeout(() => {
+      if (S.pattern !== 'row') return;
+      renderRow({ swap: true, fromWidth });
+      if (S.input !== 'mouse' && S.input !== 'touch') setFocus(0);
+    }, 450);
+  }
+
+  // ---------- pattern / game switching ----------
+  function reset() { if (C) closeChooser(); if (H) cancelHold(); }
+  function selectGame(i) { reset(); S.game = (i + 3) % 3; save(); render(); }
+  function switchPattern(p) { reset(); S.pattern = p || (S.pattern === 'hold' ? 'row' : 'hold'); save(); render(); }
+
+  document.querySelectorAll('#segPattern [data-p]').forEach(b => b.addEventListener('click', e => { switchPattern(b.dataset.p); if (e.detail) b.blur(); }));
+  document.querySelectorAll('#segGame [data-g]').forEach(b => b.addEventListener('click', e => { selectGame(+b.dataset.g); if (e.detail) b.blur(); }));
+  $('#reset').addEventListener('click', e => { S.mem = {}; save(); reset(); render(); if (e.detail) e.currentTarget.blur(); });
+  const help = $('#help'), helpBtn = $('#helpBtn');
+  function toggleHelp(force) {
+    const open = force != null ? force : help.hidden;
+    help.hidden = !open; helpBtn.setAttribute('aria-expanded', open);
+  }
+  helpBtn.addEventListener('click', e => { toggleHelp(); if (e.detail) helpBtn.blur(); });
+  document.addEventListener('pointerdown', e => { if (!help.hidden && !e.target.closest('#help, #helpBtn')) toggleHelp(false); });
+
+  // ---------- keyboard ----------
+  addEventListener('keydown', e => {
+    const k = e.key;
+    if (e.target.closest && e.target.closest('#devbar')) { if (k === 'Escape') toggleHelp(false); return; }
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (/^(Enter| |Arrow\w+|Escape|o|O|[123])$/.test(k)) setInput('keyboard');
+    if (/^[123]$/.test(k)) return selectGame(+k - 1);
+    if (k === 'Escape' && !help.hidden) return toggleHelp(false);
+
+    if (S.pattern === 'hold') {
+      if (C) {
+        if (k.startsWith('Arrow')) { e.preventDefault(); navChooser(k === 'ArrowUp' || k === 'ArrowRight' ? 'up' : 'down'); }
+        else if (k === 'Enter' || k === ' ') { e.preventDefault(); if (!e.repeat && C.released) launchFromChooser(C.active == null ? 0 : C.active); }
+        else if (k === 'Escape') { e.preventDefault(); closeChooser(); }
+        return;
+      }
+      if (k === 'o' || k === 'O' || (k === 'Enter' && e.shiftKey)) { e.preventDefault(); openChooser(); return; }
+      if (k === 'Enter' || k === ' ') { e.preventDefault(); if (!e.repeat) startHold('key'); }
+    } else {
+      if (k === 'ArrowLeft' || k === 'ArrowRight') { e.preventDefault(); navRow(k === 'ArrowLeft' ? -1 : 1); }
+      else if (k === 'Enter' || k === ' ') { e.preventDefault(); if (!e.repeat) rowLaunch(F == null ? 0 : F); }
+    }
+  });
+  addEventListener('keyup', e => {
+    if (e.target.closest && e.target.closest('#devbar')) return;
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      if (S.pattern === 'hold' && H && H.source === 'key') endHold();
+    }
+  });
+
+  // ---------- gamepad ----------
+  const pad = { prev: [], dir: null, next: 0 };
+  function padDown(i) {
+    setInput('gamepad');
+    if (i >= 12 && i <= 15) return;                       // d-pad handled as directions
+    if (!help.hidden && i === 1) return toggleHelp(false);
+    if (i === 4) return switchPattern('hold');
+    if (i === 5) return switchPattern('row');
+    if (i === 8) return selectGame(S.game - 1);
+    if (i === 9) return selectGame(S.game + 1);
+    if (S.pattern === 'hold') {
+      if (i === 0) { if (C && C.released) launchFromChooser(C.active == null ? 0 : C.active); else if (!C) startHold('pad'); }
+      else if (i === 1) closeChooser();
+      else if (i === 3) { if (!C) openChooser(); }
+    } else if (i === 0) rowLaunch(F == null ? 0 : F);
+  }
+  function padUp(i) { if (i === 0 && S.pattern === 'hold' && H && H.source === 'pad') endHold(); }
+  function padNav(d) {
+    setInput('gamepad');
+    if (S.pattern === 'hold') { if (C) navChooser(d === 'up' || d === 'right' ? 'up' : 'down'); }
+    else if (d === 'left' || d === 'right') navRow(d === 'left' ? -1 : 1);
+  }
+  function poll(t) {
+    const gp = [...(navigator.getGamepads ? navigator.getGamepads() : [])].find(Boolean);
+    if (gp) {
+      const pressed = gp.buttons.map(b => b.pressed || b.value > .5);
+      pressed.forEach((p, i) => { const was = !!pad.prev[i]; if (p && !was) padDown(i); else if (!p && was) padUp(i); });
+      pad.prev = pressed;
+      const ax = gp.axes[0] || 0, ay = gp.axes[1] || 0;
+      let d = pressed[12] ? 'up' : pressed[13] ? 'down' : pressed[14] ? 'left' : pressed[15] ? 'right' : null;
+      if (!d && (Math.abs(ax) > .55 || Math.abs(ay) > .55)) d = Math.abs(ay) > Math.abs(ax) ? (ay < 0 ? 'up' : 'down') : (ax < 0 ? 'left' : 'right');
+      if (d !== pad.dir) { pad.dir = d; if (d) { padNav(d); pad.next = t + 320; } }
+      else if (d && t > pad.next) { padNav(d); pad.next = t + 110; }
+    }
+    requestAnimationFrame(poll);
+  }
+  requestAnimationFrame(poll);
+
+  // ---------- misc ----------
+  addEventListener('resize', () => { if (C) closeChooser(); });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) reset(); });
+  addEventListener('blur', () => { if (H) cancelHold(); });
+
+  render();
+  window.__orivo = { S, render, openChooser: () => openChooser(), state: () => ({ H: !!H, C: C && { active: C.active, released: C.released, list: C.list }, F }) };
+})();
+</script>
+</body>
+</html>

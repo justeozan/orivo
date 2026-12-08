@@ -1,0 +1,23 @@
+Create an image now (no questions, no text answer): a refined version of my ORIVO Store screen, landscape 16:9, rendered ONLY as the app interface edge to edge (no TV, no device frame).
+
+TWO ATTACHED IMAGES, two different roles:
+- Image 1 (the colorful store mockup) = STYLE reference ONLY. Keep its exact art direction: luminous midnight-navy to cobalt PlayStation-blue atmosphere, volumetric light, premium photoreal hardware, big cinematic game artwork, rounded cards, calm and almost text-free. Do NOT copy its layout.
+- Image 2 (the dark wireframe with thin blue outlines) = the LAYOUT to follow EXACTLY. Its outer rounded rectangle is the screen edge. Its outlines and handwritten labels are only zone markers: do NOT draw outlines, boxes or the labels "Logo of the Stores" / "Consoles Images".
+
+LAYOUT (positions in % of screen width / height, from the wireframe)
+1. Nothing above the header: no navigation bar, no clock, no icons, no avatar.
+2. STORE LOGO (left zone, x 13–37 %, y 12–29 %): the white PlayStation logo symbol with the wordmark "PlayStation Store" beside it, floating directly on the blue background with soft glow, no box or panel around it.
+3. CONSOLE CAROUSEL (right zone, centered around x 65 %, y 6–35 %): three real consoles side by side, overlapping like a carousel of stores.
+   - Center, large, in front, fully lit (x 56–75 %): the white PlayStation 5 standing upright with a white DualSense controller at its foot, cobalt rim light, soft reflection on a glossy floor.
+   - Left, smaller, partly hidden behind the PS5 (x 48–58 %, y 12–30 %): the black Xbox Series X tower, dimmed and slightly blurred = previous store.
+   - Right, smaller, partly hidden behind the PS5 (x 73–83 %, y 12–30 %): the Nintendo Switch 2 console with red and blue Joy-Con, dimmed and slightly blurred = next store.
+   The side consoles alone show that you can switch stores: no chevrons, no tabs, no dots, no store names.
+4. EMPTY BREATHING SPACE between the header and the cards (y 35–44 %), filled only by the atmospheric blue light.
+5. CARD ROW 1 (y 44.5–71 %): exactly 3 large landscape game cards, same size, ~1.6:1 ratio, big rounded corners, at x 7–32 %, 36–61 % and 66–91 %. A small white semibold title "Recommended For You" sits just above the first card, left-aligned.
+   Cards: Marvel's Spider-Man 2 (THE FOCUSED CARD: slightly scaled up, crisp white border, soft blue halo, its title logo visible in the art), Horizon Forbidden West, God of War Ragnarök.
+6. CARD ROW 2 (starts at y 79 %, cut off by the bottom edge of the screen, only its top ~80 % visible = scroll hint): same 3 columns, same card size. Small white title "Trending Now" above the first card. Each card has a big thin outlined rank numeral "1", "2", "3" overlapping its left edge. Cards: Astro Bot, Elden Ring, Ghost of Yōtei.
+
+CONTENT INTEGRITY
+- 6 different games, each shown once. Artworks are official-style key art evoking each game with its correctly spelled title logo; if one can't be reproduced, paint an original cinematic scene of that game's world with its title logo.
+- The only words allowed: "PlayStation Store", "Recommended For You", "Trending Now", and the game logos inside the artworks. No other text, no captions under cards, no prices, no badges, no controller legend, no footer.
+- Keep the composition symmetric and airy exactly as in the wireframe: no extra panels, rows, sidebars or hero banner.
