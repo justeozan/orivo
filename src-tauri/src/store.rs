@@ -3032,7 +3032,17 @@ fn browse(
     } else {
         document.games
     });
-    let games = without_editorial(without_owned(games, library), app_data_dir);
+    let games = without_owned(games, library);
+    // The curated shelf steps aside for what the shops just released — that is
+    // a shelf rule, about what deserves the front page. A query is a player
+    // naming a game they want: hiding the catalogue's own rows from a search
+    // that spells them out is how a title becomes unfindable. So the editorial
+    // filter is only applied to a browse with no query behind it.
+    let games = if request.query.trim().is_empty() {
+        without_editorial(games, app_data_dir)
+    } else {
+        games
+    };
     let statuses = if document.provider_statuses.is_empty() {
         default_provider_statuses()
     } else {
@@ -4608,6 +4618,57 @@ mod tests {
         );
         assert_eq!(searched.games.len(), 1);
         assert_eq!(searched.games[0].title, "Hades");
+    }
+
+    #[test]
+    fn a_search_finds_a_curated_game_even_when_the_shelf_has_moved_on() {
+        // The shelf hides the curated rows once a shop has contributed a live
+        // release — but a query naming one of those rows must still answer
+        // with it, or the catalogue's own games become unfindable by name.
+        let directory = TestDirectory::new("search-editorial");
+        let mut document = block_on(refresh_all(&FakeHttp::default(), &RefreshConfig::default(), NOW_MS));
+        document.games.push(live_game("2900640"));
+        directory.cache().write(&document).unwrap();
+
+        let searched = browse(
+            &directory.cache(),
+            &directory.root,
+            &[],
+            &StoreBrowseRequest {
+                category: StoreCategory::AllGames,
+                providers: Vec::new(),
+                platforms: Vec::new(),
+                query: "tunic".to_string(),
+                cursor: None,
+                limit: 10,
+            },
+            NOW_MS,
+        );
+        assert!(
+            searched.games.iter().any(|game| game.title == "TUNIC"),
+            "a query for TUNIC found nothing on a shelf that had moved on"
+        );
+
+        // Without a query the shelf rule is unchanged: the curated rows stay
+        // out of the way of what the shops just released.
+        let shelf = browse(
+            &directory.cache(),
+            &directory.root,
+            &[],
+            &StoreBrowseRequest {
+                category: StoreCategory::AllGames,
+                providers: Vec::new(),
+                platforms: Vec::new(),
+                query: String::new(),
+                cursor: None,
+                limit: MAX_BROWSE_LIMIT,
+            },
+            NOW_MS,
+        );
+        assert!(
+            shelf.games.iter().all(|game| game.curation.is_none()),
+            "the curated games were back on the shelf"
+        );
     }
 
     #[test]

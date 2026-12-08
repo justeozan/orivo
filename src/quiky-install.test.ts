@@ -612,6 +612,28 @@ describe("Store page install affordance", () => {
     expect(mounted.navigations.some((route) => route.page === "game")).toBe(false);
   });
 
+  it("opens the detail with the same control in its row of actions", async () => {
+    const fake = createFakeQuiky();
+    const mounted = mountStore([game()], fake.client);
+    await mounted.host.activate(storeRoute());
+    await flush();
+
+    // The card's open button is what carries the player into the detail.
+    mounted.container.querySelector<HTMLButtonElement>('[data-focus-key="game-store:1"]')?.click();
+    await flush();
+
+    const dialog = mounted.container.querySelector<HTMLElement>(".store-detail");
+    expect(dialog?.hidden).toBe(false);
+    const button = dialog?.querySelector<HTMLButtonElement>(".store-detail__install");
+    expect(button).not.toBeNull();
+    expect(button?.getAttribute("data-focus-key")).toBe("install-detail:store:1");
+    expect(button?.getAttribute("aria-label")).toBe("Install OpenTTD");
+
+    button?.click();
+    await flush();
+    expect(fake.calls).toContain("startInstall:openttd");
+  });
+
   it("moves the bar in place, without rebuilding a single card", async () => {
     const fake = createFakeQuiky();
     const mounted = mountStore([game()], fake.client);

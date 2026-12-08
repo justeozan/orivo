@@ -310,6 +310,12 @@ export function createStorePage(options: StorePageOptions): AppPage {
   let detail: OpenDetail | null = null;
   let renderedMast = "";
   let renderedShelf = "";
+  /** What the open detail was last built with, so a late status rebuilds it once. */
+  let renderedDetailQuiky = "";
+  /** The detail's log panel: shut or open, and what it last held (`null` = loading). */
+  let detailLogOpen = false;
+  let detailLogSlug = "";
+  let detailLogLines: string[] | null = null;
   let tabsOff: (() => void) | null = null;
   // One controller per activation: it owns the event subscription and dies with
   // the page's teardown path, so a re-entry starts from a fresh status.
@@ -1110,6 +1116,14 @@ export function createStorePage(options: StorePageOptions): AppPage {
     const games = visibleGames();
     if (shelfSignature(games) === renderedShelf) renderInstallState();
     else renderShelf(games);
+    // The status can land while the detail is already open — the modal was
+    // built before the catalogue arrived, and its action row must gain the
+    // control the cards just gained. Progress ticks keep the same match and
+    // are left to `renderInstallState`, which repaints the nodes in place.
+    if (detail) {
+      const signature = `${detail.game.id}:${quikyTitleFor(detail.game)?.slug ?? ""}`;
+      if (signature !== renderedDetailQuiky) renderDetailFacts();
+    }
     renderQuikySearch();
   };
 
@@ -1291,14 +1305,40 @@ export function createStorePage(options: StorePageOptions): AppPage {
     actions.append(wishlist);
     for (const key of [...installNodes.keys()]) if (key.startsWith("detail:")) installNodes.delete(key);
     const quikyTitle = quikyTitleFor(game);
+    renderedDetailQuiky = `${game.id}:${quikyTitle?.slug ?? ""}`;
+    const logPanel = element("div", "store-detail__log");
+    logPanel.hidden = !detailLogOpen || !quikyTitle;
     if (quikyTitle) {
       const install = buildInstall(`detail:${game.id}`, quikyTitle, game.id);
       install.button.classList.add("store-detail__install");
       actions.append(install.button);
+      // The bar joins the row: the modal is where a player waits and watches,
+      // so the three pixels leave the artwork and lie flat beside the button.
+      install.meter.classList.add("store-detail__meter");
+      actions.append(install.meter);
+
+      const logs = element("button", "store-detail__action store-detail__logs");
+      logs.type = "button";
+      logs.dataset.focusKey = "detail-logs";
+      logs.setAttribute("aria-expanded", String(detailLogOpen));
+      logs.append(
+        element("span", "", detailLogOpen ? t("store.install.logsHide") : t("store.install.logs")),
+      );
+      logs.addEventListener("click", () => void toggleDetailLog(quikyTitle.slug));
+      actions.append(logs);
+
+      if (detailLogOpen) {
+        const body = element("pre", "store-detail__log-body");
+        body.setAttribute("aria-label", t("store.install.logsAria", { title: quikyTitle.title }));
+        if (detailLogLines === null) body.textContent = t("store.install.logsLoading");
+        else if (detailLogLines.length === 0) body.textContent = t("store.install.logsEmpty");
+        else body.textContent = detailLogLines.map(formatLogLine).join("\n");
+        logPanel.append(body);
+      }
     }
     buy.append(actions);
 
-    info.replaceChildren(pills, title, lead, buy);
+    info.replaceChildren(pills, title, lead, buy, logPanel);
     renderInstallState();
   };
 
@@ -1381,6 +1421,10 @@ export function createStorePage(options: StorePageOptions): AppPage {
     const root = nodes.detail;
     if (!root || !nodes.body) return;
     detail = { game, slides: detailSlides(game), slide: 0, originKey };
+    // Each game opens with the log shut and empty; the fetch is per open.
+    detailLogOpen = false;
+    detailLogSlug = "";
+    detailLogLines = null;
     root.dataset.gameId = game.id;
     buildDetailStage(detail);
     renderDetailFacts();
@@ -1402,6 +1446,9 @@ export function createStorePage(options: StorePageOptions): AppPage {
     stopSlides();
     for (const key of [...installNodes.keys()]) if (key.startsWith("detail:")) installNodes.delete(key);
     detail = null;
+    detailLogOpen = false;
+    detailLogSlug = "";
+    detailLogLines = null;
     root.hidden = true;
     delete root.dataset.gameId;
     nodes.detailStage?.replaceChildren();
@@ -1409,6 +1456,52 @@ export function createStorePage(options: StorePageOptions): AppPage {
     if (nodes.body) nodes.body.inert = false;
     pageRoot?.classList.remove("store-page--detail");
     if (returnFocus && originKey) focusTargetFor(originKey)?.focus({ preventScroll: true });
+  };
+
+  /** The host stamps every log line with epoch seconds; a wall clock reads better. */
+  const formatLogLine = (line: string): string => {
+    const match = /^(\d{10,}) (.*)$/.exec(line);
+    if (!match) return line;
+    const time = new Date(Number(match[1]) * 1000);
+    const clock = time.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    return `${clock} ${match[2]}`;
+  };
+
+  /**
+   * The log panel opens under the actions with this game's slice of the
+   * rolling file, read fresh on every open — the log only grows, and a failed
+   * run is exactly what someone opens the panel to find.
+   */
+  const toggleDetailLog = (slug: string): void => {
+    detailLogOpen = !detailLogOpen;
+    if (detailLogOpen) {
+      detailLogSlug = slug;
+      detailLogLines = null;
+    }
+    rebuildDetailKeepingLogsFocus();
+    if (!detailLogOpen) return;
+    const controller = quiky;
+    const context = activation;
+    if (!controller || !isActive(context)) return;
+    void controller
+      .diagnostics(context.signal)
+      .then(
+        (diagnostics) => diagnostics.logLines.filter((line) => line.includes(`] ${slug} `)),
+        () => [] as string[],
+      )
+      .then((lines) => {
+        // The panel may have shut or switched game while the host was reading.
+        if (!isActive(context) || !detailLogOpen || detailLogSlug !== slug) return;
+        detailLogLines = lines;
+        rebuildDetailKeepingLogsFocus();
+      });
+  };
+
+  /** Rebuilds the modal without dropping focus off the toggle that caused it. */
+  const rebuildDetailKeepingLogsFocus = (): void => {
+    const refocus = document.activeElement?.getAttribute("data-focus-key") === "detail-logs";
+    renderDetailFacts();
+    if (refocus) nodes.detail?.querySelector<HTMLElement>("[data-focus-key='detail-logs']")?.focus();
   };
 
   /** Tab and Shift+Tab go round the dialog's own controls and never out of it. */
