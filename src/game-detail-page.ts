@@ -81,6 +81,7 @@ import {
   type QuikyController,
   type QuikyTitle,
 } from "./quiky-install";
+import { renderGameEmulator, type GameEmulatorClient } from "./game-emulator";
 
 export interface GameDetailPageClient {
   getDetail(gameId: string, signal: AbortSignal): Promise<GameDetailView>;
@@ -315,6 +316,8 @@ export interface GameDetailPageOptions {
    * the real host; a test hands it a recorder.
    */
   quiky?: QuikyClient;
+  /** A game's emulator and game file (desktop). Absent: the row is never drawn. */
+  emulator?: GameEmulatorClient;
   client?: GameDetailPageClient;
 }
 
@@ -2974,6 +2977,27 @@ export function createGameDetailPage(options: GameDetailPageOptions): AppPage {
     return section;
   };
 
+  /**
+   * The emulator rows, asked of the host after the page is drawn: hidden until
+   * it answers, and left hidden for a game that takes no emulator.
+   */
+  const renderEmulatorSlot = (detail: GameDetailViewModel): HTMLElement | null => {
+    const client = options.emulator;
+    if (!client || !showsLibrarySections(detail)) return null;
+    const slot = element("section", "gd-panel gd-info gd-emulator");
+    slot.hidden = true;
+    const gameId = detail.id;
+    void client
+      .get(gameId)
+      .then((view) => {
+        if (view && slot.isConnected) {
+          renderGameEmulator(slot, gameId, view, client, (message) => options.notify?.(message));
+        }
+      })
+      .catch(() => undefined);
+    return slot;
+  };
+
   const renderDetail = (detail: GameDetailViewModel): DocumentFragment => {
     const fragment = document.createDocumentFragment();
     // The art is a page layer, not the hero's: it fills the whole screen behind
@@ -3001,6 +3025,8 @@ export function createGameDetailPage(options: GameDetailPageOptions): AppPage {
       facts.append(renderGameInfo(detail));
     if (shouldRenderSection(detail, "features"))
       facts.append(renderFeatures(detail));
+    const emulator = renderEmulatorSlot(detail);
+    if (emulator) facts.append(emulator);
     if (facts.childElementCount > 0) body.append(facts);
     // Achievements and the activity feed are the account's record of an owned
     // game. A store game has none, so it gets neither card. For an owned game

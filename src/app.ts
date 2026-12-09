@@ -201,6 +201,7 @@ import {
   mountGameStreamSetup,
 } from "./gamestream-setup";
 import { mountNxnativePanel, type NxnativeStatus } from "./nxnative-panel";
+import { customCardLine, dolphinCardStatus, mountEmulatorPanels, switchCardLine, switchCardStatus, type EmulatorsView } from "./emulators-panel";
 import { createDefaultQuikyClient } from "./quiky-install";
 import { grantStoreFolder, loadStoreFolderAccess, renderStoreFolders } from "./store-folders";
 import { DESKTOP_FEATURES, loadPlatformFeatures, type PlatformFeatures } from "./platform-features";
@@ -290,7 +291,7 @@ interface WineSettingsState {
 }
 
 /** The built-in plugins Orivo ships with; the chevron opens their detail view. */
-type PluginId = "wine" | "wallpaper-searcher" | "game-streaming" | "nxnative";
+type PluginId = "wine" | "wallpaper-searcher" | "game-streaming" | "nxnative" | "switch-emulator" | "dolphin" | "custom-emulator";
 /**
  * `list` is the browser with nothing open beside it; a PluginId opens a
  * built-in's detail, and `plugin:<id>` the detail of one the registry
@@ -765,6 +766,12 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
     wineSettingsBody: get<HTMLElement>("#wine-settings-body"),
     nxnativePanel: get<HTMLElement>("#nxnative-panel"),
     nxnativeBody: get<HTMLElement>("#nxnative-body"),
+    switchEmulatorPanel: get<HTMLElement>("#switch-emulator-panel"),
+    switchEmulatorBody: get<HTMLElement>("#switch-emulator-body"),
+    dolphinPanel: get<HTMLElement>("#dolphin-panel"),
+    dolphinBody: get<HTMLElement>("#dolphin-body"),
+    customEmulatorPanel: get<HTMLElement>("#custom-emulator-panel"),
+    customEmulatorBody: get<HTMLElement>("#custom-emulator-body"),
     runnersPanel: get<HTMLElement>("#runners-panel"),
     runnersPanelBody: get<HTMLElement>("#runners-panel-body"),
     gamestreamSetupPanel: get<HTMLElement>("#gamestream-setup-panel"),
@@ -2955,6 +2962,34 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
         },
       })
     : null;
+  // Switch, Dolphin and Custom emulator: desktop built-ins the host says it
+  // supports (not on a phone, not in the App Store edition). Their install
+  // events are listened to from startup, like nxnative's.
+  let emulatorsView: EmulatorsView | null = null;
+  const emulatorPanels = isTauriRuntime()
+    ? mountEmulatorPanels(
+        {
+          switchBody: refs.switchEmulatorBody,
+          dolphinBody: refs.dolphinBody,
+          customBody: refs.customEmulatorBody,
+        },
+        {
+          invoke: (command, args) => invoke(command, args),
+          listen: (event, handler) => listen(event, handler),
+          toast: (message) => showToast(message),
+          libraryChanged: () => void refreshLibrary(),
+          statusChanged: (view) => {
+            const appeared = Boolean(view?.supported) !== Boolean(emulatorsView?.supported);
+            emulatorsView = view;
+            if (appeared) renderPluginList();
+            else renderDiscoveredPlugins();
+          },
+        },
+      )
+    : null;
+  void emulatorPanels?.refresh();
+  const emulatorsSupported = (): boolean => Boolean(emulatorsView?.supported);
+
   // Removed by the player: the card leaves the installed list and waits in the
   // catalogue, where Add brings it back. Read from the host (it keeps the choice).
   let nxnativeInstalled = true;
@@ -3187,6 +3222,30 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
         status: nxnativeCardStatus(nxnativeStatus),
         line: nxnativeStatus?.checkout ?? t("app.plugins.builtIn"),
       });
+    }
+    if (emulatorsSupported() && !winlator) {
+      cards.push(
+        {
+          id: "switch-emulator",
+          name: t("emulators.switch.name"),
+          label: t("emulators.switch.open"),
+          status: switchCardStatus(emulatorsView),
+          line: switchCardLine(emulatorsView),
+        },
+        {
+          id: "dolphin",
+          name: t("emulators.dolphin.name"),
+          label: t("emulators.dolphin.open"),
+          status: dolphinCardStatus(emulatorsView),
+          line: emulatorsView?.managed.find((entry) => entry.id === "dolphin")?.version ?? t("app.plugins.builtIn"),
+        },
+        {
+          id: "custom-emulator",
+          name: t("emulators.custom.name"),
+          label: t("emulators.custom.open"),
+          line: customCardLine(emulatorsView),
+        },
+      );
     }
     // Its free sources need no key, so it always works.
     cards.push({
@@ -3730,6 +3789,9 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
     refs.wallpaperPluginPanel.hidden = view !== "wallpaper-searcher";
     refs.wineSettingsPanel.hidden = view !== "wine";
     refs.nxnativePanel.hidden = view !== "nxnative" || !nxnativePanel || !nxnativeInstalled;
+    refs.switchEmulatorPanel.hidden = view !== "switch-emulator" || !emulatorsSupported();
+    refs.dolphinPanel.hidden = view !== "dolphin" || !emulatorsSupported();
+    refs.customEmulatorPanel.hidden = view !== "custom-emulator" || !emulatorsSupported();
     refs.gamestreamSetupPanel.hidden = view !== "game-streaming" || !platformFeatures.localRunners;
     // The setup reads the PC and the plugin when it is opened and stops its
     // pairing watch when it is left, whichever way that happens: the back
@@ -3756,6 +3818,7 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
       playPluginDetailEntrance();
       // Opened, by a pick or by default: Switch reads the Mac again.
       if (view === "nxnative") nxnativePanel?.open();
+      if (view === "switch-emulator" || view === "dolphin" || view === "custom-emulator") void emulatorPanels?.refresh();
     }
 
     // An iOS build downloads no code and starts no game itself, so what is left
@@ -3797,6 +3860,7 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
     if (signal.aborted) return;
     if (stream && !gamestreamSetup.snapshot().opened) streamingHost = stream.host.trim();
     if (nxnative) nxnativeStatus = nxnative;
+    void emulatorPanels?.refresh();
     renderDiscoveredPlugins();
   };
 
@@ -7493,6 +7557,13 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
         // is installed to take it.
         playportInstalled: () => playportInstalled,
         appStoreVersions: () => platformFeatures.appStoreVersions,
+        emulator: isTauriRuntime()
+          ? {
+              get: (gameId) => invoke("game_emulator", { gameId }),
+              set: (gameId, emulator) => invoke("set_game_emulator", { gameId, emulator }),
+              chooseRom: (gameId, clear) => invoke("choose_game_rom", { gameId, clear }),
+            }
+          : undefined,
       });
     });
 
@@ -9415,6 +9486,45 @@ function shell(): string {
                         <div class="plugin-detail__actions"></div>
                       </header>
                       <div id="nxnative-body"></div>
+                    </section>
+
+                    <section id="switch-emulator-panel" class="plugin-detail" aria-labelledby="switch-emulator-panel-title" hidden>
+                      <header class="plugin-detail__header">
+                        <button type="button" class="plugin-back-button" data-plugin-back aria-label="${t("app.plugins.backAria")}">${icon("chevron-left")}</button>
+                        <span class="plugin-icon" data-category="emulation" aria-hidden="true">${icon("gamepad")}</span>
+                        <div class="plugin-detail__title">
+                          <strong id="switch-emulator-panel-title">${t("emulators.switch.name")}</strong>
+                          <span class="plugin-pill" data-category="emulation">${t("app.pluginCategory.emulation")}</span>
+                        </div>
+                        <div class="plugin-detail__actions"></div>
+                      </header>
+                      <div id="switch-emulator-body"></div>
+                    </section>
+
+                    <section id="dolphin-panel" class="plugin-detail" aria-labelledby="dolphin-panel-title" hidden>
+                      <header class="plugin-detail__header">
+                        <button type="button" class="plugin-back-button" data-plugin-back aria-label="${t("app.plugins.backAria")}">${icon("chevron-left")}</button>
+                        <span class="plugin-icon" data-category="emulation" aria-hidden="true">${icon("gamepad")}</span>
+                        <div class="plugin-detail__title">
+                          <strong id="dolphin-panel-title">${t("emulators.dolphin.name")}</strong>
+                          <span class="plugin-pill" data-category="emulation">${t("app.pluginCategory.emulation")}</span>
+                        </div>
+                        <div class="plugin-detail__actions"></div>
+                      </header>
+                      <div id="dolphin-body"></div>
+                    </section>
+
+                    <section id="custom-emulator-panel" class="plugin-detail" aria-labelledby="custom-emulator-panel-title" hidden>
+                      <header class="plugin-detail__header">
+                        <button type="button" class="plugin-back-button" data-plugin-back aria-label="${t("app.plugins.backAria")}">${icon("chevron-left")}</button>
+                        <span class="plugin-icon" data-category="emulation" aria-hidden="true">${icon("gamepad")}</span>
+                        <div class="plugin-detail__title">
+                          <strong id="custom-emulator-panel-title">${t("emulators.custom.name")}</strong>
+                          <span class="plugin-pill" data-category="emulation">${t("app.pluginCategory.emulation")}</span>
+                        </div>
+                        <div class="plugin-detail__actions"></div>
+                      </header>
+                      <div id="custom-emulator-body"></div>
                     </section>
 
                     <!-- A registry plugin's detail (plugin-managed): version,

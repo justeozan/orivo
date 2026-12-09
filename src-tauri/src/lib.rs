@@ -9,6 +9,8 @@ mod compatibility;
 mod console_runner;
 mod console_saf;
 mod crash_reporting;
+mod emulator_commands;
+mod emulators;
 mod epic_android;
 mod epic_download;
 mod epic_install;
@@ -1278,6 +1280,19 @@ pub fn run() {
             open_store_choice,
             platform::get_platform_features,
             nxnative_commands::nxnative_status,
+            emulator_commands::emulators_status,
+            emulator_commands::emulators_set_switch,
+            emulator_commands::emulators_locate,
+            emulator_commands::emulators_forget,
+            emulator_commands::emulators_install,
+            emulator_commands::emulators_add_custom,
+            emulator_commands::emulators_update_custom,
+            emulator_commands::emulators_locate_custom,
+            emulator_commands::emulators_remove_custom,
+            emulator_commands::game_emulator,
+            emulator_commands::set_game_emulator,
+            emulator_commands::choose_game_rom,
+            import_emulator_games,
             nxnative_commands::nxnative_choose_checkout,
             nxnative_commands::nxnative_build,
             nxnative_commands::nxnative_cancel_build,
@@ -4974,9 +4989,23 @@ fn import_game(app: AppHandle, state: State<'_, AppState>) -> Result<ImportRespo
             return unchanged(&state);
         };
 
+        import_picked(&app, &state, &picked)
+    }
+}
+
+/// Imports picked files as cards, in one catalog transaction. Shared by Import
+/// and by an emulator's Add games.
+#[cfg(desktop)]
+fn import_picked(
+    app: &AppHandle,
+    state: &State<'_, AppState>,
+    picked: &[PathBuf],
+) -> Result<ImportResponse, String> {
+    let app = app.clone();
+    {
         let mut games = Vec::new();
         let mut failures = Vec::new();
-        for path in &picked {
+        for path in picked {
             match game_folder::game_for_path(path) {
                 Ok(mut game) => {
                     // Media is optional; a damaged image must not prevent a
@@ -5056,6 +5085,41 @@ fn import_game(app: AppHandle, state: State<'_, AppState>) -> Result<ImportRespo
             failed: failures.len(),
             failure: failures.into_iter().next(),
         })
+    }
+}
+
+/// An emulator's Add games: its own game files, picked in one go, imported as
+/// cards that Play then starts through it.
+#[tauri::command]
+fn import_emulator_games(
+    app: AppHandle,
+    id: String,
+    state: State<'_, AppState>,
+) -> Result<Option<ImportResponse>, String> {
+    #[cfg(mobile)]
+    {
+        let _ = (app, id, state);
+        return Ok(None);
+    }
+    #[cfg(desktop)]
+    {
+        let (title, extensions): (&str, &[&str]) = match id.as_str() {
+            "dolphin" => (
+                "Add GameCube and Wii games",
+                &["iso", "gcm", "gcz", "ciso", "wbfs", "wia", "rvz", "wad", "dol", "elf", "tgc"],
+            ),
+            "switch" => ("Add Switch games", &["nsp", "xci", "nca", "nro", "nso", "nup"]),
+            _ => return Err("Unknown emulator.".into()),
+        };
+        let Some(picked) = rfd::FileDialog::new()
+            .set_title(title)
+            .add_filter("Games", extensions)
+            .pick_files()
+            .filter(|picked| !picked.is_empty())
+        else {
+            return Ok(None);
+        };
+        import_picked(&app, &state, &picked).map(Some)
     }
 }
 
@@ -9001,6 +9065,34 @@ async fn launch_game_inner(
             status,
             handoff: Some(LaunchHandoff::Process),
         });
+    }
+
+    // A game file, or an emulator with its game beside it, starts through the
+    // emulator chosen for it (`emulators.rs`). The program and the game file
+    // come from the host's own settings and the card, never from the page.
+    if emulators::applies_to(&game) {
+        match emulator_commands::resolve_for_launch(&app, &game) {
+            emulators::Resolution::Plan(plan) => {
+                let label = plan.label.clone();
+                let mut started = game.clone();
+                started.executable_path = Some(plan.program);
+                started.arguments = plan.arguments;
+                started.working_directory = plan.working_directory;
+                let child = tauri::async_runtime::spawn_blocking(move || launcher::launch_owned(&started))
+                    .await
+                    .map_err(|error| format!("Launch request did not finish: {error}"))?
+                    .map_err(|error| error.to_string())?;
+                if let Some(child) = child {
+                    watch_game_session(app.clone(), game.id.clone(), child);
+                }
+                return Ok(LaunchResult {
+                    status: format!("Launching {title} with {label}"),
+                    handoff: Some(LaunchHandoff::Process),
+                });
+            }
+            emulators::Resolution::Missing(message) => return Err(message),
+            emulators::Resolution::NotEmulated => {}
+        }
     }
 
     // A shortcut Orivo opens rather than runs hands the game to a launcher or

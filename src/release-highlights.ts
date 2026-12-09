@@ -48,6 +48,12 @@ export const RELEASE_HIGHLIGHTS: readonly ReleaseHighlights[] = [
     items: [],
   },
   {
+    version: "0.4.30",
+    items: [
+      { icon: "gamepad", tone: "emulation", titleKey: "highlights.emulators.title", lineKey: "highlights.emulators.line" },
+    ],
+  },
+  {
     version: "0.4.25",
     items: [
       { icon: "play", tone: "library", titleKey: "highlights.iphoneVersion.title", lineKey: "highlights.iphoneVersion.line" },

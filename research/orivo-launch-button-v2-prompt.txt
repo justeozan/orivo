@@ -1,0 +1,55 @@
+Generate an image. This is my final attempt, so plan the whole layout carefully before rendering and follow every detail below.
+
+STYLE REFERENCE: the attached button is the exact material to reuse: a frosted-glass capsule, an iridescent hairline border running from teal on the left to lavender on the right, a bold white SF Pro label, a white play triangle and a deep navy background. The result must look like an official Apple design presentation, at the quality of Apple Design Resources, a WWDC keynote slide or the Human Interface Guidelines. It should be pixel-perfect, calm and minimal, aligned on an 8-pt grid, with generous negative space. It must read as real shipping product UI, not concept art.
+
+GOAL: in my game library app, a game can be launched in up to three ways: Native (installed on this device), Stream (cloud) and Classic (emulation). Many games have only one way; some have all three. Show three interaction patterns that let the user SEE, without reading any instruction text, that other ways to play exist, and that let them switch easily with touch, mouse and gamepad, without cluttering the button. Discoverability must come only from visual affordances, states and hierarchy. Do NOT include helper text such as "Hold for more options", tooltips, pointing arrows or annotation bubbles.
+
+METHOD SYSTEM (identical everywhere):
+- Play (Native): solid play triangle icon, ice-white tint.
+- Stream: cloud icon with small signal arcs, teal tint.
+- Play Classic: retro game-cartridge icon, lavender tint.
+Use one icon family only: SF Symbols-like, rounded, the same stroke weight, optically centered.
+
+LAYOUT: landscape 16:9, highest resolution, on a deep navy (#0B1020) canvas with a very subtle radial vignette.
+- Header, top-left: "Ways to Play" in SF Pro Display Semibold, with a thin grey subtitle "Launch button · 3 patterns, ranked".
+- Top row: pattern 01 in a large, wide panel taking about 55% of the height.
+- Bottom row: two equal panels, 02 on the left and 03 on the right.
+- Panels: rounded rectangles (radius 28) in a slightly lighter translucent navy, with a 1 px white-8% hairline border.
+- Each panel header: a large thin numeral ("01", "02", "03"), the pattern name and a one-line grey caption.
+- Only panel 01 carries a small pill tag: "Best".
+
+PANEL 01 — LONG PRESS (the hero). A left-to-right storyboard of four frames joined by small hairline "›" separators. Each frame has a short grey caption below it.
+- Frame "Rest": two buttons stacked vertically. On top, a plain "▶ Play" capsule for a single-way game. Below it, the same capsule for a three-way game with a built-in affordance: two thin glass layers peek out behind and just below the capsule, like a stacked deck of cards or an iOS notification stack. The first sliver is tinted teal (Stream), the second lavender (Classic). The number of slivers always equals the number of other ways to play. This is the visual signal that "there is more behind this button".
+- Frame "Hold": a soft, semi-transparent white touch circle on the button (no realistic hand). The button shrinks to 96% scale. Its iridescent border fills clockwise like a bright progress ring, traced about 60% of the way. The two back layers begin sliding upward out from behind it.
+- Frame "Choose": a Liquid Glass morph. The stack fans upward into three equal-width glass capsules stacked vertically, aligned above the original button position:
+  - top: "Play Classic";
+  - middle: "Stream", highlighted because the finger has slid onto it (drag to select, release to launch);
+  - bottom: "Play", the current choice, with a small checkmark.
+  Each capsule has its icon on the left, the label, and tiny grey metadata on the right ("4K · 120 fps", "15 ms", "Switch"). Everything else in the frame is dimmed and blurred.
+- Frame "Remembered": the button now reads "Stream" with the teal cloud icon. Its back layers now show an ice-white sliver (Play) and a lavender one (Classic), so the last choice becomes the default for this game.
+Below the storyboard, a slim centered row "Same gesture on every input" with three tiny monochrome glyphs: a touch circle, a mouse cursor with a click-and-hold ring, and a gamepad "A" button glyph surrounded by a circular hold-progress ring (the standard video-game "hold" prompt).
+
+PANEL 02 — PRIMARY + SECONDARY (Apple TV app style).
+- Left: three small rows, left-aligned, showing how the layout adapts.
+  - 1 way: the "▶ Play" capsule alone.
+  - 2 ways: the capsule plus one circular glass icon button.
+  - 3 ways: the capsule plus two circular glass icon buttons (Stream cloud, Classic cartridge).
+  The circles are the same height as the capsule, with 12 px gaps.
+- Hierarchy: the primary capsule is brighter and more opaque, with the iridescent border. The secondary circles are more transparent, with a thinner border and an icon only, no label at rest.
+- Right: the focus state. The Stream circle is focused (gamepad or hover): it lifts, gains a soft white focus glow and smoothly expands into a capsule that reveals "Stream · 15 ms" (tvOS-style label reveal). The primary capsule dims slightly.
+
+PANEL 03 — LAUNCH SHEET.
+- Left: the trigger. A "▶ Play" capsule whose right end holds, behind a thin vertical hairline divider, a compact cluster of three overlapping tiny circular method icons (ice-white play, teal cloud, lavender cartridge), like an Apple avatar stack. The cluster shows at a glance how many ways exist and is its own tap target; the main area launches the default.
+- Right: the sheet it opens, an Apple-style frosted-glass sheet with a top grabber and the title "Choose how to play". It has three rows separated by hairlines. Each row has a 40 px rounded-square tinted icon tile, a title, a grey subtitle, and a checkmark if selected:
+  - "Play": "Native · 4K · 120 fps · Installed" (selected)
+  - "Stream": "Cloud · 1080p · 15 ms"
+  - "Play Classic": "Emulated · Switch · 4K upscale"
+  Below the rows, an iOS toggle "Remember for this game" (on), then a full-width primary "▶ Play" glass button.
+
+MATERIAL & TYPOGRAPHY:
+- Apple Liquid Glass (iOS 26 / visionOS): a translucent frosted fill showing a soft blur of the background, a fine specular highlight along the top edge and a subtle inner glow.
+- A 1.5 px iridescent hairline border (teal to lavender) on primary elements only.
+- Fully rounded capsule ends and a very soft ambient shadow (low opacity, large blur).
+- SF Pro Display and SF Pro Text, white labels and grey (#8A93A6) secondary text, sentence case, consistent sizes. All text perfectly spelled and crisp.
+
+AVOID (typical AI-design mistakes): instructional text or tooltips; arrows pointing at elements; misspelled or gibberish text; extra buttons or icons not described here; mixed icon styles; neon glows; sci-fi HUD lines; particles; lens flares; chrome or plastic 3D; gradient-filled text; heavy drop shadows; emoji; realistic hands, controllers or photos; uneven spacing; misaligned baselines; clipped elements; duplicated labels; busy backgrounds.

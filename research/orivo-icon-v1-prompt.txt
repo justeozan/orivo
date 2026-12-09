@@ -1,0 +1,19 @@
+Final Orivo app icon, master artwork. Continue from refinement #3 of your last sheet (crop attached): this is the chosen design. Keep its silhouette and style, and only apply the changes below.
+
+Output: ONE single icon, square 1024x1024 PNG with a TRANSPARENT background (real alpha channel). No grid, no number, no text, no rounded-square tile or app-icon frame, no backdrop, no vignette, no drop shadow, no floor reflection, no particles or sparkles.
+
+Shape:
+- A closed ring made of one wide ribbon that folds over itself exactly THREE times (three twists, three crossings, 120-degree rotational symmetry, like a folded dimension from string theory). Not four folds, not a stack of overlapping loops.
+- Open round center that stays fully transparent, so whatever is behind the icon shows through.
+- Front view, flat, no perspective tilt. Bold, simple forms: the three folds must stay distinct and readable at 32x32 and 16x16 px. No thin contour lines, no wireframe mesh.
+
+Look:
+- Colorful and luminous: one continuous gradient flowing along the ribbon, electric blue #3B82F6 -> Orivo violet #7D54F4 -> warm orange-red #F97316, so each of the three folds is led by one color (blue = calm, violet = normal, orange-red = intense). A bit more saturated than the reference.
+- A little transparency, like #3: glassy, semi-translucent ribbon (around 70% opacity) where the overlaps show through and get brighter and richer in color. Not milky, not washed out.
+- Thin bright luminous highlight along the outer edges, soft inner light.
+- Tight glow only: a soft glow hugging the edges that fades to fully transparent close to the shape, no wide halo spreading over the canvas, so the icon cuts out cleanly.
+
+Framing for reuse:
+- Perfectly centered, the ring spans about 64% of the canvas width, equal empty margin on all four sides, nothing cropped (fits the Android adaptive-icon safe zone and the iOS / macOS icon grids).
+- It must look right on both a near-black background (#07080F) and a white one: it will be placed on app-icon tiles, the splash screen, the website and social avatars.
+- Premium, calm yet powerful, crisp vector-like edges, no noise, no texture.

@@ -1,0 +1,30 @@
+Create an image now (no questions, no text answer): a pixel-perfect UI screenshot of the STORE screen of ORIVO, a premium controller-first PC gaming launcher shown fullscreen on a TV. Landscape 16:9. Render ONLY the app interface edge to edge: no TV, monitor, room or device frame.
+
+ART DIRECTION
+Next-gen console UI with Apple-level craft, the cinematic mood of the PS5 dashboard and Netflix-style discovery. The selected store is PlayStation, so the whole screen is one LUMINOUS deep-blue universe: midnight navy (#0B1736) rising to rich cobalt (#1D4ED8) with soft electric-blue volumetric light and subtle reflections. Clearly bright and alive, never black. Modern, timeless palette: no dated cyan neon, no glowing outlines on every element, no heavy glassmorphism. Clean SF Pro style typography, generous spacing, VERY little text. Game artwork is big, bright and cinematic.
+
+LAYOUT
+1. TOP BAR (thin, left to right): small glowing ring logo + wordmark "ORIVO", then "Home", "Store" (active, white with a tiny dot under it), "Library", "Wishlist". Far right: search icon, bell icon, round avatar, "18:58".
+
+2. IMMERSIVE STORE HEADER (left ~44% of the width, upper half of the screen, no box: it blends into the background light). A premium product shot of the REAL PlayStation 5 hardware: the white PS5 console standing upright with its black core, a white DualSense controller leaning beside it, cobalt rim light, soft reflective floor, like Apple hardware advertising. To the right of the console: the white PlayStation logo symbol above the wordmark "PlayStation Store", and under it 6 tiny dots (the first one a short white pill = current store). This logo block is flanked by two discreet, thin, semi-transparent chevrons, "‹" on its left and "›" on its right: they cycle between stores. This chevron pair is the ONLY store switcher on the whole screen: no tabs, no pills, no list of store names, no "Xbox"/"Nintendo"/"Steam" text anywhere.
+
+3. GAME CATEGORIES. Cards are big landscape key-art tiles with ~14 px rounded corners. Each card's artwork contains the game's own official-style logo, sharp and correctly spelled. NO caption under or over the cards: no game title text, no genre, no stars, no badges except the ones listed below. Each category has its own visual signature so it is understood instantly without reading:
+- Under the header (left column):
+  - "Best Sellers": God of War Ragnarök, Gran Turismo 7, each with a tiny gold crown icon in the top-left corner and a fine gold hairline border.
+  - "Hidden Gems": ONE single extra-wide cinematic card (21:9) of Kena: Bridge of Spirits filling the column, with a soft vignette.
+- Right column (~54% of the width), 4 rows stacked; each row shows 2 large cards filling the column plus a thin artwork-only slice of a third card cut off by the screen's right edge (scroll hint):
+  - "Recommended For You": Marvel's Spider-Man 2 is THE FOCUSED CARD (scaled up ~6%, crisp white glowing border, soft blue halo), then Horizon Forbidden West. Edge slice: Final Fantasy VII Rebirth.
+  - "Trending Now": Astro Bot and Elden Ring, each with a big thin outlined rank numeral "1" and "2" overlapping the card's left edge. Edge slice: Black Myth: Wukong.
+  - "New Releases": Ghost of Yōtei and Death Stranding 2: On the Beach, each with a small white "NEW" tag in the top-left corner. Edge slice: Split Fiction.
+  - "Best Deals": Resident Evil 4 with a cobalt "-50%" pill and "€19.99", Cyberpunk 2077 with a cobalt "-60%" pill and "€23.99", bottom-right of each card. Edge slice: Ratchet & Clank: Rift Apart.
+Category titles: small, white, semibold, exactly as written above.
+
+CONTENT INTEGRITY (critical)
+- Every game appears exactly ONCE on screen (11 cards + 4 edge slices = 15 different games). Never reuse an artwork.
+- The only words allowed are the ones written in quotes in this prompt plus the logos inside the artworks. No other text: no lorem ipsum, no invented game names, no "Game Pass", no section labels like "Main content" or "Focus state", no dashes used as decoration.
+- Artworks are official-style key art evoking each game; if one can't be reproduced, paint an original cinematic scene of that game's world with its title logo.
+
+STRICTLY EXCLUDED
+No controller button legend (no A/B/X/Y, LB/RB), no navigation hints, no footer, no tagline: the bottom edge stays clean. No full-width featured-game hero banner, no second store selector, no tiny thumbnails, no dense grid of small cards.
+
+Goal: switching ORIVO to PlayStation feels like entering a bright, cinematic blue PlayStation universe, with the real console, huge beautiful artwork and calm, instantly readable rows.
