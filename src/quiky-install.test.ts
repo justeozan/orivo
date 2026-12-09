@@ -489,7 +489,6 @@ function createFakeStoreClient(games: GameSummary[]): StorePageClient {
     },
     async refreshSources() {},
     async setWishlist() {},
-    async openOffer() {},
     async listOwnedGameIds() {
       return [];
     },

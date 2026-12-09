@@ -1,9 +1,14 @@
 import "./store-page.css";
 import { invoke } from "@tauri-apps/api/core";
-import type { AppRoute, GameSummary, PageRestoreState, StoreOffer, StoreTabId } from "./contracts";
+import type { AppRoute, GameCompatibility, GameSummary, PageRestoreState, StoreOffer, StoreTabId } from "./contracts";
+import {
+  fetchGamesCompatibility,
+  formatCompatibilityBadge,
+  formatCompatibilityTooltip,
+  type CompatibilityLookupInput,
+} from "./compatibility";
 import { t } from "./i18n";
 import { icon, type IconName } from "./icons";
-import { prefersReducedMotion } from "./motion";
 import type { AppPage, PageActivation } from "./page-lifecycle";
 import {
   createDefaultQuikyClient,
@@ -17,29 +22,26 @@ import {
   type QuikyController,
   type QuikyTitle,
 } from "./quiky-install";
-import { exclusiveLabel, STORE_TAB_LOOKS, storeTabLook } from "./store-brands";
+import { STORE_TAB_LOOKS, storeTabLook } from "./store-brands";
 import {
   adjacentStore,
   createInitialStoreState,
   editorialStoreHome,
   formatPrice,
-  genreLabel,
   hasExclusives,
-  isOfferStale,
   matchesQuery,
-  offerVerifiedOn,
   ownershipKey,
   reduceStorePageState,
   selectBestOffer,
   selectStoreGames,
   selectStoreSections,
-  criticScoreOf,
   type StoreBrowsePage,
   type StoreBrowseRequest,
   type StoreHomeView,
   type StorePageAction,
 } from "./store-model";
-import { openPluginStoreGamePage, syncPluginStoreTabs } from "./plugin-store-tabs";
+import { syncPluginStoreTabs } from "./plugin-store-tabs";
+import { rememberOpenOrigin } from "./detail-origin";
 import {
   listPluginStoreTabs,
   onStoreTabsChange,
@@ -53,9 +55,16 @@ export interface StorePageClient {
   browse(request: StoreBrowseRequest, signal: AbortSignal): Promise<StoreBrowsePage>;
   refreshSources(signal: AbortSignal): Promise<void>;
   setWishlist(gameId: string, wishlisted: boolean, signal: AbortSignal): Promise<void>;
-  openOffer(offerId: string, signal: AbortSignal): Promise<void>;
   /** Ids already in the library. The Store never sells a game you own. */
   listOwnedGameIds(signal: AbortSignal): Promise<string[]>;
+  /**
+   * Compatibility verdicts for visible Store cards against the user's
+   * remembered computer (AppleGamingWiki on macOS, ProtonDB on Linux).
+   */
+  getCompatibility?(
+    games: readonly CompatibilityLookupInput[],
+    signal: AbortSignal,
+  ): Promise<Record<string, GameCompatibility>>;
 }
 
 export interface StorePageOptions {
@@ -110,6 +119,17 @@ function cloneGame(game: GameSummary): GameSummary {
           platforms: [...game.curation.platforms],
         }
       : undefined,
+    compatibility: game.compatibility
+      ? {
+          ...game.compatibility,
+          methods: game.compatibility.methods
+            ? game.compatibility.methods.map((entry) => ({ ...entry }))
+            : undefined,
+          matchedReport: game.compatibility.matchedReport
+            ? { ...game.compatibility.matchedReport }
+            : null,
+        }
+      : game.compatibility,
   };
 }
 
@@ -158,10 +178,6 @@ export function createDefaultStorePageClient(): StorePageClient {
       if (!isTauriRuntime()) return;
       await invokeWhileActive("set_game_wishlist", { gameId, wishlisted }, signal);
     },
-    async openOffer(offerId, signal) {
-      if (!isTauriRuntime()) return;
-      await invokeWhileActive("open_store_offer", { offerId }, signal);
-    },
     async listOwnedGameIds(signal) {
       if (!isTauriRuntime()) return [];
       try {
@@ -177,6 +193,9 @@ export function createDefaultStorePageClient(): StorePageClient {
         // A library that cannot be read is not a reason to show no store.
         return [];
       }
+    },
+    async getCompatibility(games, signal) {
+      return fetchGamesCompatibility(games, signal);
     },
   };
 }
@@ -200,14 +219,6 @@ interface InstallNodes {
   glyphName: IconName;
   meter: HTMLElement;
   fill: HTMLElement;
-}
-
-/** The detail that is open, and where it came from so closing can go back there. */
-interface OpenDetail {
-  game: GameSummary;
-  slides: string[];
-  slide: number;
-  originKey: string | null;
 }
 
 function element<K extends keyof HTMLElementTagNameMap>(
@@ -236,19 +247,6 @@ function requestErrorMessage(error: unknown): string {
 }
 
 /**
- * Under the price: the shop, and how fresh the reading is. A price older than
- * a day is still shown — with the day it was read, so the shopper knows how
- * fresh it is instead of being told a number Orivo cannot vouch for today.
- */
-function offerCaption(offer: StoreOffer): string {
-  const provider = offer.providerLabel;
-  if (offer.priceMinor === null) return t("store.offer.unverified", { provider });
-  if (!isOfferStale(offer)) return `${provider} · ${t("store.offer.verifiedToday")}`;
-  const day = offerVerifiedOn(offer);
-  return day ? `${provider} · ${t("store.offer.readOn", { day })}` : `${provider} · ${t("store.offer.recheck")}`;
-}
-
-/**
  * What a card prints as its price. A plugin's game carries its own quote
  * rather than an offer — a plugin is not one of the Store's shops — and it is
  * printed by the same rules.
@@ -274,20 +272,6 @@ function pluginOffer(gameId: string, priceMinor: number, currency: string): Stor
   };
 }
 
-/**
- * The pictures the detail cycles through: the wide art first, then the
- * screenshots, then the card's own art. A portrait cover is only used when
- * nothing else exists, because a landscape stage would crop it to a strip.
- */
-export function detailSlides(game: GameSummary): string[] {
-  const wide = [game.heroUrl, ...(game.gallery ?? []), game.landscapeUrl].filter(Boolean);
-  const slides = wide.length ? wide : [game.coverUrl].filter(Boolean);
-  return [...new Set(slides)];
-}
-
-/** How long one picture stays up in the detail before the next one fades in. */
-export const DETAIL_SLIDE_MS = 4_200;
-
 const STORE_QUERY_LIMIT = 48;
 
 /**
@@ -303,11 +287,9 @@ export function createStorePage(options: StorePageOptions): AppPage {
   let activation: PageActivation | null = null;
   let requestSequence = 0;
   let statusTimer: ReturnType<typeof setTimeout> | null = null;
-  let slideTimer: ReturnType<typeof setInterval> | null = null;
   let transientStatus = "";
   /** When the host last answered for the home shelf, so a tab switch need not ask again. */
   let homeLoadedAt = 0;
-  let detail: OpenDetail | null = null;
   let renderedMast = "";
   let renderedShelf = "";
   let tabsOff: (() => void) | null = null;
@@ -316,6 +298,9 @@ export function createStorePage(options: StorePageOptions): AppPage {
   let quiky: QuikyController | null = null;
   let quikyOff: (() => void) | null = null;
   const installNodes = new Map<string, InstallNodes>();
+  const compatByGameId = new Map<string, GameCompatibility>();
+  const compatRequested = new Set<string>();
+  const compatNodes = new Map<string, Array<{ card: HTMLElement; media: HTMLElement }>>();
   let quikySearchPhase: "idle" | "loading" | "ready" | "empty" | "error" = "idle";
   let quikySearchMessage = "";
   let quikySearchResults: QuikyTitle[] = [];
@@ -339,11 +324,6 @@ export function createStorePage(options: StorePageOptions): AppPage {
     quikyPanel: null as HTMLElement | null,
     quikyHeading: null as HTMLElement | null,
     quikyList: null as HTMLElement | null,
-    detail: null as HTMLElement | null,
-    detailPanel: null as HTMLElement | null,
-    detailStage: null as HTMLElement | null,
-    detailDots: null as HTMLElement | null,
-    detailInfo: null as HTMLElement | null,
   };
 
   const dispatch = (action: StorePageAction, shouldRender = true): void => {
@@ -462,21 +442,8 @@ export function createStorePage(options: StorePageOptions): AppPage {
     }
   };
 
-  const handleBuy = async (offer: StoreOffer): Promise<void> => {
-    const context = activation;
-    if (!isActive(context)) return;
-    try {
-      await client.openOffer(offer.id, context.signal);
-    } catch (error) {
-      if (!isActive(context)) return;
-      const message = requestErrorMessage(error);
-      if (message) showTransientStatus(message);
-    }
-  };
-
   const selectStore = (store: StoreTabId): void => {
     if (state.store === store) return;
-    closeDetail(false);
     dispatch({ type: "store-changed", store });
     options.navigate({ page: "store", store, query: state.query.trim() });
     container?.scrollTo?.({ top: 0 });
@@ -805,41 +772,6 @@ export function createStorePage(options: StorePageOptions): AppPage {
     return panel;
   };
 
-  /**
-   * The detail is a sibling of the page body, never inside it: opening it
-   * makes the body `inert`, and an inert ancestor would take the dialog with
-   * it. Nothing between it and the viewport is transformed or filtered, so its
-   * `position: fixed` really is the window.
-   */
-  const buildDetail = (): HTMLElement => {
-    const root = element("div", "store-detail");
-    root.hidden = true;
-    root.setAttribute("role", "dialog");
-    root.setAttribute("aria-modal", "true");
-    root.setAttribute("aria-labelledby", "store-detail-title");
-    const scrim = element("div", "store-detail__scrim");
-    scrim.addEventListener("click", () => closeDetail());
-    const panel = element("article", "store-detail__panel");
-    const stage = element("div", "store-detail__stage");
-    const dots = element("div", "store-detail__dots");
-    const info = element("div", "store-detail__info");
-    const close = element("button", "store-detail__close");
-    close.type = "button";
-    close.dataset.focusKey = "detail-close";
-    close.setAttribute("aria-label", t("store.detail.close"));
-    close.append(iconElement("close"));
-    close.addEventListener("click", () => closeDetail());
-    panel.append(stage, dots, info, close);
-    root.append(scrim, panel);
-    root.addEventListener("keydown", trapTab);
-    nodes.detail = root;
-    nodes.detailPanel = panel;
-    nodes.detailStage = stage;
-    nodes.detailDots = dots;
-    nodes.detailInfo = info;
-    return root;
-  };
-
   const buildSkeleton = (): void => {
     if (!pageRoot) return;
     const body = element("div", "store-page__body");
@@ -853,7 +785,7 @@ export function createStorePage(options: StorePageOptions): AppPage {
     nodes.status.hidden = true;
     const topfade = element("div", "store-topfade");
     topfade.setAttribute("aria-hidden", "true");
-    pageRoot.replaceChildren(buildAmbient(), topfade, body, nodes.status, buildDetail());
+    pageRoot.replaceChildren(buildAmbient(), topfade, body, nodes.status);
   };
 
   // ---------------------------------------------------------------------------
@@ -991,8 +923,9 @@ export function createStorePage(options: StorePageOptions): AppPage {
     if (signature !== renderedShelf) {
       renderedShelf = signature;
       for (const key of [...installNodes.keys()]) {
-        if (!key.startsWith("quiky:") && !key.startsWith("detail:")) installNodes.delete(key);
+        if (!key.startsWith("quiky:")) installNodes.delete(key);
       }
+      compatNodes.clear();
       let index = 0;
       const card = (game: GameSummary, rank?: number): HTMLElement => buildCard(game, index++, rank);
       const sections: HTMLElement[] = [];
@@ -1020,6 +953,92 @@ export function createStorePage(options: StorePageOptions): AppPage {
       );
     }
     renderInstallState();
+    syncCompatibilityNodes(games);
+    void ensureCompatibility(games);
+  };
+
+  /**
+   * Paints or removes the bottom-left compatibility pill on a Store card in
+   * place, without rebuilding the shelf when async AppleGamingWiki lookups
+   * arrive after the first paint.
+   */
+  const renderCardCompatibility = (
+    card: HTMLElement,
+    media: HTMLElement,
+    compat: GameCompatibility | null,
+  ): void => {
+    const existing = media.querySelector(".store-card__compat");
+    existing?.remove();
+    card.classList.toggle("store-card--has-compat", Boolean(compat));
+    if (!compat) return;
+    const pill = element(
+      "span",
+      `store-card__compat store-card__compat--${compat.rating}`,
+    );
+    pill.dataset.compatRating = compat.rating;
+    const tooltip = formatCompatibilityTooltip(compat);
+    pill.title = tooltip;
+    pill.setAttribute("aria-label", t("compat.aria", { summary: tooltip }));
+    const dot = element("span", "store-card__compat-dot");
+    dot.setAttribute("aria-hidden", "true");
+    pill.append(dot, element("span", "store-card__compat-label", formatCompatibilityBadge(compat)));
+    media.append(pill);
+  };
+
+  const paintGameCompatibility = (gameId: string, compat: GameCompatibility | null): void => {
+    const targets = compatNodes.get(gameId);
+    if (!targets) return;
+    for (const target of targets) {
+      renderCardCompatibility(target.card, target.media, compat);
+    }
+  };
+
+  /**
+   * Keeps already-mounted cards in sync when `get_store_home` delivers cached
+   * compatibility for the exact same card set the initial loading pass painted.
+   */
+  const syncCompatibilityNodes = (games: GameSummary[]): void => {
+    for (const game of games) {
+      if (game.compatibility) compatByGameId.set(game.id, game.compatibility);
+      const compat = compatByGameId.get(game.id) ?? null;
+      if (compat) paintGameCompatibility(game.id, compat);
+    }
+  };
+
+  const ensureCompatibility = async (games: GameSummary[]): Promise<void> => {
+    const context = activation;
+    if (!isActive(context) || !client.getCompatibility || state.phase === "loading" || games.length === 0) return;
+    const pending: CompatibilityLookupInput[] = [];
+    for (const game of games) {
+      if (game.compatibility && !compatByGameId.has(game.id)) {
+        compatByGameId.set(game.id, game.compatibility);
+      }
+      const existing = compatByGameId.get(game.id);
+      if (compatRequested.has(game.id)) continue;
+      if (existing && existing.source !== "platform") continue;
+      compatRequested.add(game.id);
+      pending.push({
+        id: game.id,
+        title: game.title,
+        supportedPlatforms: game.supportedPlatforms,
+        availablePlatforms: game.availablePlatforms,
+      });
+    }
+    if (pending.length === 0) return;
+    try {
+      const results = await client.getCompatibility(pending, context.signal);
+      if (!isActive(context)) {
+        for (const item of pending) compatRequested.delete(item.id);
+        return;
+      }
+      for (const [gameId, compat] of Object.entries(results)) {
+        compatByGameId.set(gameId, compat);
+        paintGameCompatibility(gameId, compat);
+      }
+    } catch {
+      for (const item of pending) compatRequested.delete(item.id);
+      // Compatibility enrichment is optional and never fails the shelf.
+    }
   };
 
   const buildCard = (game: GameSummary, index: number, rank?: number): HTMLElement => {
@@ -1035,7 +1054,6 @@ export function createStorePage(options: StorePageOptions): AppPage {
       "aria-label",
       rank ? t("store.card.ranked", { rank, title: game.title }) : t("store.card.open", { title: game.title }),
     );
-    open.addEventListener("click", () => openDetail(game, `game-${game.id}`));
 
     const media = element("span", "store-card__media");
     const art = element("img", "store-card__art");
@@ -1069,7 +1087,14 @@ export function createStorePage(options: StorePageOptions): AppPage {
     // blank price the shopper would read as "free".
     const price = priceLabel(game);
     if (price) media.append(element("span", "store-card__price", price));
+    const compat = compatByGameId.get(game.id) ?? game.compatibility ?? null;
+    if (compat) compatByGameId.set(game.id, compat);
+    renderCardCompatibility(card, media, compat);
+    const list = compatNodes.get(game.id) ?? [];
+    list.push({ card, media });
+    compatNodes.set(game.id, list);
     open.append(media);
+    open.addEventListener("click", () => openGame(game, media));
 
     const wishlist = element("button", "store-card__wishlist");
     wishlist.type = "button";
@@ -1146,289 +1171,34 @@ export function createStorePage(options: StorePageOptions): AppPage {
     renderSwitches();
     renderMasthead();
     renderShelf(games);
-    renderDetailFacts();
     renderStatus();
     renderQuikySearch();
     restoreFocus(focusSnapshot);
   };
 
   // ---------------------------------------------------------------------------
-  // Detail
+  // Opening a game
   // ---------------------------------------------------------------------------
 
-  const stopSlides = (): void => {
-    if (slideTimer) clearInterval(slideTimer);
-    slideTimer = null;
-  };
-
-  const showSlide = (index: number): void => {
-    if (!detail || !nodes.detailStage || !nodes.detailDots) return;
-    const count = detail.slides.length;
-    if (count === 0) return;
-    detail.slide = ((index % count) + count) % count;
-    nodes.detailStage.querySelectorAll<HTMLElement>(".store-detail__slide").forEach((slide, position) => {
-      slide.classList.toggle("is-active", position === detail?.slide);
+  /**
+   * A card opens its game's page, the same one a library game opens: the host
+   * answers for a Store game and for a plugin's game alike. The page's purchase
+   * and install differ, not the page. The card's picture is remembered first,
+   * so the page can grow out of it.
+   */
+  const openGame = (game: GameSummary, media: HTMLElement): void => {
+    const rect = media.getBoundingClientRect();
+    rememberOpenOrigin({
+      gameId: game.id,
+      left: rect.left,
+      top: rect.top,
+      width: rect.width,
+      height: rect.height,
     });
-    nodes.detailDots.querySelectorAll<HTMLElement>(".store-detail__dot").forEach((dot, position) => {
-      dot.setAttribute("aria-current", String(position === detail?.slide));
-    });
-  };
-
-  /** The pictures cycle on their own, and never under reduced motion. */
-  const startSlides = (): void => {
-    stopSlides();
-    if (!detail || detail.slides.length < 2 || prefersReducedMotion()) return;
-    slideTimer = setInterval(() => showSlide((detail?.slide ?? 0) + 1), DETAIL_SLIDE_MS);
-  };
-
-  const buildDetailStage = (current: OpenDetail): void => {
-    const stage = nodes.detailStage;
-    const dots = nodes.detailDots;
-    if (!stage || !dots) return;
-    stage.replaceChildren(
-      ...current.slides.map((url, index) => {
-        const slide = element("img", `store-detail__slide${index === 0 ? " is-active" : ""}`);
-        slide.src = url;
-        slide.alt = "";
-        slide.decoding = "async";
-        slide.loading = index < 2 ? "eager" : "lazy";
-        slide.addEventListener("error", () => slide.remove(), { once: true });
-        return slide;
-      }),
-    );
-    dots.hidden = current.slides.length < 2;
-    dots.replaceChildren(
-      ...current.slides.map((_, index) => {
-        const dot = element("button", "store-detail__dot");
-        dot.type = "button";
-        dot.dataset.navSkip = "";
-        dot.setAttribute("aria-label", t("store.detail.slide", { index: index + 1, count: current.slides.length }));
-        dot.setAttribute("aria-current", String(index === 0));
-        dot.addEventListener("click", () => {
-          showSlide(index);
-          startSlides();
-        });
-        return dot;
-      }),
-    );
-  };
-
-  /** Title, pills, price and verbs. Rebuilt on every render: the wishlist can change under it. */
-  const renderDetailFacts = (): void => {
-    const info = nodes.detailInfo;
-    if (!detail || !info) return;
-    const game = visibleGames().find((entry) => entry.id === detail?.game.id)
-      ?? state.home.games.find((entry) => entry.id === detail?.game.id)
-      ?? detail.game;
-    detail.game = game;
-
-    const pills = element("div", "store-detail__pills");
-    if (game.exclusiveTo) {
-      const exclusive = element("span", "store-pill store-pill--brand", exclusiveLabel(game.exclusiveTo));
-      exclusive.dataset.brand = game.exclusiveTo;
-      pills.append(exclusive);
-    }
-    const genres = genreLabel(game);
-    if (game.genres.length || game.curation?.genres.length) pills.append(element("span", "store-pill", genres));
-    if (game.curation?.duration) pills.append(element("span", "store-pill", game.curation.duration));
-    const score = criticScoreOf(game);
-    if (score !== null) pills.append(element("span", "store-pill", t("store.detail.score", { score })));
-
-    const title = element("h2", "store-detail__title", game.title);
-    title.id = "store-detail-title";
-    const lead = element("p", "store-detail__lead", game.curation?.tagline || game.shortDescription);
-
-    const buy = element("div", "store-detail__buy");
-    if (isPluginGame(game)) {
-      info.replaceChildren(pills, title, lead, buy);
-      renderPluginBuy(game as PluginStoreGame, buy);
-      return;
-    }
-    const offer = selectBestOffer(game);
-    const price = formatPrice(offer);
-    if (offer) {
-      const priceBlock = element("div", "store-detail__price");
-      if (price) priceBlock.append(element("span", "store-detail__amount", price));
-      priceBlock.append(element("span", "store-detail__offer", offerCaption(offer)));
-      buy.append(priceBlock);
-    }
-
-    const actions = element("div", "store-detail__actions");
-    if (offer && offer.availability !== "unavailable") {
-      const purchase = element("button", "store-detail__action store-detail__action--primary");
-      purchase.type = "button";
-      purchase.dataset.focusKey = "detail-buy";
-      purchase.append(iconElement("link"), element("span", "", t("store.detail.buy", { provider: offer.providerLabel })));
-      purchase.addEventListener("click", () => void handleBuy(offer));
-      actions.append(purchase);
-    }
-    if (!game.id.startsWith("plugin:") && !currentPluginTab()) {
-      const page = element("button", "store-detail__action");
-      page.type = "button";
-      page.dataset.focusKey = "detail-page";
-      page.append(element("span", "", t("store.detail.open")));
-      page.addEventListener("click", () => {
-        const gameId = game.id;
-        // Focus goes back to the card first, so coming back to the Store
-        // lands on the game that was left.
-        closeDetail();
-        options.navigate({ page: "game", gameId, from: "store" });
-      });
-      actions.append(page);
-    }
-    const wishlist = element("button", "store-detail__action store-detail__action--icon");
-    wishlist.type = "button";
-    wishlist.dataset.focusKey = "detail-wishlist";
-    wishlist.setAttribute("aria-pressed", String(game.wishlisted));
-    wishlist.setAttribute(
-      "aria-label",
-      game.wishlisted
-        ? t("store.wishlist.removeLabel", { title: game.title })
-        : t("store.wishlist.addLabel", { title: game.title }),
-    );
-    wishlist.append(iconElement(game.wishlisted ? "heart-filled" : "heart"));
-    wishlist.addEventListener("click", () => void handleWishlist(game));
-    actions.append(wishlist);
-    for (const key of [...installNodes.keys()]) if (key.startsWith("detail:")) installNodes.delete(key);
-    const quikyTitle = quikyTitleFor(game);
-    if (quikyTitle) {
-      const install = buildInstall(`detail:${game.id}`, quikyTitle, game.id);
-      install.button.classList.add("store-detail__install");
-      actions.append(install.button);
-    }
-    buy.append(actions);
-
-    info.replaceChildren(pills, title, lead, buy);
-    renderInstallState();
+    options.navigate({ page: "game", gameId: game.id, from: "store" });
   };
 
   const isPluginGame = (game: GameSummary): boolean => currentPluginTab()?.games.some((entry) => entry.id === game.id) ?? false;
-
-  /**
-   * A plugin's game: its own quote, and its page in the player's browser. The
-   * host resolves the address from the id; the page never holds it.
-   */
-  const renderPluginBuy = (game: PluginStoreGame, buy: HTMLElement): void => {
-    const tab = currentPluginTab();
-    const price = game.pluginPrice ? priceLabel(game) : "";
-    if (price) {
-      const priceBlock = element("div", "store-detail__price");
-      priceBlock.append(element("span", "store-detail__amount", price));
-      if (tab) priceBlock.append(element("span", "store-detail__offer", tab.label));
-      buy.append(priceBlock);
-    }
-    const actions = element("div", "store-detail__actions");
-    if (game.hasPluginPage) {
-      const visit = element("button", "store-detail__action store-detail__action--primary");
-      visit.type = "button";
-      visit.dataset.focusKey = "detail-buy";
-      visit.append(iconElement("link"), element("span", "", t("store.detail.visit")));
-      visit.addEventListener("click", () => {
-        void openPluginStoreGamePage(game.id).catch((error: unknown) => {
-          const message = requestErrorMessage(error);
-          if (message) showTransientStatus(message);
-        });
-      });
-      actions.append(visit);
-    }
-    if (actions.childElementCount) buy.append(actions);
-  };
-
-  const detailFocusTarget = (): HTMLElement | null =>
-    nodes.detail?.querySelector<HTMLElement>("[data-focus-key='detail-buy'], [data-focus-key='detail-page'], [data-focus-key='detail-close']") ?? null;
-
-  /**
-   * The detail grows out of the card it was opened from: the stage starts on
-   * the card's own rectangle and settles into place, the facts rise in after
-   * it. Under reduced motion it simply appears.
-   */
-  const animateOpen = (originKey: string | null): void => {
-    const stage = nodes.detailStage;
-    const panel = nodes.detailPanel;
-    if (!stage || !panel || prefersReducedMotion() || typeof panel.animate !== "function") return;
-    const origin = originKey ? focusTargetFor(originKey)?.querySelector<HTMLElement>(".store-card__media") : null;
-    const from = origin?.getBoundingClientRect();
-    const to = stage.getBoundingClientRect();
-    const box = panel.getBoundingClientRect();
-    if (from && from.width > 0 && to.width > 0) {
-      // The whole panel moves, scaled about the stage's centre, so the picture
-      // keeps its proportions all the way from the card and nothing clips it.
-      const originX = to.left + to.width / 2 - box.left;
-      const originY = to.top + to.height / 2 - box.top;
-      const dx = from.left + from.width / 2 - (to.left + to.width / 2);
-      const dy = from.top + from.height / 2 - (to.top + to.height / 2);
-      const scale = from.width / to.width;
-      panel.style.transformOrigin = `${originX}px ${originY}px`;
-      panel.animate(
-        [
-          { transform: `translate(${dx}px, ${dy}px) scale(${scale})`, opacity: 0.4 },
-          { transform: "none", opacity: 1 },
-        ],
-        { duration: 480, easing: "cubic-bezier(0.2, 0.8, 0.2, 1)" },
-      );
-    }
-    nodes.detailInfo?.animate(
-      [{ opacity: 0, transform: "translateY(18px)" }, { opacity: 1, transform: "none" }],
-      { duration: 380, delay: 200, easing: "cubic-bezier(0.2, 0.8, 0.2, 1)", fill: "backwards" },
-    );
-    nodes.detail?.querySelector<HTMLElement>(".store-detail__scrim")?.animate(
-      [{ opacity: 0 }, { opacity: 1 }],
-      { duration: 320, easing: "ease-out" },
-    );
-  };
-
-  const openDetail = (game: GameSummary, originKey: string | null): void => {
-    const root = nodes.detail;
-    if (!root || !nodes.body) return;
-    detail = { game, slides: detailSlides(game), slide: 0, originKey };
-    root.dataset.gameId = game.id;
-    buildDetailStage(detail);
-    renderDetailFacts();
-    root.hidden = false;
-    // Everything behind the dialog leaves the keyboard and the screen reader,
-    // so Tab and the controller stay inside it.
-    nodes.body.inert = true;
-    pageRoot?.classList.add("store-page--detail");
-    animateOpen(originKey);
-    detailFocusTarget()?.focus({ preventScroll: true });
-    startSlides();
-  };
-
-  /** Closes the detail; `returnFocus` puts focus back on the card it came from. */
-  const closeDetail = (returnFocus = true): void => {
-    const root = nodes.detail;
-    if (!detail || !root) return;
-    const originKey = detail.originKey;
-    stopSlides();
-    for (const key of [...installNodes.keys()]) if (key.startsWith("detail:")) installNodes.delete(key);
-    detail = null;
-    root.hidden = true;
-    delete root.dataset.gameId;
-    nodes.detailStage?.replaceChildren();
-    nodes.detailInfo?.replaceChildren();
-    if (nodes.body) nodes.body.inert = false;
-    pageRoot?.classList.remove("store-page--detail");
-    if (returnFocus && originKey) focusTargetFor(originKey)?.focus({ preventScroll: true });
-  };
-
-  /** Tab and Shift+Tab go round the dialog's own controls and never out of it. */
-  function trapTab(event: KeyboardEvent): void {
-    if (event.key !== "Tab" || !nodes.detail) return;
-    const stops = [...nodes.detail.querySelectorAll<HTMLElement>("button, [href], [tabindex]:not([tabindex='-1'])")].filter(
-      (node) => !node.hidden && !node.closest("[hidden]") && !(node as HTMLButtonElement).disabled,
-    );
-    if (stops.length === 0) return;
-    const first = stops[0];
-    const last = stops[stops.length - 1];
-    const active = document.activeElement;
-    if (event.shiftKey && (active === first || !nodes.detail.contains(active))) {
-      event.preventDefault();
-      last.focus();
-    } else if (!event.shiftKey && (active === last || !nodes.detail.contains(active))) {
-      event.preventDefault();
-      first.focus();
-    }
-  }
 
   // ---------------------------------------------------------------------------
   // Focus and lifecycle
@@ -1477,17 +1247,6 @@ export function createStorePage(options: StorePageOptions): AppPage {
     focusTargetFor(restoreState.focusKey)?.focus({ preventScroll: true });
   };
 
-  const onKeyDown = (event: KeyboardEvent): void => {
-    // The shell keeps every page mounted and hides the inactive ones, so a
-    // window-level listener would otherwise fire while the Store is off-screen.
-    if (!pageRoot?.isConnected || pageRoot.closest("[hidden]")) return;
-    if (event.key !== "Escape" || !detail) return;
-    // The detail used the key: a controller's B stops here instead of also
-    // leaving the Store.
-    event.preventDefault();
-    closeDetail();
-  };
-
   const onOnline = (): void => {
     dispatch({ type: "connectivity-changed", online: true });
     if (activation) void refreshSources(activation);
@@ -1519,7 +1278,6 @@ export function createStorePage(options: StorePageOptions): AppPage {
       buildSkeleton();
       window.addEventListener("online", onOnline);
       window.addEventListener("offline", onOffline);
-      window.addEventListener("keydown", onKeyDown);
       render();
     },
     activate(context) {
@@ -1528,7 +1286,6 @@ export function createStorePage(options: StorePageOptions): AppPage {
       // Store fields readable inside the async continuation below.
       const route = context.route;
       if (route.page !== "store") return;
-      closeDetail(false);
       dispatch({
         type: "activate",
         store: route.store,
@@ -1545,6 +1302,7 @@ export function createStorePage(options: StorePageOptions): AppPage {
       // An activation that replaces another one takes the installer with it:
       // the old controller's event subscription belongs to the old signal.
       teardownQuiky();
+      compatRequested.clear();
       const controller = createQuikyController(quikyClient);
       quiky = controller;
       quikyOff = controller.onChange(onQuikyChange);
@@ -1565,7 +1323,6 @@ export function createStorePage(options: StorePageOptions): AppPage {
       if (statusTimer) clearTimeout(statusTimer);
       statusTimer = null;
       transientStatus = "";
-      closeDetail(false);
       tabsOff?.();
       tabsOff = null;
       quikySearchSequence += 1;
@@ -1574,6 +1331,7 @@ export function createStorePage(options: StorePageOptions): AppPage {
       quikySearchResults = [];
       renderedQuikySearch = "";
       teardownQuiky();
+      compatRequested.clear();
       const focusKey = captureFocus()?.focusKey ?? null;
       const restoreState: PageRestoreState = {
         scrollTop: readScrollTop(),

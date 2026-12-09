@@ -27,11 +27,15 @@
 //! The page a game links to is the one value that does not cross: the WebView
 //! is told that a game has one, and asks to open it by the game's id.
 
+use crate::game_detail::{
+    GameDetailView, GameSourceView, GameSummaryView, InstallStateView, MacCompatibilityView,
+    PluginOfferView, PluginPriceView, PrimaryAction,
+};
 use crate::plugin_manifest::{HostCompatibility, valid_opaque_id};
 use crate::plugin_registry::{PackageRefusal, PluginRegistry, StoreTabPackage};
 use crate::plugin_runtime::{
     PluginGrants, PluginInvocation, PluginRequest, PluginResponse, PluginRuntime,
-    PluginRuntimeError, PluginStoreTab, next_correlation_id,
+    PluginRuntimeError, PluginStoreGame, PluginStoreTab, next_correlation_id,
 };
 use crate::plugin_scheduler::{JobError, JobHandle, SubmitError};
 use crate::store::UrlOpener;
@@ -251,11 +255,93 @@ impl PluginStoreTabs {
         opener.open(&url)
     }
 
+    /// The listed game and the name of the Store tab it sits in. Only a game a
+    /// package answered for is ever found, as `page_url` requires.
+    fn listed(&self, game_id: &str) -> Option<(PluginStoreGame, String)> {
+        if !self.enabled || !valid_opaque_id(game_id, MAX_GAME_ID_BYTES) {
+            return None;
+        }
+        let (plugin_id, _) = game_id.split_once(':')?;
+        let answers = self.answers();
+        answers.get(plugin_id)?.tabs.iter().find_map(|tab| {
+            tab.games
+                .iter()
+                .find(|game| game.id == game_id)
+                .map(|game| (game.clone(), tab.label.clone()))
+        })
+    }
+
+    /// Whether a plugin's Store tab lists this game.
+    pub fn lists_game(&self, game_id: &str) -> bool {
+        self.listed(game_id).is_some()
+    }
+
+    /// The game page's view of a game a plugin's Store tab lists.
+    pub fn game_detail(&self, game_id: &str, wishlisted: bool) -> Option<GameDetailView> {
+        let (game, tab_label) = self.listed(game_id)?;
+        Some(plugin_game_detail(&game, &tab_label, wishlisted))
+    }
+
     /// Drop what a package said. Called when it becomes another package or is
     /// removed, so a page it listed stops opening at once rather than at the
     /// next listing.
     pub fn forget(&self, plugin_id: &str) {
         self.answers().remove(plugin_id);
+    }
+}
+
+/// What the game page shows for a plugin's game: the plugin's own copy and art,
+/// and the page it gave, which the host opens. The price is the plugin's quote,
+/// so no shop is named that Orivo cannot verify.
+fn plugin_game_detail(game: &PluginStoreGame, tab_label: &str, wishlisted: bool) -> GameDetailView {
+    let primary_action = if game.page_url.is_some() {
+        PrimaryAction::OpenPluginPage
+    } else {
+        PrimaryAction::Unavailable
+    };
+    GameDetailView {
+        summary: GameSummaryView {
+            id: game.id.clone(),
+            title: game.title.clone(),
+            source: GameSourceView::Store,
+            short_description: game.short_description.clone().unwrap_or_default(),
+            cover_url: game.cover_url.clone().unwrap_or_default(),
+            hero_url: game.hero_url.clone().unwrap_or_default(),
+            landscape_url: game.landscape_url.clone().unwrap_or_default(),
+            genres: game.genres.clone(),
+            tags: Vec::new(),
+            supported_platforms: Vec::new(),
+            available_platforms: Vec::new(),
+            owned: false,
+            launchable: false,
+            wishlisted,
+            play_time_seconds: 0,
+            last_played_at: None,
+            recommendation_reasons: Vec::new(),
+            offers: Vec::new(),
+            compatibility: None,
+        },
+        about: String::new(),
+        developer: None,
+        publisher: None,
+        release_date: None,
+        features: Vec::new(),
+        achievements: None,
+        media: Vec::new(),
+        related_games: Vec::new(),
+        primary_action,
+        install_state: InstallStateView::Unknown,
+        install_percent: None,
+        mac_compatibility: MacCompatibilityView::Unknown,
+        host_platform: crate::current_host_platform().to_string(),
+        plugin_offer: Some(PluginOfferView {
+            label: tab_label.to_owned(),
+            price: game.price.as_ref().map(|price| PluginPriceView {
+                currency: price.currency.clone(),
+                amount_minor: price.amount_minor,
+                regular_amount_minor: price.regular_amount_minor,
+            }),
+        }),
     }
 }
 
@@ -543,6 +629,58 @@ mod tests {
             vec!["https://store.example.com/games/alpha".to_string()]
         );
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_listed_game_has_a_page_for_the_host_to_open_and_a_detail_of_its_own() {
+        let root = temporary_root();
+        install(&root, STORE_FIXTURE, vec![PluginExtension::StoreTab]);
+        let runtime = PluginRuntime::new().unwrap();
+        let service = service(&root);
+
+        // Before anything is listed the game is nowhere.
+        assert!(service.game_detail(ALPHA, false).is_none());
+        assert!(!service.lists_game(ALPHA));
+
+        service.tabs(|| Ok(runtime.clone()));
+        let detail = service.game_detail(ALPHA, true).unwrap();
+        assert_eq!(detail.summary.id, ALPHA);
+        assert!(detail.summary.wishlisted);
+        assert!(!detail.summary.owned);
+        assert_eq!(detail.primary_action, PrimaryAction::OpenPluginPage);
+        assert!(
+            detail
+                .plugin_offer
+                .is_some_and(|offer| !offer.label.is_empty())
+        );
+        assert!(service.lists_game(ALPHA));
+        assert!(
+            service
+                .game_detail("com.orivo.fixture-store:nope", false)
+                .is_none()
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_plugin_game_without_a_page_is_unavailable_and_says_so() {
+        let game = PluginStoreGame {
+            id: "com.orivo.fixture-store:gamma".into(),
+            title: "Gamma".into(),
+            short_description: None,
+            cover_url: None,
+            hero_url: None,
+            landscape_url: None,
+            logo_url: None,
+            genres: Vec::new(),
+            price: None,
+            page_url: None,
+        };
+
+        let detail = plugin_game_detail(&game, "Tab", false);
+
+        assert_eq!(detail.primary_action, PrimaryAction::Unavailable);
+        assert_eq!(detail.summary.cover_url, "");
     }
 
     #[test]

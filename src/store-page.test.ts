@@ -4,7 +4,8 @@ import { setLanguage } from "./i18n";
 import { PageLifecycleHost } from "./page-lifecycle";
 import type { StoreBrowsePage, StoreBrowseRequest, StoreHomeView } from "./store-model";
 import { EDITORIAL_GAMES, formatPrice, selectBestOffer } from "./store-model";
-import { createStorePage, DETAIL_SLIDE_MS, detailSlides, type StorePageClient } from "./store-page";
+import { takeOpenOrigin } from "./detail-origin";
+import { createStorePage, type StorePageClient } from "./store-page";
 import { registerStoreTab, resetStoreTabsForTests, unregisterPluginStoreTabs } from "./store-tabs";
 
 // The bridge to the host is mocked at its edge: the page must ask it for the
@@ -18,7 +19,6 @@ vi.mock("./plugin-store-tabs", () => ({
   openPluginStoreGamePage: pluginBridge.open,
 }));
 
-const HOUR = 60 * 60 * 1_000;
 
 function offer(overrides: Partial<StoreOffer> = {}): StoreOffer {
   return {
@@ -116,10 +116,14 @@ function createFakeClient(overrides: Partial<StorePageClient> = {}): RecordedCli
       wishlistCalls.push({ gameId, wishlisted });
       if (overrides.setWishlist) await overrides.setWishlist(gameId, wishlisted, signal);
     },
-    async openOffer(offerId, signal) {
-      commands.push("openOffer");
-      if (overrides.openOffer) await overrides.openOffer(offerId, signal);
-    },
+    ...(overrides.getCompatibility
+      ? {
+          async getCompatibility(games, signal) {
+            commands.push("getCompatibility");
+            return overrides.getCompatibility!(games, signal);
+          },
+        }
+      : {}),
   };
   return { client, commands, browseRequests, wishlistCalls, homeSignals };
 }
@@ -177,18 +181,6 @@ const cardFor = (root: HTMLElement, gameId: string): HTMLElement => {
   const node = root.querySelector<HTMLElement>(`.store-card[data-game-id="${gameId}"]`);
   if (!node) throw new Error(`No card for ${gameId}`);
   return node;
-};
-
-const detail = (root: HTMLElement): HTMLElement => {
-  const node = root.querySelector<HTMLElement>(".store-detail");
-  if (!node) throw new Error("The Store page has no detail.");
-  return node;
-};
-
-/** Opens a game's detail from its card and returns the line under its price. */
-const detailOfferLine = (root: HTMLElement, gameId: string): string => {
-  byFocusKey(root, `game-${gameId}`).click();
-  return detail(root).querySelector(".store-detail__offer")?.textContent ?? "";
 };
 
 const next = (root: HTMLElement): HTMLElement => byFocusKey(root, "store-next");
@@ -355,7 +347,7 @@ describe("Store plugin tabs", () => {
     expect(pluginBridge.sync).toHaveBeenCalledTimes(2);
   });
 
-  it("prints a plugin game's own price and opens its page through the host", async () => {
+  it("prints a plugin game's own price and opens the same game page a Store card opens", async () => {
     pluginBridge.open.mockClear();
     registerStoreTab({
       pluginId: "io.orivo.demo",
@@ -378,10 +370,10 @@ describe("Store plugin tabs", () => {
     expect(card.querySelector(".store-card__wishlist")).toBeNull();
 
     byFocusKey(mounted.container, "game-io.orivo.demo:deal").click();
-    expect(detail(mounted.container).querySelector(".store-detail__offer")?.textContent).toBe("Demo deals");
-    expect(mounted.container.querySelector("[data-focus-key='detail-page']")).toBeNull();
-    byFocusKey(mounted.container, "detail-buy").click();
-    expect(pluginBridge.open).toHaveBeenCalledWith("io.orivo.demo:deal");
+    // The host answers for a plugin's game too, so its card opens the game page.
+    // The plugin's own page is the page's business, not the card's.
+    expect(mounted.navigations.at(-1)).toEqual({ page: "game", gameId: "io.orivo.demo:deal", from: "store" });
+    expect(pluginBridge.open).not.toHaveBeenCalled();
   });
 
   it("never paints a plugin's colour that is not a plain hex colour", async () => {
@@ -487,14 +479,13 @@ describe("Store page offline", () => {
   });
 });
 
-describe("Store detail", () => {
-  const exclusive = game({
+describe("Store card", () => {
+  const astro = game({
     id: "astro",
     title: "Astro Bot",
     exclusiveTo: "playstation",
     heroUrl: "/media/astro/hero.jpg",
     landscapeUrl: "/media/astro/capsule.jpg",
-    gallery: ["/media/astro/scene-1.jpg", "/media/astro/scene-2.jpg"],
     offers: [
       offer({
         id: "offer_ps_astro",
@@ -510,181 +501,44 @@ describe("Store detail", () => {
     ],
   });
 
-  const openAstro = async (): Promise<ReturnType<typeof mountStore> & { fake: RecordedClient }> => {
-    const fake = createFakeClient({ getHome: async () => homeView({ games: [exclusive] }) });
-    const mounted = mountStore(fake.client);
+  const mountAstro = async (): Promise<ReturnType<typeof mountStore>> => {
+    const mounted = mountStore(createFakeClient({ getHome: async () => homeView({ games: [astro] }) }).client);
     await mounted.host.activate(storeRoute());
     await flush();
-    byFocusKey(mounted.container, "game-astro").click();
-    return { ...mounted, fake };
+    return mounted;
   };
 
-  it("opens from its card with the price, the shop and the exclusivity, and shuts the page behind it", async () => {
-    const mounted = await openAstro();
-    const dialog = detail(mounted.container);
-
-    expect(dialog.hidden).toBe(false);
-    expect(dialog.getAttribute("role")).toBe("dialog");
-    expect(dialog.getAttribute("aria-modal")).toBe("true");
-    expect(dialog.querySelector(".store-detail__title")?.textContent).toBe("Astro Bot");
-    expect(dialog.querySelector(".store-detail__amount")?.textContent).toMatch(/59[.,]99/);
-    expect(dialog.querySelector(".store-detail__offer")?.textContent).toBe("PlayStation Store · verified today");
-    expect(dialog.querySelector(".store-pill--brand")?.textContent).toBe("PlayStation exclusive");
-    // The page behind is out of reach; the dialog is not inside what was shut.
-    const body = mounted.container.querySelector<HTMLElement>(".store-page__body");
-    expect(body?.inert).toBe(true);
-    expect(body?.contains(dialog)).toBe(false);
-    expect((document.activeElement as HTMLElement | null)?.dataset.focusKey).toBe("detail-buy");
-  });
-
-  it("buys through the shop, opens the game page, and closes on Escape back onto its card", async () => {
-    const mounted = await openAstro();
-    byFocusKey(mounted.container, "detail-buy").click();
-    await flush();
-    expect(mounted.fake.commands.at(-1)).toBe("openOffer");
-
-    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
-    expect(detail(mounted.container).hidden).toBe(true);
-    expect(mounted.container.querySelector<HTMLElement>(".store-page__body")?.inert).toBe(false);
-    expect((document.activeElement as HTMLElement | null)?.dataset.focusKey).toBe("game-astro");
-
+  it("opens the game's own page from its card, and draws no dialog of its own", async () => {
+    const mounted = await mountAstro();
     byFocusKey(mounted.container, "game-astro").click();
-    byFocusKey(mounted.container, "detail-page").click();
+
     expect(mounted.navigations.at(-1)).toEqual({ page: "game", gameId: "astro", from: "store" });
-    expect(detail(mounted.container).hidden).toBe(true);
+    expect(mounted.container.querySelector(".store-detail")).toBeNull();
   });
 
-  it("keeps Tab inside the dialog", async () => {
-    const mounted = await openAstro();
-    const dialog = detail(mounted.container);
-    const stops = [...dialog.querySelectorAll<HTMLElement>("button")];
-    const last = stops[stops.length - 1];
-    last.focus();
-    const forward = new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true });
-    last.dispatchEvent(forward);
-    expect(forward.defaultPrevented).toBe(true);
-    expect(document.activeElement).toBe(stops[0]);
+  it("hands the game page the card's picture, so the page can grow out of it", async () => {
+    const mounted = await mountAstro();
+    const media = cardFor(mounted.container, "astro").querySelector<HTMLElement>(".store-card__media");
+    if (!media) throw new Error("The card has no picture.");
+    media.getBoundingClientRect = () => ({
+      left: 40,
+      top: 60,
+      width: 320,
+      height: 180,
+      right: 360,
+      bottom: 240,
+      x: 40,
+      y: 60,
+      toJSON: () => ({}),
+    });
 
-    const backward = new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true, cancelable: true });
-    stops[0].dispatchEvent(backward);
-    expect(backward.defaultPrevented).toBe(true);
-    expect(document.activeElement).toBe(last);
-  });
-
-  it("cycles its pictures on a timer, and leaves no timer behind once closed", async () => {
-    expect(detailSlides(exclusive)).toEqual([
-      "/media/astro/hero.jpg",
-      "/media/astro/scene-1.jpg",
-      "/media/astro/scene-2.jpg",
-      "/media/astro/capsule.jpg",
-    ]);
-    const mounted = await openAstro();
-    vi.useFakeTimers();
-    const started = vi.spyOn(globalThis, "setInterval");
-    const stopped = vi.spyOn(globalThis, "clearInterval");
-    // Reopened under fake timers, so the slideshow's interval is one we hold.
-    byFocusKey(mounted.container, "detail-close").click();
     byFocusKey(mounted.container, "game-astro").click();
-    const active = (): string | null =>
-      detail(mounted.container).querySelector<HTMLImageElement>(".store-detail__slide.is-active")?.getAttribute("src") ?? null;
 
-    expect(active()).toBe("/media/astro/hero.jpg");
-    vi.advanceTimersByTime(DETAIL_SLIDE_MS);
-    expect(active()).toBe("/media/astro/scene-1.jpg");
-    vi.advanceTimersByTime(DETAIL_SLIDE_MS * 3);
-    expect(active()).toBe("/media/astro/hero.jpg");
-
-    expect(started).toHaveBeenCalledTimes(1);
-    const interval = started.mock.results[0].value;
-    byFocusKey(mounted.container, "detail-close").click();
-    expect(stopped).toHaveBeenCalledWith(interval);
+    expect(takeOpenOrigin("astro")).toEqual({ gameId: "astro", left: 40, top: 60, width: 320, height: 180 });
   });
-
-  it("holds the pictures still under reduced motion", async () => {
-    document.documentElement.dataset.motion = "reduced";
-    try {
-      const mounted = await openAstro();
-      const started = vi.spyOn(globalThis, "setInterval");
-      byFocusKey(mounted.container, "detail-close").click();
-      byFocusKey(mounted.container, "game-astro").click();
-      expect(detail(mounted.container).hidden).toBe(false);
-      expect(started).not.toHaveBeenCalled();
-    } finally {
-      delete document.documentElement.dataset.motion;
-    }
-  });
-
 });
 
 describe("Store page offer facts", () => {
-  it("does not invent a price and dates a reading that is no longer recent", async () => {
-    const now = Date.now();
-    const fake = createFakeClient({
-      getHome: async () =>
-        homeView({
-          games: [
-            game({
-              id: "unpriced",
-              title: "Unpriced Game",
-              offers: [
-                offer({
-                  gameId: "unpriced",
-                  provider: "instant-gaming",
-                  providerLabel: "Instant Gaming",
-                  priceMinor: null,
-                  currency: null,
-                }),
-              ],
-            }),
-            game({
-              id: "outdated",
-              title: "Outdated Price",
-              offers: [
-                offer({
-                  gameId: "outdated",
-                  priceMinor: 1_999,
-                  currency: "USD",
-                  availability: "available",
-                  stale: false,
-                  verifiedAt: new Date(now - 30 * HOUR).toISOString(),
-                }),
-              ],
-            }),
-            game({
-              id: "verified",
-              title: "Verified Price",
-              offers: [
-                offer({
-                  gameId: "verified",
-                  priceMinor: 2_999,
-                  currency: "USD",
-                  availability: "available",
-                  stale: false,
-                  verifiedAt: new Date(now - HOUR).toISOString(),
-                }),
-              ],
-            }),
-          ],
-        }),
-    });
-    const mounted = mountStore(fake.client);
-    await mounted.host.activate(storeRoute());
-    await flush();
-
-    // No known price: the card leaves the slot empty, and so does the detail.
-    expect(cardFor(mounted.container, "unpriced").querySelector(".store-card__price")).toBeNull();
-    expect(detailOfferLine(mounted.container, "unpriced")).toBe("Available on Instant Gaming · price not verified");
-    expect(detail(mounted.container).querySelector(".store-detail__amount")).toBeNull();
-    byFocusKey(mounted.container, "detail-close").click();
-
-    expect(cardFor(mounted.container, "outdated").querySelector(".store-card__price")?.textContent).toMatch(/19[.,]99/);
-    expect(detailOfferLine(mounted.container, "outdated")).toMatch(/^Steam · read on .+$/);
-    byFocusKey(mounted.container, "detail-close").click();
-
-    expect(cardFor(mounted.container, "verified").querySelector(".store-card__price")?.textContent).toMatch(/29[.,]99/);
-    expect(detailOfferLine(mounted.container, "verified")).toBe("Steam · verified today");
-  });
-
   it("shows the bundled catalogue's own price, and nothing where no shop quoted one", async () => {
     // Two games that are exclusive to nothing, so Tout keeps both on its shelf.
     const priced = EDITORIAL_GAMES.find(
@@ -819,5 +673,97 @@ describe("Store page lifecycle", () => {
 
     expect(byFocusKey(mounted.container, "wishlist-a").getAttribute("aria-pressed")).toBe("true");
     expect((document.activeElement as HTMLElement | null)?.dataset.focusKey).toBe("game-a");
+  });
+
+  it("renders compatibility pills on Store cards and updates them in place when async lookups resolve", async () => {
+    let resolveCompat!: (value: Record<string, import("./contracts").GameCompatibility>) => void;
+    const pendingCompat = new Promise<Record<string, import("./contracts").GameCompatibility>>(
+      (resolve) => {
+        resolveCompat = resolve;
+      },
+    );
+    const fake = createFakeClient({
+      getHome: async () =>
+        homeView({
+          games: [
+            game({
+              id: "native-mac",
+              title: "Cyberpunk 2077",
+              compatibility: {
+                rating: "perfect",
+                method: "native",
+                source: "apple-gaming-wiki",
+                sourceLabel: "AppleGamingWiki",
+                machineLabel: "Apple M4 Pro · 24 GB",
+              },
+            }),
+            game({
+              id: "async-game",
+              title: "Elden Ring",
+              supportedPlatforms: ["windows"],
+            }),
+          ],
+        }),
+      getCompatibility: async () => pendingCompat,
+    });
+    const mounted = mountStore(fake.client);
+    await mounted.host.activate(storeRoute());
+    await flush();
+
+    const nativeCard = mounted.container.querySelector<HTMLElement>('[data-game-id="native-mac"]');
+    const nativeBadge = nativeCard?.querySelector<HTMLElement>(".store-card__compat");
+    expect(nativeBadge?.textContent).toBe("Native");
+    expect(nativeBadge?.dataset.compatRating).toBe("perfect");
+    expect(nativeBadge?.title).toContain("Apple M4 Pro · 24 GB");
+
+    const asyncCard = mounted.container.querySelector<HTMLElement>('[data-game-id="async-game"]');
+    expect(asyncCard?.querySelector(".store-card__compat")).toBeNull();
+
+    resolveCompat({
+      "async-game": {
+        rating: "playable",
+        method: "crossover",
+        source: "apple-gaming-wiki",
+        sourceLabel: "AppleGamingWiki",
+        machineLabel: "Apple M4 Pro · 24 GB",
+      },
+    });
+    await flush();
+
+    const asyncBadge = asyncCard?.querySelector<HTMLElement>(".store-card__compat");
+    expect(asyncBadge?.textContent).toBe("Playable · CrossOver");
+    expect(asyncBadge?.dataset.compatRating).toBe("playable");
+    expect(asyncCard?.classList.contains("store-card--has-compat")).toBe(true);
+  });
+
+  it("paints cached compatibility onto cards that were already rendered before getHome resolved and after returning to Store", async () => {
+    const firstBundled = EDITORIAL_GAMES[0];
+    const compat: import("./contracts").GameCompatibility = {
+      rating: "perfect",
+      method: "crossover",
+      source: "apple-gaming-wiki",
+      sourceLabel: "AppleGamingWiki",
+      machineLabel: "Apple M4 Pro · 24 GB",
+    };
+    const fake = createFakeClient({
+      getHome: async () =>
+        homeView({
+          games: EDITORIAL_GAMES.map((entry) =>
+            entry.id === firstBundled.id ? { ...entry, compatibility: compat } : entry,
+          ),
+        }),
+    });
+    const mounted = mountStore(fake.client);
+    await mounted.host.activate(storeRoute());
+    await flush();
+
+    const card = mounted.container.querySelector<HTMLElement>(`[data-game-id="${firstBundled.id}"]`);
+    expect(card?.querySelector(".store-card__compat")?.textContent).toBe("Perfect · CrossOver");
+
+    // Returning to Store after visiting a game page keeps compatibility nodes alive.
+    mounted.host.deactivate();
+    await mounted.host.activate(storeRoute());
+    await flush();
+    expect(card?.querySelector(".store-card__compat")?.textContent).toBe("Perfect · CrossOver");
   });
 });

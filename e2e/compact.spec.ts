@@ -462,16 +462,16 @@ test.describe("the other pages", () => {
     expect((await rectOf(page, ".gd-hero__title"))!.left).toBeGreaterThanOrEqual(insets.left);
   });
 
-  test("the Store's detail fits the phone, its price and verbs on screen", async ({ page }) => {
+  test("the game a Store card opens fits the phone, its purchase on screen", async ({ page }) => {
     await openRoute(page, "#/store", "store");
     await page.locator("#app-page-store .store-card__open").first().click();
-    const dialog = page.locator("#app-page-store .store-detail");
-    await expect(dialog).toBeVisible();
-    const close = await rectOf(page, ".store-detail__close");
+    await waitForPage(page, "game");
+    // The purchase is the hero's first action: one button, or the row of shops.
+    const buy = await rectOf(page, ".gd-hero__actions > :first-child");
     const { width, height } = await viewport(page);
-    expect(close!.right).toBeLessThanOrEqual(width);
-    expect(close!.top).toBeGreaterThanOrEqual(0);
-    expect(close!.bottom).toBeLessThanOrEqual(height);
+    expect(buy!.right).toBeLessThanOrEqual(width);
+    expect(buy!.top).toBeGreaterThanOrEqual(0);
+    expect(buy!.bottom).toBeLessThanOrEqual(height);
   });
 
   test("the Store never pushes the page sideways, on the widest phone too", async ({ page }) => {

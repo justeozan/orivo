@@ -256,41 +256,33 @@ pub enum PrimaryAction {
     /// A local game whose files moved where no search found them.
     Locate,
     ViewOffer,
+    /// A plugin's Store tab lists the game with a page of its own. The host
+    /// opens that page; the WebView only names the game.
+    OpenPluginPage,
     Unavailable,
 }
 
+/// The Store's own offer, shop and availability vocabulary. A game's page names
+/// a shop exactly as its Store card does, so a GOG or Humble offer is never
+/// shown as Steam.
+pub use crate::store::StoreOffer as StoreOfferView;
+
+/// A game a plugin's Store tab lists. The page it gave opens in the browser,
+/// and the price is the plugin's own quote, which Orivo cannot verify.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case")]
-pub enum StoreProviderView {
-    Steam,
-    Ubisoft,
-    Microsoft,
-    Apple,
-    GooglePlay,
-    InstantGaming,
+#[serde(rename_all = "camelCase")]
+pub struct PluginOfferView {
+    /// The plugin's Store tab name: the only shop name Orivo has for it.
+    pub label: String,
+    pub price: Option<PluginPriceView>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-pub struct StoreOfferView {
-    pub id: String,
-    pub game_id: String,
-    pub provider: StoreProviderView,
-    pub provider_label: String,
-    pub price_minor: Option<u64>,
-    pub currency: Option<String>,
-    pub region: String,
-    pub verified_at: Option<String>,
-    pub availability: OfferAvailability,
-    pub stale: bool,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case")]
-pub enum OfferAvailability {
-    Available,
-    Unavailable,
-    Unknown,
+pub struct PluginPriceView {
+    pub currency: String,
+    pub amount_minor: u32,
+    pub regular_amount_minor: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -322,6 +314,8 @@ pub struct GameSummaryView {
     pub genres: Vec<String>,
     pub tags: Vec<String>,
     pub supported_platforms: Vec<PlatformView>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub available_platforms: Vec<String>,
     pub owned: bool,
     pub launchable: bool,
     pub wishlisted: bool,
@@ -329,6 +323,8 @@ pub struct GameSummaryView {
     pub last_played_at: Option<String>,
     pub recommendation_reasons: Vec<String>,
     pub offers: Vec<StoreOfferView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compatibility: Option<crate::compatibility::GameCompatibilityView>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -354,6 +350,10 @@ pub struct GameDetailView {
     /// the UI judges fit against this machine instead of against macOS.
     #[serde(default)]
     pub host_platform: String,
+    /// Set only for a game a plugin's Store tab lists, which the library never
+    /// owns. Every other game leaves it absent.
+    #[serde(default)]
+    pub plugin_offer: Option<PluginOfferView>,
 }
 
 /// Normalised provider/library record accepted by the detail service. Store
@@ -773,6 +773,7 @@ impl GameDetailService {
             install_percent: record.install_percent,
             mac_compatibility: record.mac_compatibility,
             host_platform: crate::current_host_platform().to_string(),
+            plugin_offer: None,
         }))
     }
 }
@@ -795,14 +796,17 @@ pub fn get_game_detail(
 }
 
 /// Wishlist is deliberately stored outside `catalog.json` and does not alter
-/// ownership or Library membership.
+/// ownership or Library membership. `listed_elsewhere` says the Store or a
+/// plugin's Store tab lists the game, which a library that does not own it
+/// cannot tell.
 pub fn set_game_wishlist(
     service: &GameDetailService,
     game_id: String,
     wishlisted: bool,
+    listed_elsewhere: bool,
 ) -> Result<WishlistMutationView, GameDetailError> {
     validate_opaque_id("game id", &game_id)?;
-    if !service.contains(&game_id)? {
+    if !listed_elsewhere && !service.contains(&game_id)? {
         return Err(GameDetailError::NotFound);
     }
     service.state.set_wishlist(&game_id, wishlisted)?;
@@ -970,10 +974,7 @@ fn project_catalog_game(
             _ => PrimaryAction::Unavailable,
         }
     };
-    let description = game
-        .description
-        .clone()
-        .unwrap_or_else(|| "Ready for your next session.".into());
+    let description = game.description.clone().unwrap_or_default();
     let genres = game
         .extra
         .get(STEAM_STORE_GENRE_KEY)
@@ -1036,6 +1037,24 @@ fn project_catalog_game(
         .or_else(|| media_source_url(game.artwork_path.as_deref(), cache_dir))
         .unwrap_or_else(|| hero_url.clone());
 
+    let mut available_platforms = Vec::new();
+    let is_switch_library_game = std::iter::once(&game.launch_target)
+        .chain(game.alternate_launch_targets.iter())
+        .any(|target| {
+            matches!(
+                target,
+                LaunchTarget::Runner { runner_id, .. }
+                    if runner_id == crate::catalog::RYUJINX_RUNNER_ID
+            )
+        })
+        || game
+            .metadata
+            .as_deref()
+            .is_some_and(|meta| meta.starts_with("Nintendo Switch"));
+    if is_switch_library_game {
+        available_platforms.push("switch".to_owned());
+    }
+
     GameDetailRecord {
         summary: GameSummaryView {
             id: game.id.clone(),
@@ -1048,6 +1067,7 @@ fn project_catalog_game(
             genres,
             tags: Vec::new(),
             supported_platforms,
+            available_platforms,
             owned: !matches!(source, GameSourceView::Store | GameSourceView::Showcase),
             launchable,
             wishlisted: false,
@@ -1055,6 +1075,7 @@ fn project_catalog_game(
             last_played_at: game.last_played_at.clone(),
             recommendation_reasons: Vec::new(),
             offers: Vec::new(),
+            compatibility: None,
         },
         about: description,
         // The connector's key first, then the bare one an earlier catalog may
@@ -1777,6 +1798,7 @@ mod tests {
                 genres: vec!["Adventure".into()],
                 tags: Vec::new(),
                 supported_platforms: vec![PlatformView::Macos],
+                available_platforms: Vec::new(),
                 owned,
                 launchable: action == PrimaryAction::Play,
                 wishlisted: false,
@@ -1784,6 +1806,7 @@ mod tests {
                 last_played_at: None,
                 recommendation_reasons: Vec::new(),
                 offers: Vec::new(),
+                compatibility: None,
             },
             about: "About".into(),
             developer: None,
@@ -1852,7 +1875,7 @@ mod tests {
             .upsert_record(record("local:aaa", true, PrimaryAction::Play))
             .unwrap();
 
-        set_game_wishlist(&service, "local:aaa".into(), true).unwrap();
+        set_game_wishlist(&service, "local:aaa".into(), true, false).unwrap();
         let reloaded = GameStateStore::load(path.clone()).unwrap();
 
         assert!(reloaded.wishlisted("local:aaa").unwrap());

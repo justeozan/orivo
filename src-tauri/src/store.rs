@@ -30,6 +30,11 @@ use std::{
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, State};
 
+use crate::game_detail::{
+    GameDetailView, GameSourceView, GameSummaryView, InstallStateView, MacCompatibilityView,
+    PlatformView, PrimaryAction,
+};
+
 /// Derived cache document. The plan named a SQLite database; this crate has no
 /// SQLite dependency, so the same contract is met by a versioned JSON document
 /// with an atomic writer. Unknown or corrupt content is discarded and rebuilt.
@@ -354,7 +359,7 @@ pub enum RecommendationMode {
     Personalized,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StoreOffer {
     pub id: String,
@@ -496,6 +501,10 @@ pub struct GameSummary {
     /// The critics' aggregate as published (0–100); absent when none exists.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub critic_score: Option<u8>,
+    /// Compatibility for this user's remembered machine, from AppleGamingWiki,
+    /// ProtonDB, or declared platform support when cached.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compatibility: Option<crate::compatibility::GameCompatibilityView>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -683,6 +692,7 @@ impl CachedGame {
             exclusive_to: self.exclusive_to,
             gallery: self.gallery.clone(),
             critic_score: self.critic_score,
+            compatibility: None,
         }
     }
 
@@ -2992,7 +3002,8 @@ fn store_home(
         document.provider_statuses
     };
     let profile = LibraryProfile::from_played(&read_played_games(app_data_dir));
-    let (games, mode, heading) = recommend(&games, &profile, now_ms);
+    let (mut games, mode, heading) = recommend(&games, &profile, now_ms);
+    attach_cached_compatibility(&mut games, app_data_dir);
     StoreHomeView {
         games,
         provider_statuses: statuses.iter().map(CachedProviderStatus::to_dto).collect(),
@@ -3019,6 +3030,185 @@ pub fn browse_store_games(
     ))
 }
 
+/// The games the Store lists: what the cache holds, or the bundled catalogue
+/// before the first refresh, with the exclusives re-applied either way.
+fn catalogue_of(games: Vec<CachedGame>) -> Vec<CachedGame> {
+    with_exclusives(if games.is_empty() {
+        bundled_games().to_vec()
+    } else {
+        games
+    })
+}
+
+/// The game page's view of a game the Store lists and the library does not own.
+/// The detail service answers for library games first, so a Store card and its
+/// page can never disagree about what a game is.
+pub(crate) fn store_game_detail(
+    app: &AppHandle,
+    game_id: &str,
+    wishlisted: bool,
+) -> Result<Option<GameDetailView>, String> {
+    let directory = app_data_dir(app)?;
+    let games = catalogue_of(StoreCache::new(&directory).read().games);
+    let mut detail = detail_of_listed_game(&games, game_id, wishlisted, now_epoch_ms());
+    if let Some(view) = detail.as_mut() {
+        let platforms: Vec<&str> = view
+            .summary
+            .supported_platforms
+            .iter()
+            .map(platform_view_slug)
+            .collect();
+        let available: Vec<&str> = view
+            .summary
+            .available_platforms
+            .iter()
+            .map(String::as_str)
+            .collect();
+        view.summary.compatibility = crate::compatibility::cached_compatibility_for(
+            &directory,
+            &view.summary.id,
+            &view.summary.title,
+            &platforms,
+            &available,
+        );
+    }
+    Ok(detail)
+}
+
+/// Whether the Store lists this game, which is what lets a wishlist change
+/// name a game the library does not own.
+pub(crate) fn lists_game(app: &AppHandle, game_id: &str) -> Result<bool, String> {
+    let directory = app_data_dir(app)?;
+    let games = catalogue_of(StoreCache::new(&directory).read().games);
+    Ok(games.iter().any(|game| game.id == game_id))
+}
+
+fn detail_of_listed_game(
+    games: &[CachedGame],
+    game_id: &str,
+    wishlisted: bool,
+    now_ms: u64,
+) -> Option<GameDetailView> {
+    let game = games.iter().find(|game| game.id == game_id)?;
+    let summary = game.to_summary(now_ms, Vec::new());
+    // A game with no shop to buy it from has nothing to offer; it is not a
+    // purchase that merely lacks a price.
+    let primary_action = if summary.offers.is_empty() {
+        PrimaryAction::Unavailable
+    } else {
+        PrimaryAction::ViewOffer
+    };
+    Some(GameDetailView {
+        summary: GameSummaryView {
+            id: summary.id,
+            title: summary.title,
+            source: GameSourceView::Store,
+            short_description: summary.short_description,
+            cover_url: summary.cover_url,
+            hero_url: summary.hero_url,
+            landscape_url: summary.landscape_url,
+            genres: summary.genres,
+            tags: summary.tags,
+            supported_platforms: summary
+                .supported_platforms
+                .into_iter()
+                .map(platform_view)
+                .collect(),
+            available_platforms: summary
+                .available_platforms
+                .into_iter()
+                .map(|platform| store_platform_slug(platform).to_string())
+                .collect(),
+            owned: false,
+            launchable: false,
+            wishlisted,
+            play_time_seconds: 0,
+            last_played_at: None,
+            recommendation_reasons: Vec::new(),
+            offers: summary.offers,
+            compatibility: summary.compatibility,
+        },
+        about: String::new(),
+        developer: None,
+        publisher: None,
+        release_date: None,
+        features: Vec::new(),
+        achievements: None,
+        media: Vec::new(),
+        related_games: Vec::new(),
+        primary_action,
+        install_state: InstallStateView::Unknown,
+        install_percent: None,
+        mac_compatibility: MacCompatibilityView::Unknown,
+        host_platform: crate::current_host_platform().to_string(),
+        plugin_offer: None,
+    })
+}
+
+fn platform_view(platform: GamePlatform) -> PlatformView {
+    match platform {
+        GamePlatform::Windows => PlatformView::Windows,
+        GamePlatform::Macos => PlatformView::Macos,
+        GamePlatform::Linux => PlatformView::Linux,
+        GamePlatform::Ios => PlatformView::Ios,
+        GamePlatform::Android => PlatformView::Android,
+    }
+}
+
+fn game_platform_slug(platform: GamePlatform) -> &'static str {
+    match platform {
+        GamePlatform::Windows => "windows",
+        GamePlatform::Macos => "macos",
+        GamePlatform::Linux => "linux",
+        GamePlatform::Ios => "ios",
+        GamePlatform::Android => "android",
+    }
+}
+
+fn platform_view_slug(platform: &PlatformView) -> &'static str {
+    match platform {
+        PlatformView::Windows => "windows",
+        PlatformView::Macos => "macos",
+        PlatformView::Linux => "linux",
+        PlatformView::Ios => "ios",
+        PlatformView::Android => "android",
+    }
+}
+
+fn store_platform_slug(platform: StorePlatformId) -> &'static str {
+    match platform {
+        StorePlatformId::Pc => "pc",
+        StorePlatformId::PlayStation => "playstation",
+        StorePlatformId::Xbox => "xbox",
+        StorePlatformId::Switch => "switch",
+        StorePlatformId::Emulators => "emulators",
+    }
+}
+
+fn attach_cached_compatibility(games: &mut [GameSummary], app_data_dir: &Path) {
+    if games.is_empty() {
+        return;
+    }
+    let machine = crate::compatibility::remembered_machine(app_data_dir);
+    let cache = crate::compatibility::CompatibilityCache::load(app_data_dir);
+    for game in games {
+        let platforms: Vec<&str> = game
+            .supported_platforms
+            .iter()
+            .copied()
+            .map(game_platform_slug)
+            .collect();
+        let available: Vec<&str> = game
+            .available_platforms
+            .iter()
+            .copied()
+            .map(store_platform_slug)
+            .collect();
+        game.compatibility =
+            cache.evaluate_cached(&machine, &game.id, &game.title, &platforms, &available);
+    }
+}
+
 fn browse(
     cache: &StoreCache,
     app_data_dir: &Path,
@@ -3027,11 +3217,7 @@ fn browse(
     now_ms: u64,
 ) -> StoreBrowsePage {
     let document = cache.read();
-    let games = with_exclusives(if document.games.is_empty() {
-        bundled_games().to_vec()
-    } else {
-        document.games
-    });
+    let games = catalogue_of(document.games);
     let games = without_editorial(without_owned(games, library), app_data_dir);
     let statuses = if document.provider_statuses.is_empty() {
         default_provider_statuses()
@@ -3039,7 +3225,8 @@ fn browse(
         document.provider_statuses
     };
     let profile = LibraryProfile::from_played(&read_played_games(app_data_dir));
-    let (games, next_cursor) = browse_pool(&games, request, &profile, now_ms);
+    let (mut games, next_cursor) = browse_pool(&games, request, &profile, now_ms);
+    attach_cached_compatibility(&mut games, app_data_dir);
     StoreBrowsePage {
         games,
         next_cursor,
@@ -3084,6 +3271,25 @@ pub async fn refresh_store_sources(
     {
         cache.write(&document)?;
     }
+    let lookups: Vec<crate::compatibility::CompatibilityLookupRequest> = document
+        .games
+        .iter()
+        .map(|game| crate::compatibility::CompatibilityLookupRequest {
+            id: game.id.clone(),
+            title: game.title.clone(),
+            supported_platforms: game
+                .supported_platforms
+                .iter()
+                .copied()
+                .map(|platform| game_platform_slug(platform).to_string())
+                .collect(),
+            available_platforms: available_platforms(game)
+                .into_iter()
+                .map(|platform| store_platform_slug(platform).to_string())
+                .collect(),
+        })
+        .collect();
+    let _ = crate::compatibility::resolve_games_compatibility(&directory, &lookups).await;
     Ok(())
 }
 
@@ -4148,6 +4354,60 @@ mod tests {
         assert_eq!(outcome.offers[0].price_minor, Some(499));
         assert_eq!(outcome.offers[1].price_minor, None);
         assert_eq!(outcome.offers[1].availability, OfferAvailability::Unknown);
+    }
+
+    // -- a listed game, as its page ------------------------------------------
+
+    #[test]
+    fn a_listed_game_names_every_shop_its_offers_come_from() {
+        let mut gog = offer_fixture("offer_gog", "https://www.gog.com/game/fixture");
+        gog.provider = StoreProviderId::Gog;
+        let mut humble =
+            offer_fixture("offer_humble", "https://www.humblebundle.com/store/fixture");
+        humble.provider = StoreProviderId::Humble;
+        let games = vec![game_fixture(vec![gog, humble])];
+
+        let view = detail_of_listed_game(&games, "steam:1", true, NOW_MS).unwrap();
+
+        // A GOG or Humble offer must never come back named as Steam.
+        let providers: Vec<StoreProviderId> = view
+            .summary
+            .offers
+            .iter()
+            .map(|offer| offer.provider)
+            .collect();
+        assert_eq!(
+            providers,
+            vec![StoreProviderId::Gog, StoreProviderId::Humble]
+        );
+        assert_eq!(view.primary_action, PrimaryAction::ViewOffer);
+        assert_eq!(view.summary.supported_platforms, vec![PlatformView::Macos]);
+        assert!(matches!(view.summary.source, GameSourceView::Store));
+        assert!(view.summary.wishlisted);
+        assert!(!view.summary.owned);
+        assert!(!view.summary.launchable);
+    }
+
+    #[test]
+    fn a_listed_game_without_a_shop_is_unavailable_rather_than_a_purchase() {
+        let games = vec![game_fixture(Vec::new())];
+
+        let view = detail_of_listed_game(&games, "steam:1", false, NOW_MS).unwrap();
+
+        assert_eq!(view.primary_action, PrimaryAction::Unavailable);
+        assert!(view.summary.offers.is_empty());
+        assert!(!view.summary.wishlisted);
+    }
+
+    #[test]
+    fn only_a_game_the_store_lists_has_a_page_outside_the_library() {
+        let games = vec![game_fixture(vec![offer_fixture(
+            "offer_steam",
+            "https://store.steampowered.com/app/1/",
+        )])];
+
+        assert!(detail_of_listed_game(&games, "steam:1", false, NOW_MS).is_some());
+        assert!(detail_of_listed_game(&games, "steam:404", false, NOW_MS).is_none());
     }
 
     // -- opening offers ------------------------------------------------------

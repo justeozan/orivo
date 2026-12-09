@@ -39,17 +39,20 @@
   padding: var(--topbar-height) 0 56px;
   color: var(--gd-text);
   background: var(--gd-bg);
+  /* Makes the page the stacking context of its full-screen art layer, so the
+     art sits above the page background and under every panel. */
+  isolation: isolate;
 }
 
-/* A loaded game is a frame, not a document: the hero takes the top band and
-   every panel shares exactly what is left. Nothing here scrolls — a panel with
-   more than fits scrolls inside its own card, so the page never hides a section
-   below the fold. */
+/* A loaded game is a frame, not a document: the hero fills whatever height the
+   panels below do not need, so a game with little information settles at the
+   foot of the viewport; when the panels are full the hero holds its floor and
+   overflowing panels scroll inside their own card. */
 .gd-page--fit {
-  display: grid;
+  display: flex;
+  flex-direction: column;
   height: 100%;
   min-height: 0;
-  grid-template-rows: auto minmax(0, 1fr);
   padding: 0;
   overflow: hidden;
 }
@@ -313,25 +316,20 @@
   position: relative;
   z-index: 1;
   display: grid;
-  /* Cancels the page's topbar clearance so the art reaches the very top edge and
-     runs behind the transparent bar; the floating back pill and rail are nudged
-     back down below the bar. */
   /* The hero's first 88px sit behind the shell topbar, and the next ~46 belong
      to the floating back pill — the copy is bottom-aligned, so that row has to
-     be reserved or a tall title rides up into it. It is a band with a ceiling
-     now, not an open-ended block: whatever it does not use belongs to the
-     panels under it. */
-  height: clamp(340px, 64svh, 900px);
-  min-height: 0;
+     be reserved or a tall title rides up into it. `flex: 1 0 auto` lets the
+     hero grow into any vertical space the panels below do not use, dropping
+     the title, actions and cards to the foot of the viewport on sparse games,
+     while `min-height` keeps the hero's floor intact when the panels are full. */
+  flex: 1 0 auto;
+  min-height: clamp(340px, 64svh, 900px);
   align-items: stretch;
-  /* Extra bottom padding absorbs the content band's negative margin, so the
-     cards overlap the art but never the stats row. */
   grid-template-rows: auto minmax(0, 1fr);
   padding: calc(var(--topbar-height) + 12px) var(--gd-mg-right)
-    clamp(52px, 8svh, 132px) var(--gd-mg-left);
+    clamp(20px, 3svh, 36px) var(--gd-mg-left);
   overflow: hidden;
-  isolation: isolate;
-  background: #0c0d11;
+  background: transparent;
 }
 
 /* The copy owns the second row and sits at its foot, so the band's spare height
@@ -341,9 +339,11 @@
   align-self: end;
 }
 
+/* Full screen: the page is the containing block (`.gd-page` isolates it), so the
+   picture or trailer covers the whole viewport behind the hero and the panels. */
 .gd-hero__media {
   position: absolute;
-  z-index: -2;
+  z-index: -1;
   inset: 0;
   overflow: hidden;
   background: #0c0d11;
@@ -407,6 +407,7 @@
   position: absolute;
   z-index: -1;
   inset: 0;
+  /* Page-level, after the art: the page is its containing block. */
   pointer-events: none;
   background:
     linear-gradient(90deg, rgba(12, 13, 17, 0.97) 0%, rgba(12, 13, 17, 0.7) 30%, rgba(12, 13, 17, 0.08) 62%, rgba(12, 13, 17, 0) 78%),
@@ -416,7 +417,7 @@
 .gd-hero__copy {
   display: grid;
   max-width: 640px;
-  gap: 34px;
+  gap: 24px;
   min-width: 0;
 }
 
@@ -464,35 +465,139 @@ html[data-form-factor="compact"] .gd-hero__logo { --gd-logo-box: clamp(56px, 12s
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 16px;
+  justify-content: flex-start;
+  gap: 10px 12px;
 }
 
 .gd-hero__actions .gd-button {
-  min-height: 58px;
-  padding: 0 30px;
+  min-height: 46px;
+  padding: 0 24px;
   font-size: 16.5px;
 }
 
-.gd-hero__actions .gd-button--primary {
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.3);
+/* The primary action is the Library's Play button (styles.css `.play-button`):
+   the same glass, drifting lights and turning rim, wearing the colour of the
+   artwork behind it (ambient-colour.ts). Only the size belongs to this page —
+   46px to sit with Favourite and "…", and a pill that grows to its label, which
+   runs from "Play" to "Windows only" — so the page's own class takes the shell
+   rules over rather than restating them. */
+.gd-primary-action.play-button {
+  width: auto;
+  height: 46px;
+  min-height: 46px;
+  padding: 0 24px;
+  font-size: 16.5px;
+}
+
+/* One purchase pill per shop that sells the game, tinted by that shop, flowing
+   inline with the other hero actions and wrapping cleanly to a second line when
+   the row runs out of width. Each shop's own colour is held as a ghost: a
+   hairline border and its symbol and price in that colour, over a translucent
+   fill. Dark brands (Steam, Epic, Xbox) are lifted so they stay legible. */
+.gd-hero__actions .gd-offer {
+  --offer-accent: #c9cdd6;
+  display: inline-flex;
+  flex: 0 0 auto;
+  max-width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+  border: 1px solid color-mix(in srgb, var(--offer-accent) 55%, transparent);
+  background: color-mix(in srgb, var(--offer-accent) 16%, transparent);
+  color: var(--offer-accent);
+  box-shadow: none;
+}
+
+.gd-hero__actions .gd-offer:not(:disabled):hover,
+.gd-hero__actions .gd-offer:not(:disabled)[data-nav-focus] {
+  background: color-mix(in srgb, var(--offer-accent) 28%, transparent);
+  border-color: var(--offer-accent);
+}
+
+.gd-hero__actions .gd-offer:not(:disabled)[data-nav-focus] {
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.85);
+}
+
+.gd-offer[data-provider="steam"] { --offer-accent: #66c0f4; }
+.gd-offer[data-provider="epic"] { --offer-accent: #ffffff; }
+.gd-offer[data-provider="gog"] { --offer-accent: #b86cc0; }
+.gd-offer[data-provider="humble"] { --offer-accent: #ef4b4f; }
+.gd-offer[data-provider="playstation"] { --offer-accent: #4d8dff; }
+.gd-offer[data-provider="microsoft"] { --offer-accent: #5fd45f; }
+.gd-offer[data-provider="nintendo"] { --offer-accent: #ff3b44; }
+.gd-offer[data-provider="instant-gaming"] { --offer-accent: #ff7a2e; }
+
+/* The symbol, sized to the button's text: it is the shop's name in a glyph. */
+.gd-offer__symbol,
+.gd-offer__mark {
+  display: block;
+  flex: none;
+  width: 1.4em;
+  height: 1.4em;
+}
+
+.gd-offer__symbol {
+  display: inline-flex;
+  align-items: center;
+}
+
+.gd-offer__label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gd-offer__price {
+  flex: none;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+/* A price read some time ago reads as one: dimmed and leaning, never plain. */
+.gd-offer[data-stale] .gd-offer__price {
+  font-style: italic;
+  opacity: 0.6;
+}
+
+/* Quicky keeps the house button size and the same semi-transparent glass as the
+   Wishlist and "…" buttons beside it. */
+.gd-hero__actions .gd-quicky-install {
+  border-color: rgba(255, 255, 255, 0.1);
+  background: rgba(14, 15, 20, 0.5);
+  color: var(--gd-text);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+}
+
+.gd-hero__actions .gd-quicky-install:not(:disabled):hover,
+.gd-hero__actions .gd-quicky-install:not(:disabled)[data-nav-focus] {
+  border-color: rgba(255, 255, 255, 0.22);
+  background: rgba(14, 15, 20, 0.5);
 }
 
 /* Glass "Wishlist" pill between the Play split and the "…" menu. */
-.gd-wishlist {
-  gap: 9px;
-  padding: 14px 24px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  border-radius: var(--gd-r-pill);
+/* Two classes, not one: the house `.gd-button` rule below sets its own background
+   and would otherwise win on source order, leaving the Favourite button grey. */
+.gd-button.gd-wishlist {
+  justify-content: center;
+  width: 46px;
+  min-width: 46px;
+  height: 46px;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 50%;
   color: var(--gd-text);
-  background: rgba(255, 255, 255, 0.055);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+  background: rgba(14, 15, 20, 0.5);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
 }
 
-.gd-wishlist:hover,
-.gd-wishlist[data-nav-focus] {
-  border-color: rgba(255, 255, 255, 0.26);
-  background: rgba(255, 255, 255, 0.1);
+.gd-button.gd-wishlist:hover,
+.gd-button.gd-wishlist[data-nav-focus] {
+  border-color: rgba(255, 255, 255, 0.22);
+  background: rgba(14, 15, 20, 0.5);
 }
 
 .gd-wishlist .icon {
@@ -500,12 +605,12 @@ html[data-form-factor="compact"] .gd-hero__logo { --gd-logo-box: clamp(56px, 12s
   height: 17px;
 }
 
-.gd-wishlist--active {
+.gd-button.gd-wishlist--active {
   border-color: rgba(185, 174, 242, 0.55);
   color: #cfc6f7;
 }
 
-.gd-wishlist--active .icon {
+.gd-button.gd-wishlist--active .icon {
   fill: currentcolor;
 }
 
@@ -534,32 +639,26 @@ html[data-form-factor="compact"] .gd-hero__logo { --gd-logo-box: clamp(56px, 12s
   height: 26px;
 }
 
-/* The primary action doubles as the download bar: a fill under the label, so
-   the button keeps its size and place instead of being replaced by a separate
-   progress control that then has to be taken away again. */
-.gd-primary-action {
-  position: relative;
-  overflow: hidden;
-}
+/* The primary action doubles as the download bar: the fill sits under the label
+   (styles.css `.play-button__fill`), so the button keeps its size and place
+   instead of being replaced by a separate progress control that then has to be
+   taken away again. */
 
-.gd-primary-action__fill {
-  position: absolute;
-  inset: 0 auto 0 0;
-  background: rgba(255, 255, 255, 0.26);
-  transition: width 400ms ease;
-  pointer-events: none;
-}
-
-.gd-primary-action[data-progress] > :not(.gd-primary-action__fill) {
-  position: relative;
-}
-
-/* Disabled while downloading is a statement, not a dead end, so it keeps its
-   full contrast rather than being dimmed like an unavailable action. */
-.gd-primary-action[data-progress]:disabled {
-  opacity: 1;
-  filter: none;
+/* Nothing to start — no build for this host, nowhere to buy it, nowhere to
+   find it — reads as a deliberate answer rather than a broken control: the
+   shell's quiet kind (no field of light, a still rim) with its label legible
+   over the art instead of dimmed under it. Hover and focus must not move it. */
+.gd-primary-action.play-button:disabled {
   cursor: default;
+  color: #bdb7c4;
+  filter: none;
+  transform: none;
+}
+
+/* A download in progress is not a dead end, so it keeps the full contrast of
+   the bar filling it rather than being dimmed like an unavailable action. */
+.gd-primary-action.play-button:disabled[data-progress] {
+  color: #fff;
 }
 
 /* ---------------------------------------------------------- status chips */
@@ -672,16 +771,6 @@ html[data-form-factor="compact"] .gd-hero__logo { --gd-logo-box: clamp(56px, 12s
   color: var(--gd-accent);
 }
 
-/* The genre never wraps mid-pill; an over-long genre truncates instead. */
-.gd-meta__item[data-fact-id="genre"] {
-  flex: 0 1 auto;
-  white-space: nowrap;
-}
-
-.gd-meta__item[data-fact-id="genre"] .gd-meta__text {
-  max-width: 180px;
-}
-
 .gd-meta__item[data-fact-id="review"] .gd-meta__text {
   color: var(--gd-accent);
   font-weight: 560;
@@ -773,13 +862,13 @@ html[data-form-factor="compact"] .gd-hero__logo { --gd-logo-box: clamp(56px, 12s
   box-shadow: none;
   border-top-right-radius: 0;
   border-bottom-right-radius: 0;
-  padding-right: 22px;
+  padding-right: 18px;
 }
 
 .gd-play-split__more {
-  min-height: 52px;
-  min-width: 46px;
-  padding: 0 14px;
+  min-height: 46px;
+  min-width: 38px;
+  padding: 0 11px;
   box-shadow: none;
   border-top-left-radius: 0;
   border-bottom-left-radius: 0;
@@ -809,14 +898,28 @@ html[data-form-factor="compact"] .gd-hero__logo { --gd-logo-box: clamp(56px, 12s
   background: #23242a;
 }
 
+/* The same glass as the Game info card, so the "…" reads with the Wishlist. */
 .gd-more {
-  min-width: 52px;
+  width: 46px;
+  min-width: 46px;
+  height: 46px;
   padding: 0;
+  border-radius: 50%;
+  border-color: rgba(255, 255, 255, 0.1);
+  background: rgba(14, 15, 20, 0.5);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+}
+
+.gd-more:not(:disabled):hover,
+.gd-more:not(:disabled)[data-nav-focus] {
+  border-color: rgba(255, 255, 255, 0.22);
+  background: rgba(14, 15, 20, 0.5);
 }
 
 .gd-more .icon {
-  width: 20px;
-  height: 20px;
+  width: 17px;
+  height: 17px;
   color: #cbc6d3;
 }
 
@@ -901,23 +1004,11 @@ html[data-form-factor="compact"] .gd-hero__logo { --gd-logo-box: clamp(56px, 12s
   background: rgba(220, 90, 84, 0.14);
 }
 
-/* An unavailable game reads as a calm, legible disabled control rather than a
-   washed-out lavender button: a subtle dark fill with muted-but-readable text,
-   kept at full opacity so it never becomes illegible. */
-.gd-primary-action[data-action="unavailable"] {
-  border-color: var(--gd-line-strong);
-  background: rgba(255, 255, 255, 0.06);
-  box-shadow: none;
-}
-
-.gd-primary-action[data-action="unavailable"]:disabled {
-  opacity: 1;
-}
-
-.gd-primary-action[data-action="unavailable"] .gd-button__label,
-.gd-primary-action[data-action="unavailable"] .icon {
-  color: var(--gd-muted);
-}
+/* An unavailable game reads as a calm, legible answer rather than a dead
+   control: the shell's quiet kind takes the light out of the button
+   (styles.css, `data-kind`), and `.gd-primary-action.play-button:disabled`
+   above keeps its label readable over the art. The glass stays the button's
+   own — this page paints no flat fill over it. */
 
 /* -------------------------------------------------------- hero media rail */
 
@@ -1833,13 +1924,15 @@ html[data-form-factor="compact"] .gd-hero__logo { --gd-logo-box: clamp(56px, 12s
 
 /* The content band rides up into the hero's fading art, as designed — no
    separator hairline between the two. */
-/* Every panel in one grid: three columns, rows that split the leftover height
-   evenly. No negative top margin — the cards used to ride up over the artwork,
-   which in a bounded frame means riding over the hero's own actions. */
+/* Every panel in one grid: three columns, hugging its natural height when
+   there is little information so the hero above pushes everything down to the
+   foot of the viewport, and shrinking to whatever the hero's floor leaves when
+   the panels are full so each overflowing card scrolls on its own. */
 .gd-body {
   position: relative;
   z-index: 1;
   display: grid;
+  flex: 0 1 auto;
   min-height: 0;
   grid-template-columns: minmax(0, 0.95fr) minmax(0, 1.3fr) minmax(0, 1fr);
   grid-auto-rows: minmax(0, 1fr);
@@ -1947,9 +2040,13 @@ html[data-form-factor="compact"] .gd-hero__logo { --gd-logo-box: clamp(56px, 12s
   min-width: 0;
   gap: clamp(12px, 1.5vw, 22px);
   padding: 14px clamp(14px, 1.2vw, 20px);
-  border: 1px solid var(--gd-line);
+  /* The same glass as the media rail, so the cards and the rail read as one. */
+  border: 1px solid rgba(255, 255, 255, 0.1);
   border-radius: 20px;
-  background: var(--gd-card);
+  background: rgba(14, 15, 20, 0.5);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.34);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
 }
 
 /* The hairline dividing Game info from Features inside the shared card. */
@@ -2028,6 +2125,85 @@ html[data-form-factor="compact"] .gd-hero__logo { --gd-logo-box: clamp(56px, 12s
 .gd-info__platform .icon {
   width: 17px;
   height: 17px;
+}
+
+.gd-info__value--compat {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+
+.gd-compat-pills {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.gd-compat-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 999px;
+  color: var(--gd-text);
+  background: rgba(255, 255, 255, 0.06);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.gd-compat-pill__dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.gd-compat-pill--perfect {
+  border-color: rgba(110, 231, 183, 0.34);
+  background: rgba(110, 231, 183, 0.1);
+}
+.gd-compat-pill--perfect .gd-compat-pill__dot {
+  background: #6ee7b7;
+  box-shadow: 0 0 6px rgba(110, 231, 183, 0.55);
+}
+
+.gd-compat-pill--playable {
+  border-color: rgba(125, 196, 255, 0.34);
+  background: rgba(125, 196, 255, 0.1);
+}
+.gd-compat-pill--playable .gd-compat-pill__dot {
+  background: #7dc4ff;
+  box-shadow: 0 0 6px rgba(125, 196, 255, 0.5);
+}
+
+.gd-compat-pill--runs {
+  border-color: rgba(245, 195, 108, 0.34);
+  background: rgba(245, 195, 108, 0.1);
+}
+.gd-compat-pill--runs .gd-compat-pill__dot {
+  background: #f5c36c;
+  box-shadow: 0 0 6px rgba(245, 195, 108, 0.45);
+}
+
+.gd-compat-pill--unplayable {
+  border-color: rgba(244, 138, 138, 0.34);
+  background: rgba(244, 138, 138, 0.1);
+}
+.gd-compat-pill--unplayable .gd-compat-pill__dot {
+  background: #f48a8a;
+  box-shadow: 0 0 6px rgba(244, 138, 138, 0.45);
+}
+
+.gd-compat-meta {
+  color: var(--gd-muted, #b0aeb4);
+  font-size: 11.5px;
+  line-height: 1.3;
 }
 
 /* --------------------------------------------------------------- features */
@@ -2392,32 +2568,14 @@ html[data-form-factor="compact"] .gd-hero__logo { --gd-logo-box: clamp(56px, 12s
   }
 }
 
-/* Only here does a third column stop being readable. Two columns cost a third
-   row, so the hero gives up height to pay for it. */
-@media (max-width: 860px) {
-  .gd-body {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  }
-  /* The topbar is two rows here, and the band's top padding grows with it to
-     136px: a fixed height left the copy less than it needs and the title
-     climbed into the back pill. The band takes its content's height, the clamp
-     as its floor; the panels share what is left, as before. */
-  .gd-hero {
-    height: auto;
-    min-height: clamp(240px, 52svh, 420px);
-  }
-}
-
-/* A short window has no height to spare: the band shrinks first, and it stops
-   reserving room it no longer has — the padding under the actions was sized for
-   cards that used to ride up into it. The threshold covers a 900px window,
-   where the roomy copy is 259px against a 203px box and rides into the back
-   pill. The roomy copy only has room to spare above about 1000px: at 949 it is
-   259px against a 237px row and pushes up into the pill's own row. */
+/* A short window has no height to spare: the band's floor shrinks first, and
+   the stats row drops out because the panels under it already spell out
+   playtime and achievements. Placed before `max-width: 860px` so a window that
+   is both narrow and short still receives the two-column floor below. */
 @media (max-height: 1000px) {
   .gd-hero {
-    height: clamp(300px, 62svh, 620px);
-    padding-bottom: clamp(34px, 6svh, 74px);
+    min-height: clamp(300px, 62svh, 620px);
+    padding-bottom: clamp(16px, 2.4svh, 26px);
   }
 
   .gd-hero__title {
@@ -2425,7 +2583,7 @@ html[data-form-factor="compact"] .gd-hero__logo { --gd-logo-box: clamp(56px, 12s
   }
 
   .gd-hero__copy {
-    gap: 10px;
+    gap: 12px;
   }
 
   /* Played time and achievements are both already spelled out in the panels
@@ -2433,6 +2591,17 @@ html[data-form-factor="compact"] .gd-hero__logo { --gd-logo-box: clamp(56px, 12s
      twice. */
   .gd-hero .gd-stats {
     display: none;
+  }
+}
+
+/* Only here does a third column stop being readable. Two columns cost a third
+   row, so the hero gives up floor height to pay for it. */
+@media (max-width: 860px) {
+  .gd-body {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+  .gd-hero {
+    min-height: clamp(240px, 52svh, 420px);
   }
 }
 
@@ -2499,13 +2668,23 @@ html[data-form-factor="compact"] .gd-hero {
 html[data-form-factor="compact"] .gd-hero { overflow: visible; z-index: 2; }
 html[data-form-factor="compact"] .gd-menu { top: calc(100% + 8px); bottom: auto; }
 html[data-form-factor="compact"] .gd-hero__title { font-size: clamp(22px, 6svh, 30px); }
-html[data-form-factor="compact"] .gd-hero__actions { gap: 10px; }
-html[data-form-factor="compact"] .gd-hero__actions .gd-button {
-  min-height: 44px;
-  padding: 0 18px;
+html[data-form-factor="compact"] .gd-hero__actions { gap: 8px; }
+html[data-form-factor="compact"] .gd-hero__actions .gd-button,
+html[data-form-factor="compact"] .gd-primary-action.play-button {
+  height: 36px;
+  min-height: 36px;
+  padding: 0 14px;
   font-size: 14px;
 }
-html[data-form-factor="compact"] .gd-play-split__more { min-height: 44px; min-width: 44px; padding: 0 10px; }
+html[data-form-factor="compact"] .gd-hero__actions .gd-wishlist,
+html[data-form-factor="compact"] .gd-hero__actions .gd-more {
+  width: 36px;
+  min-width: 36px;
+  height: 36px;
+  min-height: 36px;
+  padding: 0;
+}
+html[data-form-factor="compact"] .gd-play-split__more { min-height: 36px; min-width: 36px; padding: 0 8px; }
 html[data-form-factor="compact"] .gd-body {
   grid-template-columns: minmax(0, 1fr);
   grid-auto-rows: auto;
@@ -2520,6 +2699,28 @@ html[data-form-factor="compact"] .gd-body > * {
 /* A 196px rail pinned to the right edge of a 914px page, over a hero that is
    now 240px tall, is the whole right third of the screen. */
 html[data-form-factor="compact"] .gd-gallery { display: none; }
+
+/* The purchase's price, printed beside its label in the hero's primary action. */
+.gd-button__price {
+  margin-left: 10px;
+  opacity: 0.72;
+  font-variant-numeric: tabular-nums;
+}
+
+/* The repack's install beside the purchase: its bar fills behind the label. */
+.gd-quicky-install {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+}
+
+.gd-quicky-install__fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  z-index: -1;
+  width: 0;
+  background: rgba(255, 255, 255, 0.16);
+}
 
 /* ----------------------------------------------------------- emulator rows */
 

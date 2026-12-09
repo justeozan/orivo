@@ -248,6 +248,66 @@ export interface StoreCuration {
   platforms: StorePlatform[];
 }
 
+export type CompatibilityRating = "perfect" | "playable" | "runs" | "unplayable";
+
+export type CompatibilityMethod =
+  | "native"
+  | "rosetta-2"
+  | "wine"
+  | "crossover"
+  | "parallels"
+  | "ios-app"
+  | "proton"
+  | "nxnative"
+  | "ryujinx"
+  | "citron";
+
+export type CompatibilitySource =
+  | "apple-gaming-wiki"
+  | "protondb"
+  | "switch-emulators"
+  | "platform";
+
+export interface HostMachineProfile {
+  os: "macos" | "windows" | "linux" | "ios" | "android" | "other";
+  arch: string;
+  appleSilicon: boolean;
+  chip?: string | null;
+  chipFamily?: string | null;
+  memoryGb?: number | null;
+  osVersion?: string | null;
+  model?: string | null;
+  label: string;
+}
+
+export interface CompatibilityMethodEntry {
+  method: CompatibilityMethod;
+  rating: CompatibilityRating;
+}
+
+export interface CompatibilityDeviceReport {
+  device: string;
+  method?: string | null;
+  framerate?: string | null;
+  resolution?: string | null;
+  settings?: string | null;
+}
+
+/**
+ * Compatibility verdict evaluated against the user's remembered machine from
+ * AppleGamingWiki (macOS), ProtonDB (Linux), or declared platform support.
+ */
+export interface GameCompatibility {
+  rating: CompatibilityRating;
+  method: CompatibilityMethod;
+  source: CompatibilitySource;
+  sourceLabel: string;
+  machineLabel: string;
+  methods?: CompatibilityMethodEntry[];
+  matchedReport?: CompatibilityDeviceReport | null;
+  wikiPage?: string | null;
+}
+
 export interface GameSummary {
   id: GameId;
   title: string;
@@ -295,6 +355,11 @@ export interface GameSummary {
    * Absent when there is none: the Store ranks on it and never invents one.
    */
   criticScore?: number;
+  /**
+   * Compatibility verdict for the user's remembered computer, when known.
+   * Absent when no source has answered yet or the game is untested.
+   */
+  compatibility?: GameCompatibility | null;
 }
 
 export interface GameDetailView extends GameSummary {
@@ -332,7 +397,24 @@ export interface GameDetailView extends GameSummary {
     | "configure-wine"
     | "locate"
     | "view-offer"
+    | "open-plugin-page"
     | "unavailable";
+  /**
+   * Set only for a game a plugin's Store tab lists, which the library does not
+   * own: the tab's name and the plugin's own quote. Absent for every other game.
+   */
+  pluginOffer?: PluginOffer | null;
+}
+
+/** A plugin's game as its Store tab presents it. The page opens in the browser. */
+export interface PluginOffer {
+  /** The plugin's Store tab name: the only shop name Orivo has for it. */
+  label: string;
+  price: {
+    currency: string;
+    amountMinor: number;
+    regularAmountMinor: number | null;
+  } | null;
 }
 
 /**

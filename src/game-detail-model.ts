@@ -6,18 +6,22 @@ import type {
   GameMediaView,
   GameSummary,
   PageRestoreState,
+  PluginOffer,
   StoreOffer,
+  StoreProvider,
   WallpaperCandidateView,
   WallpaperCategory,
   WallpaperSearchPhase,
   WallpaperSearchView,
 } from "./contracts";
 import { currentLanguage, t } from "./i18n";
+import { normalizeGameCompatibility } from "./compatibility";
 import { WALLPAPER_CATEGORIES } from "./contracts";
 import { displayTitle } from "./game-title";
 import { backgroundMedia } from "./media-role";
 import type { IconName } from "./icons";
 import { playportTakes } from "./playport";
+import { formatMinorPrice, formatPrice, isOfferStale, offerCaption } from "./store-model";
 
 /* -------------------------------------------------------------------------- */
 /* Types                                                                       */
@@ -237,13 +241,23 @@ export interface PrimaryActionDescriptor {
    */
   kind: GameDetailPrimaryAction | "store-choices";
   label: string;
+  /** What the shop asks, printed inside the button beside its label. */
+  price?: string;
   /**
    * 0-100 while a download runs. The button fills to this, which is why the
    * status row no longer repeats the number as a chip.
    */
   progress?: number | null;
   icon: IconName;
-  intent: "play" | "navigate" | "open-offer" | "install-epic" | "store-choices" | "locate" | "none";
+  intent:
+    | "play"
+    | "navigate"
+    | "open-offer"
+    | "open-plugin-page"
+    | "install-epic"
+    | "store-choices"
+    | "locate"
+    | "none";
   route: AppRoute | null;
   offerId: string | null;
   disabled: boolean;
@@ -298,7 +312,27 @@ const PRIMARY_ACTIONS: readonly GameDetailPrimaryAction[] = [
   "configure-wine",
   "locate",
   "view-offer",
+  "open-plugin-page",
   "unavailable",
+];
+/**
+ * Every shop the Store names, so a game's page names a shop as its card does.
+ * A provider missing here would be shown as Steam, which is a lie.
+ */
+const STORE_PROVIDERS: readonly StoreProvider[] = [
+  "steam",
+  "instant-gaming",
+  "epic",
+  "gog",
+  "humble",
+  "fanatical",
+  "green-man-gaming",
+  "ubisoft",
+  "microsoft",
+  "playstation",
+  "nintendo",
+  "apple",
+  "google-play",
 ];
 const HOST_PLATFORMS: readonly GameDetailView["hostPlatform"][] = [
   "windows",
@@ -555,6 +589,10 @@ function normaliseSummary(value: unknown): GameSummary | null {
     (platform): platform is GameSummary["supportedPlatforms"][number] =>
       ["windows", "macos", "linux", "ios", "android"].includes(platform),
   );
+  const availablePlatforms = stringList(value.availablePlatforms).filter(
+    (platform): platform is NonNullable<GameSummary["availablePlatforms"]>[number] =>
+      ["pc", "playstation", "xbox", "switch", "emulators"].includes(platform),
+  );
   return {
     id,
     title: displayTitle(text(value.title, t("detail.fallback.untitledGame"))),
@@ -584,6 +622,7 @@ function normaliseSummary(value: unknown): GameSummary | null {
     genres: visibleLabels(stringList(value.genres)),
     tags: visibleLabels(stringList(value.tags)),
     supportedPlatforms: platforms,
+    ...(availablePlatforms.length > 0 ? { availablePlatforms } : {}),
     owned: value.owned === true,
     launchable: value.launchable === true,
     wishlisted: value.wishlisted === true,
@@ -591,6 +630,7 @@ function normaliseSummary(value: unknown): GameSummary | null {
     lastPlayedAt: optionalText(value.lastPlayedAt),
     recommendationReasons: stringList(value.recommendationReasons),
     offers: normaliseOffers(value.offers),
+    compatibility: normalizeGameCompatibility(value.compatibility),
   };
 }
 
@@ -604,18 +644,7 @@ function normaliseOffers(value: unknown): StoreOffer[] {
     offers.push({
       id,
       gameId: text(entry.gameId),
-      provider: oneOf(
-        entry.provider,
-        [
-          "steam",
-          "ubisoft",
-          "microsoft",
-          "apple",
-          "google-play",
-          "instant-gaming",
-        ] as const,
-        "steam",
-      ),
+      provider: oneOf(entry.provider, STORE_PROVIDERS, "steam"),
       providerLabel: text(entry.providerLabel, t("detail.fallback.store")),
       priceMinor:
         typeof entry.priceMinor === "number" &&
@@ -687,6 +716,38 @@ function normaliseActivity(value: unknown): GameDetailActivityEntry[] {
  * become empty rather than throwing, which is what "partial sections" means
  * for this page.
  */
+function normalisePluginOffer(value: unknown): PluginOffer | null {
+  if (!isRecord(value)) return null;
+  const label = text(value.label);
+  if (!label) return null;
+  const price = isRecord(value.price) ? value.price : null;
+  const currency = price ? optionalText(price.currency) : null;
+  // A missing amount stays missing: 0 would read as "Free".
+  const amountMinor =
+    price &&
+    typeof price.amountMinor === "number" &&
+    Number.isFinite(price.amountMinor) &&
+    price.amountMinor >= 0
+      ? Math.floor(price.amountMinor)
+      : null;
+  return {
+    label,
+    price:
+      amountMinor !== null && currency
+        ? {
+            currency,
+            amountMinor,
+            regularAmountMinor:
+              price &&
+              typeof price.regularAmountMinor === "number" &&
+              Number.isFinite(price.regularAmountMinor)
+                ? price.regularAmountMinor
+                : null,
+          }
+        : null,
+  };
+}
+
 export function normaliseGameDetail(
   value: unknown,
 ): GameDetailViewModel | null {
@@ -720,6 +781,7 @@ export function normaliseGameDetail(
     ),
     hostPlatform: oneOf(value.hostPlatform, HOST_PLATFORMS, "other"),
     primaryAction: oneOf(value.primaryAction, PRIMARY_ACTIONS, "unavailable"),
+    pluginOffer: normalisePluginOffer(value.pluginOffer),
   };
   const friends = normaliseFriends(value.friends);
   if (friends.length > 0) detail.friends = friends;
@@ -840,12 +902,16 @@ export function isOfferUsable(offer: StoreOffer): boolean {
  * Picks the offer a primary action should open. Deliberately independent from
  * the Store page so this page keeps working when Store internals change.
  */
-export function selectActionOffer(
-  detail: GameDetailView | null,
+/**
+ * The offers in the order a shopper should weigh them: the preferred shop first,
+ * then the ones still on sale, the freshest, the cheapest. A price nobody could
+ * verify sorts after every price that was.
+ */
+function rankOffers(
+  offers: readonly StoreOffer[],
   preferred?: StoreOffer["provider"],
-): StoreOffer | null {
-  if (!detail || detail.offers.length === 0) return null;
-  const ranked = [...detail.offers].sort((left, right) => {
+): StoreOffer[] {
+  return [...offers].sort((left, right) => {
     if (preferred) {
       const preference =
         Number(right.provider === preferred) -
@@ -860,7 +926,72 @@ export function selectActionOffer(
     if (right.priceMinor === null) return -1;
     return left.priceMinor - right.priceMinor;
   });
-  return ranked[0] ?? null;
+}
+
+export function selectActionOffer(
+  detail: GameDetailView | null,
+  preferred?: StoreOffer["provider"],
+): StoreOffer | null {
+  if (!detail || detail.offers.length === 0) return null;
+  return rankOffers(detail.offers, preferred)[0] ?? null;
+}
+
+/** One shop's offer as a purchase the shopper can make on its own. */
+export interface OfferRow {
+  offerId: string;
+  /** The shop's name, printed on its button. */
+  label: string;
+  /** Which shop it is: the button takes that shop's colour. */
+  provider: StoreOffer["provider"];
+  /** The price; "—" when no price was verified, "Unavailable" for a shop that no longer sells. */
+  price: string;
+  /** Where the price came from and how fresh it is: the tooltip and the accessible description. */
+  hint: string;
+  /** A price read some time ago: printed dimmed, never as if it were fresh. */
+  stale: boolean;
+  disabled: boolean;
+  /** The first usable row in ranking order: where the keys land. */
+  best: boolean;
+}
+
+/** What a price slot shows when no price was verified. The hint says so in words. */
+const NO_PRICE = "—";
+
+/**
+ * The name a shop's button prints. The store's own labels are legal names
+ * ("Microsoft/Xbox", "PlayStation Store") that do not fit a pill; these are the
+ * names people say. Brand names are not translated, so they live here.
+ */
+const SHOP_BUTTON_NAMES: Partial<Record<StoreOffer["provider"], string>> = {
+  microsoft: "Xbox",
+  playstation: "PlayStation",
+  nintendo: "Switch",
+  epic: "Epic Games",
+  humble: "Humble",
+};
+
+/**
+ * Every shop that sells a store game, one row each. Nothing is left out or
+ * folded away: a shopper who wants GOG over the cheaper Steam gets GOG.
+ */
+export function offerRows(detail: GameDetailView | null): OfferRow[] {
+  if (!detail || detail.offers.length === 0) return [];
+  return rankOffers(detail.offers).map((offer, index) => {
+    const usable = isOfferUsable(offer);
+    return {
+      offerId: offer.id,
+      label: SHOP_BUTTON_NAMES[offer.provider] ?? offer.providerLabel,
+      provider: offer.provider,
+      price: !usable
+        ? t("detail.action.unavailable")
+        : formatPrice(offer) || NO_PRICE,
+      hint: offerCaption(offer),
+      // A missing price is not stale: there is no reading to have gone old.
+      stale: usable && offer.priceMinor !== null && isOfferStale(offer),
+      disabled: !usable,
+      best: index === 0 && usable,
+    };
+  });
 }
 
 function desktopPlatformsOf(
@@ -1067,18 +1198,40 @@ export function resolvePrimaryAction(
         hint: t("detail.action.wineHint"),
       };
     case "view-offer": {
+      // The purchase: the shop it opens, what it asks there, and how fresh that
+      // price is. A price Orivo could not verify is said so, never implied.
       const offer = selectActionOffer(detail);
+      const usable = offer !== null && isOfferUsable(offer);
       return {
         ...base,
         kind: "view-offer",
-        label: t("detail.action.viewOffer"),
+        label: offer
+          ? t("store.detail.buy", { provider: offer.providerLabel })
+          : t("detail.action.viewOffer"),
+        price: formatPrice(offer) || undefined,
         icon: "store",
-        intent: offer ? "open-offer" : "none",
-        offerId: offer?.id ?? null,
-        disabled: !offer,
-        hint: offer
-          ? t("detail.action.offerOpens", { provider: offer.providerLabel })
-          : t("detail.action.noOffer"),
+        intent: usable ? "open-offer" : "none",
+        offerId: usable && offer ? offer.id : null,
+        disabled: !usable,
+        hint: offer ? offerCaption(offer) : t("detail.action.noOffer"),
+      };
+    }
+    case "open-plugin-page": {
+      // A plugin's Store tab sells the game on its own page. The plugin quotes
+      // the price, and Orivo cannot verify it, so the hint says where it came from.
+      const plugin = detail.pluginOffer ?? null;
+      const price = plugin?.price ?? null;
+      return {
+        ...base,
+        kind: "open-plugin-page",
+        label: t("store.detail.buy", { provider: plugin?.label ?? t("detail.fallback.store") }),
+        price: price ? formatMinorPrice(price.amountMinor, price.currency) || undefined : undefined,
+        icon: "store",
+        intent: "open-plugin-page",
+        disabled: false,
+        hint: price
+          ? t("detail.action.pluginPriceHint", { provider: plugin?.label ?? "" })
+          : t("detail.action.pluginOpenHint", { provider: plugin?.label ?? "" }),
       };
     }
     case "unavailable":
@@ -1132,10 +1285,24 @@ export function hasFeaturesContent(
   return Boolean(detail && detail.features.length > 0);
 }
 
+/**
+ * Achievements and the activity feed record what the account has done with a
+ * game it owns. A store game has no such record, so its page leaves both out.
+ */
+export function showsLibrarySections(
+  detail: GameDetailViewModel | null,
+): boolean {
+  return detail?.owned === true;
+}
+
 export function hasAchievementsContent(
   detail: GameDetailViewModel | null,
 ): boolean {
-  return Boolean(detail?.achievements && detail.achievements.total > 0);
+  return Boolean(
+    showsLibrarySections(detail) &&
+      detail?.achievements &&
+      detail.achievements.total > 0,
+  );
 }
 
 export function hasFriendsContent(detail: GameDetailViewModel | null): boolean {
@@ -1145,7 +1312,11 @@ export function hasFriendsContent(detail: GameDetailViewModel | null): boolean {
 export function hasActivityContent(
   detail: GameDetailViewModel | null,
 ): boolean {
-  return Array.isArray(detail?.activity) && detail.activity.length > 0;
+  return (
+    showsLibrarySections(detail) &&
+    Array.isArray(detail?.activity) &&
+    detail.activity.length > 0
+  );
 }
 
 export function hasRelatedContent(detail: GameDetailViewModel | null): boolean {
@@ -1362,15 +1533,9 @@ export function platformLabels(detail: GameDetailView | null): string[] {
   return detail.supportedPlatforms.map((platform) => names[platform]);
 }
 
-/** A genre string trimmed to its final word, e.g. "Action RPG" → "RPG". */
-export function shortGenre(genre: string): string {
-  const parts = genre.trim().split(/\s+/);
-  return parts.length > 1 ? parts[parts.length - 1] : genre.trim();
-}
-
 /**
  * The dot-separated metadata row directly under the title, matching the design
- * reference: studio · year · genre · ★ rating · 👍 review score.
+ * reference: studio · year · ★ rating · 👍 review score.
  */
 export function buildMetaFacts(
   detail: GameDetailViewModel | null,
@@ -1381,9 +1546,6 @@ export function buildMetaFacts(
     facts.push({ id: "developer", icon: null, text: detail.developer });
   const year = releaseYear(detail.releaseDate);
   if (year) facts.push({ id: "year", icon: "clock", text: year });
-  if (detail.genres.length > 0) {
-    facts.push({ id: "genre", icon: null, text: shortGenre(detail.genres[0]) });
-  }
   if (typeof detail.rating === "number" && detail.rating > 0) {
     facts.push({
       id: "rating",
@@ -1453,7 +1615,7 @@ export function buildStatFacts(
   }
   const progress = formatAchievementProgress(detail.achievements);
   const counts = detail.achievements;
-  if (progress && counts) {
+  if (progress && counts && showsLibrarySections(detail)) {
     facts.push({
       id: "achievements",
       icon: "trophy",

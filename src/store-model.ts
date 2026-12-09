@@ -480,22 +480,41 @@ export function selectBestOffer(game: GameSummary, currency = displayCurrency())
   );
 }
 
+/**
+ * Under the price: the shop, and how fresh the reading is. A price older than
+ * a day is still shown — with the day it was read, so the shopper knows how
+ * fresh it is instead of being told a number Orivo cannot vouch for today.
+ */
+export function offerCaption(offer: StoreOffer): string {
+  const provider = offer.providerLabel;
+  if (offer.priceMinor === null) return t("store.offer.unverified", { provider });
+  if (!isOfferStale(offer)) return `${provider} · ${t("store.offer.verifiedToday")}`;
+  const day = offerVerifiedOn(offer);
+  return day ? `${provider} · ${t("store.offer.readOn", { day })}` : `${provider} · ${t("store.offer.recheck")}`;
+}
+
 export function formatPrice(offer: StoreOffer | null): string {
-  if (!offer || offer.priceMinor === null) return "";
+  if (!offer) return "";
+  return formatMinorPrice(offer.priceMinor, offer.currency);
+}
+
+/** A price in minor units as the shopper reads it; "" when it cannot be said. */
+export function formatMinorPrice(priceMinor: number | null, currency: string | null): string {
+  if (priceMinor === null) return "";
   // Free needs no currency to be true, so it is answered before one is required.
-  if (offer.priceMinor === 0) return t("store.free");
-  if (!offer.currency) return "";
-  const fractionDigits = ["JPY", "KRW"].includes(offer.currency.toUpperCase()) ? 0 : 2;
-  const amount = offer.priceMinor / 10 ** fractionDigits;
+  if (priceMinor === 0) return t("store.free");
+  if (!currency) return "";
+  const fractionDigits = ["JPY", "KRW"].includes(currency.toUpperCase()) ? 0 : 2;
+  const amount = priceMinor / 10 ** fractionDigits;
   try {
     return new Intl.NumberFormat("fr-FR", {
       style: "currency",
-      currency: offer.currency,
+      currency,
       minimumFractionDigits: fractionDigits,
       maximumFractionDigits: fractionDigits,
     }).format(amount);
   } catch {
-    return `${amount} ${offer.currency}`;
+    return `${amount} ${currency}`;
   }
 }
 
