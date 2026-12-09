@@ -5,6 +5,7 @@ mod about;
 mod android_games;
 mod artwork_backfill;
 mod catalog;
+mod compatibility;
 mod console_runner;
 mod console_saf;
 mod crash_reporting;
@@ -1304,6 +1305,8 @@ pub fn run() {
             store::browse_store_games,
             store::refresh_store_sources,
             store::open_store_offer,
+            compatibility::get_host_machine,
+            compatibility::fetch_game_compatibility,
             game_media::select_game_media,
             game_media::export_game_media,
             game_media::import_game_media,
@@ -1411,9 +1414,36 @@ fn get_game_detail(
     detail: State<'_, Arc<GameDetailService>>,
     plugin_tabs: State<'_, Arc<plugin_store_tabs::PluginStoreTabs>>,
 ) -> Result<Option<GameDetailView>, String> {
-    let owned = game_detail::get_game_detail(detail.inner(), game_id.clone())
+    let mut owned = game_detail::get_game_detail(detail.inner(), game_id.clone())
         .map_err(game_detail_message)?;
-    if owned.is_some() {
+    if let Some(view) = owned.as_mut() {
+        if let Ok(dir) = app.path().app_data_dir() {
+            let platforms: Vec<&str> = view
+                .summary
+                .supported_platforms
+                .iter()
+                .map(|p| match p {
+                    game_detail::PlatformView::Windows => "windows",
+                    game_detail::PlatformView::Macos => "macos",
+                    game_detail::PlatformView::Linux => "linux",
+                    game_detail::PlatformView::Ios => "ios",
+                    game_detail::PlatformView::Android => "android",
+                })
+                .collect();
+            let available: Vec<&str> = view
+                .summary
+                .available_platforms
+                .iter()
+                .map(String::as_str)
+                .collect();
+            view.summary.compatibility = compatibility::cached_compatibility_for(
+                &dir,
+                &view.summary.id,
+                &view.summary.title,
+                &platforms,
+                &available,
+            );
+        }
         return Ok(owned);
     }
     // Not in the library: the Store lists the game, or a plugin's Store tab
@@ -1424,7 +1454,21 @@ fn get_game_detail(
         .map_err(game_detail_message)?;
     match store::store_game_detail(&app, &game_id, wishlisted)? {
         Some(view) => Ok(Some(view)),
-        None => Ok(plugin_tabs.game_detail(&game_id, wishlisted)),
+        None => {
+            let mut plugin_view = plugin_tabs.game_detail(&game_id, wishlisted);
+            if let Some(view) = plugin_view.as_mut()
+                && let Ok(dir) = app.path().app_data_dir()
+            {
+                view.summary.compatibility = compatibility::cached_compatibility_for(
+                    &dir,
+                    &view.summary.id,
+                    &view.summary.title,
+                    &[],
+                    &[],
+                );
+            }
+            Ok(plugin_view)
+        }
     }
 }
 

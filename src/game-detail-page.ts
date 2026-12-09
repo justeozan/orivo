@@ -6,6 +6,7 @@ import { WALLPAPER_CATEGORIES } from "./contracts";
 import type {
   AppRoute,
   EpicInstallStatus,
+  GameCompatibility,
   GameDetailView,
   GameId,
   GameMediaKind,
@@ -14,6 +15,13 @@ import type {
   WallpaperCategory,
   WallpaperSearchView,
 } from "./contracts";
+import {
+  fetchGamesCompatibility,
+  formatCompatibilityBadge,
+  formatCompatibilityMeta,
+  formatCompatibilityMethodBadge,
+  formatCompatibilityTooltip,
+} from "./compatibility";
 import { icon } from "./icons";
 import { t } from "./i18n";
 import { sourceBadge } from "./source-model";
@@ -156,6 +164,14 @@ export interface GameDetailPageClient {
     role: WallpaperRole,
     signal: AbortSignal,
   ): Promise<void>;
+  /**
+   * Compatibility verdict for this game against the user's remembered
+   * computer (AppleGamingWiki on macOS, ProtonDB on Linux).
+   */
+  getCompatibility?(
+    detail: GameDetailViewModel,
+    signal: AbortSignal,
+  ): Promise<GameCompatibility | null>;
 }
 
 /**
@@ -454,6 +470,20 @@ export function createDefaultGameDetailPageClient(): GameDetailPageClient {
         signal,
       );
     },
+    async getCompatibility(detail, signal) {
+      const results = await fetchGamesCompatibility(
+        [
+          {
+            id: detail.id,
+            title: detail.title,
+            supportedPlatforms: detail.supportedPlatforms,
+            availablePlatforms: detail.availablePlatforms,
+          },
+        ],
+        signal,
+      );
+      return results[detail.id] ?? null;
+    },
   };
 }
 
@@ -571,6 +601,9 @@ export function createGameDetailPage(options: GameDetailPageOptions): AppPage {
   let storeMedia: StoreMediaView = { screenshots: [], movies: [] };
   /** The game `storeMedia` was requested for, so a reload does not re-ask. */
   let storeMediaGameId: string | null = null;
+  /** Compatibility fetched asynchronously after first paint, when not yet cached. */
+  let resolvedCompatibility: GameCompatibility | null = null;
+  let compatibilityGameId: string | null = null;
   /** The rail tile shown in the hero; null lets the slideshow run. */
   let storeSelection: {
     kind: "movie" | "screenshot";
@@ -703,7 +736,10 @@ export function createGameDetailPage(options: GameDetailPageOptions): AppPage {
         detail = withSampleSocialData(detail);
       dispatch({ type: "detail-loaded", requestId, detail });
       // After the first paint and not awaited: the page never waits on Steam.
-      if (detail) void loadStoreMedia(context, gameId);
+      if (detail) {
+        void loadStoreMedia(context, gameId);
+        void loadCompatibility(context, detail);
+      }
     } catch (error) {
       if (!isFresh(context, gameId)) return;
       const message = requestErrorMessage(
@@ -745,6 +781,31 @@ export function createGameDetailPage(options: GameDetailPageOptions): AppPage {
     } catch {
       // The rail is optional. Forget the attempt so the next load tries again.
       if (storeMediaGameId === gameId) storeMediaGameId = null;
+    }
+  };
+
+  const loadCompatibility = async (
+    context: PageActivation,
+    detail: GameDetailViewModel,
+  ): Promise<void> => {
+    if (!client.getCompatibility) return;
+    if (compatibilityGameId === detail.id) return;
+    if (detail.compatibility && detail.compatibility.source !== "platform") {
+      compatibilityGameId = detail.id;
+      resolvedCompatibility = detail.compatibility;
+      return;
+    }
+    compatibilityGameId = detail.id;
+    try {
+      const compat = await client.getCompatibility(detail, context.signal);
+      if (!isFresh(context, detail.id)) return;
+      if (compat) {
+        resolvedCompatibility = compat;
+        render();
+      }
+    } catch {
+      // Compatibility lookup is optional; allow retry on the next activation.
+      if (compatibilityGameId === detail.id) compatibilityGameId = null;
     }
   };
 
@@ -1579,7 +1640,7 @@ export function createGameDetailPage(options: GameDetailPageOptions): AppPage {
     );
     const aura = element("span", "play-button__aura");
     aura.setAttribute("aria-hidden", "true");
-    aura.append(element("i"), element("i"), element("i"));
+    aura.append(element("i", ""), element("i", ""), element("i", ""));
     button.append(aura);
     // The fill sits under the label rather than replacing it, so the button
     // stays a button — same size, same position — while it doubles as the bar.
@@ -1631,12 +1692,11 @@ export function createGameDetailPage(options: GameDetailPageOptions): AppPage {
   /**
    * A store game is bought from whichever shop the shopper picks, so every shop
    * that sells it gets its own button, coloured by that shop, with its price.
-   * Two to a row at most; nothing is folded behind a menu.
+   * Returned flat so every pill shares the actions row's left-aligned wrap flow
+   * alongside Quicky, Favourite and More.
    */
-  const renderOfferRows = (detail: GameDetailViewModel): HTMLElement => {
-    const group = element("div", "gd-offers");
-    group.setAttribute("role", "group");
-    group.setAttribute("aria-label", t("detail.offers.label"));
+  const renderOfferButtons = (detail: GameDetailViewModel): HTMLElement[] => {
+    const buttons: HTMLElement[] = [];
     for (const row of offerRows(detail)) {
       const button = element("button", "gd-button gd-offer");
       button.type = "button";
@@ -1667,9 +1727,9 @@ export function createGameDetailPage(options: GameDetailPageOptions): AppPage {
         );
       }
       button.addEventListener("click", () => void openOfferRow(row.offerId));
-      group.append(button);
+      buttons.push(button);
     }
-    return group;
+    return buttons;
   };
 
   /** One shop's page, the shopper's own pick: never the best offer by default. */
@@ -2585,11 +2645,12 @@ export function createGameDetailPage(options: GameDetailPageOptions): AppPage {
     // and printing it twice cost the hero the height its actions needed.
     const actions = element("div", "gd-hero__actions");
     const quickyInstall = renderQuickyInstall(detail);
-    // A store game's band is shops first; the shops keep the house button's size.
+    // A store game's band is shops first; every pill (Play / shops, Quicky,
+    // Favourite, More) shares one left-aligned flex row that wraps cleanly.
     const shops = detail.primaryAction === "view-offer";
     actions.append(
       ...(shops
-        ? [renderOfferRows(detail)]
+        ? renderOfferButtons(detail)
         : [renderPrimaryActionGroup(detail)]),
       ...(quickyInstall ? [quickyInstall] : []),
       renderFavouriteButton(detail),
@@ -2679,6 +2740,49 @@ export function createGameDetailPage(options: GameDetailPageOptions): AppPage {
         const glyph = iconElement(platformIcon(platform), "gd-info__platform");
         glyph.setAttribute("title", platformLabels(detail).join(", "));
         value.append(glyph);
+      }
+      list.append(value);
+    }
+    const compat =
+      (compatibilityGameId === detail.id ? resolvedCompatibility : null) ??
+      detail.compatibility ??
+      null;
+    if (compat) {
+      list.append(element("dt", "gd-info__term", t("detail.info.compatibility")));
+      const value = element("dd", "gd-info__value gd-info__value--compat");
+      const tooltip = formatCompatibilityTooltip(compat);
+      const entries =
+        compat.source === "switch-emulators" && compat.methods && compat.methods.length > 0
+          ? compat.methods
+          : [{ method: compat.method, rating: compat.rating }];
+      const pillsWrap = element("span", "gd-compat-pills");
+      for (const entry of entries) {
+        const pill = element(
+          "span",
+          `gd-compat-pill gd-compat-pill--${entry.rating}`,
+        );
+        pill.dataset.compatRating = entry.rating;
+        pill.dataset.compatMethod = entry.method;
+        const label =
+          compat.source === "switch-emulators"
+            ? formatCompatibilityMethodBadge(entry.rating, entry.method)
+            : formatCompatibilityBadge(compat);
+        pill.title = tooltip;
+        pill.setAttribute(
+          "aria-label",
+          t("compat.aria", { summary: entries.length > 1 ? label : tooltip }),
+        );
+        const dot = element("span", "gd-compat-pill__dot");
+        dot.setAttribute("aria-hidden", "true");
+        pill.append(dot, element("span", "gd-compat-pill__label", label));
+        pillsWrap.append(pill);
+      }
+      value.append(pillsWrap);
+      const meta = formatCompatibilityMeta(compat);
+      if (meta) {
+        const metaNode = element("span", "gd-compat-meta", meta);
+        metaNode.title = tooltip;
+        value.append(metaNode);
       }
       list.append(value);
     }
@@ -3125,6 +3229,10 @@ export function createGameDetailPage(options: GameDetailPageOptions): AppPage {
         storeMedia = { screenshots: [], movies: [] };
         storeMediaGameId = null;
         storeSelection = null;
+      }
+      if (compatibilityGameId !== gameId) {
+        resolvedCompatibility = null;
+        compatibilityGameId = null;
       }
       dispatch({
         type: "activate",

@@ -250,7 +250,11 @@ impl PreferencesService {
     }
 
     fn derived_cache_targets(&self) -> Vec<PathBuf> {
-        let mut targets = vec![self.app_data_dir.join(STORE_CACHE_FILE)];
+        let mut targets = vec![
+            self.app_data_dir.join(STORE_CACHE_FILE),
+            self.app_data_dir
+                .join(crate::compatibility::COMPATIBILITY_CACHE_FILE),
+        ];
         targets.extend(
             LEGACY_STORE_CACHE_FILES
                 .iter()

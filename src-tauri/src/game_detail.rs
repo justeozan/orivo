@@ -314,6 +314,8 @@ pub struct GameSummaryView {
     pub genres: Vec<String>,
     pub tags: Vec<String>,
     pub supported_platforms: Vec<PlatformView>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub available_platforms: Vec<String>,
     pub owned: bool,
     pub launchable: bool,
     pub wishlisted: bool,
@@ -321,6 +323,8 @@ pub struct GameSummaryView {
     pub last_played_at: Option<String>,
     pub recommendation_reasons: Vec<String>,
     pub offers: Vec<StoreOfferView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compatibility: Option<crate::compatibility::GameCompatibilityView>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1033,6 +1037,24 @@ fn project_catalog_game(
         .or_else(|| media_source_url(game.artwork_path.as_deref(), cache_dir))
         .unwrap_or_else(|| hero_url.clone());
 
+    let mut available_platforms = Vec::new();
+    let is_switch_library_game = std::iter::once(&game.launch_target)
+        .chain(game.alternate_launch_targets.iter())
+        .any(|target| {
+            matches!(
+                target,
+                LaunchTarget::Runner { runner_id, .. }
+                    if runner_id == crate::catalog::RYUJINX_RUNNER_ID
+            )
+        })
+        || game
+            .metadata
+            .as_deref()
+            .is_some_and(|meta| meta.starts_with("Nintendo Switch"));
+    if is_switch_library_game {
+        available_platforms.push("switch".to_owned());
+    }
+
     GameDetailRecord {
         summary: GameSummaryView {
             id: game.id.clone(),
@@ -1045,6 +1067,7 @@ fn project_catalog_game(
             genres,
             tags: Vec::new(),
             supported_platforms,
+            available_platforms,
             owned: !matches!(source, GameSourceView::Store | GameSourceView::Showcase),
             launchable,
             wishlisted: false,
@@ -1052,6 +1075,7 @@ fn project_catalog_game(
             last_played_at: game.last_played_at.clone(),
             recommendation_reasons: Vec::new(),
             offers: Vec::new(),
+            compatibility: None,
         },
         about: description,
         // The connector's key first, then the bare one an earlier catalog may
@@ -1774,6 +1798,7 @@ mod tests {
                 genres: vec!["Adventure".into()],
                 tags: Vec::new(),
                 supported_platforms: vec![PlatformView::Macos],
+                available_platforms: Vec::new(),
                 owned,
                 launchable: action == PrimaryAction::Play,
                 wishlisted: false,
@@ -1781,6 +1806,7 @@ mod tests {
                 last_played_at: None,
                 recommendation_reasons: Vec::new(),
                 offers: Vec::new(),
+                compatibility: None,
             },
             about: "About".into(),
             developer: None,

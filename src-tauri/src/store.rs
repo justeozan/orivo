@@ -501,6 +501,10 @@ pub struct GameSummary {
     /// The critics' aggregate as published (0–100); absent when none exists.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub critic_score: Option<u8>,
+    /// Compatibility for this user's remembered machine, from AppleGamingWiki,
+    /// ProtonDB, or declared platform support when cached.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compatibility: Option<crate::compatibility::GameCompatibilityView>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -688,6 +692,7 @@ impl CachedGame {
             exclusive_to: self.exclusive_to,
             gallery: self.gallery.clone(),
             critic_score: self.critic_score,
+            compatibility: None,
         }
     }
 
@@ -2997,7 +3002,8 @@ fn store_home(
         document.provider_statuses
     };
     let profile = LibraryProfile::from_played(&read_played_games(app_data_dir));
-    let (games, mode, heading) = recommend(&games, &profile, now_ms);
+    let (mut games, mode, heading) = recommend(&games, &profile, now_ms);
+    attach_cached_compatibility(&mut games, app_data_dir);
     StoreHomeView {
         games,
         provider_statuses: statuses.iter().map(CachedProviderStatus::to_dto).collect(),
@@ -3044,12 +3050,29 @@ pub(crate) fn store_game_detail(
 ) -> Result<Option<GameDetailView>, String> {
     let directory = app_data_dir(app)?;
     let games = catalogue_of(StoreCache::new(&directory).read().games);
-    Ok(detail_of_listed_game(
-        &games,
-        game_id,
-        wishlisted,
-        now_epoch_ms(),
-    ))
+    let mut detail = detail_of_listed_game(&games, game_id, wishlisted, now_epoch_ms());
+    if let Some(view) = detail.as_mut() {
+        let platforms: Vec<&str> = view
+            .summary
+            .supported_platforms
+            .iter()
+            .map(platform_view_slug)
+            .collect();
+        let available: Vec<&str> = view
+            .summary
+            .available_platforms
+            .iter()
+            .map(String::as_str)
+            .collect();
+        view.summary.compatibility = crate::compatibility::cached_compatibility_for(
+            &directory,
+            &view.summary.id,
+            &view.summary.title,
+            &platforms,
+            &available,
+        );
+    }
+    Ok(detail)
 }
 
 /// Whether the Store lists this game, which is what lets a wishlist change
@@ -3091,6 +3114,11 @@ fn detail_of_listed_game(
                 .into_iter()
                 .map(platform_view)
                 .collect(),
+            available_platforms: summary
+                .available_platforms
+                .into_iter()
+                .map(|platform| store_platform_slug(platform).to_string())
+                .collect(),
             owned: false,
             launchable: false,
             wishlisted,
@@ -3098,6 +3126,7 @@ fn detail_of_listed_game(
             last_played_at: None,
             recommendation_reasons: Vec::new(),
             offers: summary.offers,
+            compatibility: summary.compatibility,
         },
         about: String::new(),
         developer: None,
@@ -3126,6 +3155,60 @@ fn platform_view(platform: GamePlatform) -> PlatformView {
     }
 }
 
+fn game_platform_slug(platform: GamePlatform) -> &'static str {
+    match platform {
+        GamePlatform::Windows => "windows",
+        GamePlatform::Macos => "macos",
+        GamePlatform::Linux => "linux",
+        GamePlatform::Ios => "ios",
+        GamePlatform::Android => "android",
+    }
+}
+
+fn platform_view_slug(platform: &PlatformView) -> &'static str {
+    match platform {
+        PlatformView::Windows => "windows",
+        PlatformView::Macos => "macos",
+        PlatformView::Linux => "linux",
+        PlatformView::Ios => "ios",
+        PlatformView::Android => "android",
+    }
+}
+
+fn store_platform_slug(platform: StorePlatformId) -> &'static str {
+    match platform {
+        StorePlatformId::Pc => "pc",
+        StorePlatformId::PlayStation => "playstation",
+        StorePlatformId::Xbox => "xbox",
+        StorePlatformId::Switch => "switch",
+        StorePlatformId::Emulators => "emulators",
+    }
+}
+
+fn attach_cached_compatibility(games: &mut [GameSummary], app_data_dir: &Path) {
+    if games.is_empty() {
+        return;
+    }
+    let machine = crate::compatibility::remembered_machine(app_data_dir);
+    let cache = crate::compatibility::CompatibilityCache::load(app_data_dir);
+    for game in games {
+        let platforms: Vec<&str> = game
+            .supported_platforms
+            .iter()
+            .copied()
+            .map(game_platform_slug)
+            .collect();
+        let available: Vec<&str> = game
+            .available_platforms
+            .iter()
+            .copied()
+            .map(store_platform_slug)
+            .collect();
+        game.compatibility =
+            cache.evaluate_cached(&machine, &game.id, &game.title, &platforms, &available);
+    }
+}
+
 fn browse(
     cache: &StoreCache,
     app_data_dir: &Path,
@@ -3142,7 +3225,8 @@ fn browse(
         document.provider_statuses
     };
     let profile = LibraryProfile::from_played(&read_played_games(app_data_dir));
-    let (games, next_cursor) = browse_pool(&games, request, &profile, now_ms);
+    let (mut games, next_cursor) = browse_pool(&games, request, &profile, now_ms);
+    attach_cached_compatibility(&mut games, app_data_dir);
     StoreBrowsePage {
         games,
         next_cursor,
@@ -3187,6 +3271,25 @@ pub async fn refresh_store_sources(
     {
         cache.write(&document)?;
     }
+    let lookups: Vec<crate::compatibility::CompatibilityLookupRequest> = document
+        .games
+        .iter()
+        .map(|game| crate::compatibility::CompatibilityLookupRequest {
+            id: game.id.clone(),
+            title: game.title.clone(),
+            supported_platforms: game
+                .supported_platforms
+                .iter()
+                .copied()
+                .map(|platform| game_platform_slug(platform).to_string())
+                .collect(),
+            available_platforms: available_platforms(game)
+                .into_iter()
+                .map(|platform| store_platform_slug(platform).to_string())
+                .collect(),
+        })
+        .collect();
+    let _ = crate::compatibility::resolve_games_compatibility(&directory, &lookups).await;
     Ok(())
 }
 

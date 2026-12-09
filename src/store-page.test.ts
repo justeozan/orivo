@@ -116,6 +116,14 @@ function createFakeClient(overrides: Partial<StorePageClient> = {}): RecordedCli
       wishlistCalls.push({ gameId, wishlisted });
       if (overrides.setWishlist) await overrides.setWishlist(gameId, wishlisted, signal);
     },
+    ...(overrides.getCompatibility
+      ? {
+          async getCompatibility(games, signal) {
+            commands.push("getCompatibility");
+            return overrides.getCompatibility!(games, signal);
+          },
+        }
+      : {}),
   };
   return { client, commands, browseRequests, wishlistCalls, homeSignals };
 }
@@ -665,5 +673,97 @@ describe("Store page lifecycle", () => {
 
     expect(byFocusKey(mounted.container, "wishlist-a").getAttribute("aria-pressed")).toBe("true");
     expect((document.activeElement as HTMLElement | null)?.dataset.focusKey).toBe("game-a");
+  });
+
+  it("renders compatibility pills on Store cards and updates them in place when async lookups resolve", async () => {
+    let resolveCompat!: (value: Record<string, import("./contracts").GameCompatibility>) => void;
+    const pendingCompat = new Promise<Record<string, import("./contracts").GameCompatibility>>(
+      (resolve) => {
+        resolveCompat = resolve;
+      },
+    );
+    const fake = createFakeClient({
+      getHome: async () =>
+        homeView({
+          games: [
+            game({
+              id: "native-mac",
+              title: "Cyberpunk 2077",
+              compatibility: {
+                rating: "perfect",
+                method: "native",
+                source: "apple-gaming-wiki",
+                sourceLabel: "AppleGamingWiki",
+                machineLabel: "Apple M4 Pro · 24 GB",
+              },
+            }),
+            game({
+              id: "async-game",
+              title: "Elden Ring",
+              supportedPlatforms: ["windows"],
+            }),
+          ],
+        }),
+      getCompatibility: async () => pendingCompat,
+    });
+    const mounted = mountStore(fake.client);
+    await mounted.host.activate(storeRoute());
+    await flush();
+
+    const nativeCard = mounted.container.querySelector<HTMLElement>('[data-game-id="native-mac"]');
+    const nativeBadge = nativeCard?.querySelector<HTMLElement>(".store-card__compat");
+    expect(nativeBadge?.textContent).toBe("Native");
+    expect(nativeBadge?.dataset.compatRating).toBe("perfect");
+    expect(nativeBadge?.title).toContain("Apple M4 Pro · 24 GB");
+
+    const asyncCard = mounted.container.querySelector<HTMLElement>('[data-game-id="async-game"]');
+    expect(asyncCard?.querySelector(".store-card__compat")).toBeNull();
+
+    resolveCompat({
+      "async-game": {
+        rating: "playable",
+        method: "crossover",
+        source: "apple-gaming-wiki",
+        sourceLabel: "AppleGamingWiki",
+        machineLabel: "Apple M4 Pro · 24 GB",
+      },
+    });
+    await flush();
+
+    const asyncBadge = asyncCard?.querySelector<HTMLElement>(".store-card__compat");
+    expect(asyncBadge?.textContent).toBe("Playable · CrossOver");
+    expect(asyncBadge?.dataset.compatRating).toBe("playable");
+    expect(asyncCard?.classList.contains("store-card--has-compat")).toBe(true);
+  });
+
+  it("paints cached compatibility onto cards that were already rendered before getHome resolved and after returning to Store", async () => {
+    const firstBundled = EDITORIAL_GAMES[0];
+    const compat: import("./contracts").GameCompatibility = {
+      rating: "perfect",
+      method: "crossover",
+      source: "apple-gaming-wiki",
+      sourceLabel: "AppleGamingWiki",
+      machineLabel: "Apple M4 Pro · 24 GB",
+    };
+    const fake = createFakeClient({
+      getHome: async () =>
+        homeView({
+          games: EDITORIAL_GAMES.map((entry) =>
+            entry.id === firstBundled.id ? { ...entry, compatibility: compat } : entry,
+          ),
+        }),
+    });
+    const mounted = mountStore(fake.client);
+    await mounted.host.activate(storeRoute());
+    await flush();
+
+    const card = mounted.container.querySelector<HTMLElement>(`[data-game-id="${firstBundled.id}"]`);
+    expect(card?.querySelector(".store-card__compat")?.textContent).toBe("Perfect · CrossOver");
+
+    // Returning to Store after visiting a game page keeps compatibility nodes alive.
+    mounted.host.deactivate();
+    await mounted.host.activate(storeRoute());
+    await flush();
+    expect(card?.querySelector(".store-card__compat")?.textContent).toBe("Perfect · CrossOver");
   });
 });

@@ -15,6 +15,7 @@ import type {
   WallpaperSearchView,
 } from "./contracts";
 import { currentLanguage, t } from "./i18n";
+import { normalizeGameCompatibility } from "./compatibility";
 import { WALLPAPER_CATEGORIES } from "./contracts";
 import { displayTitle } from "./game-title";
 import { backgroundMedia } from "./media-role";
@@ -588,6 +589,10 @@ function normaliseSummary(value: unknown): GameSummary | null {
     (platform): platform is GameSummary["supportedPlatforms"][number] =>
       ["windows", "macos", "linux", "ios", "android"].includes(platform),
   );
+  const availablePlatforms = stringList(value.availablePlatforms).filter(
+    (platform): platform is NonNullable<GameSummary["availablePlatforms"]>[number] =>
+      ["pc", "playstation", "xbox", "switch", "emulators"].includes(platform),
+  );
   return {
     id,
     title: displayTitle(text(value.title, t("detail.fallback.untitledGame"))),
@@ -617,6 +622,7 @@ function normaliseSummary(value: unknown): GameSummary | null {
     genres: visibleLabels(stringList(value.genres)),
     tags: visibleLabels(stringList(value.tags)),
     supportedPlatforms: platforms,
+    ...(availablePlatforms.length > 0 ? { availablePlatforms } : {}),
     owned: value.owned === true,
     launchable: value.launchable === true,
     wishlisted: value.wishlisted === true,
@@ -624,6 +630,7 @@ function normaliseSummary(value: unknown): GameSummary | null {
     lastPlayedAt: optionalText(value.lastPlayedAt),
     recommendationReasons: stringList(value.recommendationReasons),
     offers: normaliseOffers(value.offers),
+    compatibility: normalizeGameCompatibility(value.compatibility),
   };
 }
 

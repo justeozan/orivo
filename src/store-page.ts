@@ -1,6 +1,12 @@
 import "./store-page.css";
 import { invoke } from "@tauri-apps/api/core";
-import type { AppRoute, GameSummary, PageRestoreState, StoreOffer, StoreTabId } from "./contracts";
+import type { AppRoute, GameCompatibility, GameSummary, PageRestoreState, StoreOffer, StoreTabId } from "./contracts";
+import {
+  fetchGamesCompatibility,
+  formatCompatibilityBadge,
+  formatCompatibilityTooltip,
+  type CompatibilityLookupInput,
+} from "./compatibility";
 import { t } from "./i18n";
 import { icon, type IconName } from "./icons";
 import type { AppPage, PageActivation } from "./page-lifecycle";
@@ -51,6 +57,14 @@ export interface StorePageClient {
   setWishlist(gameId: string, wishlisted: boolean, signal: AbortSignal): Promise<void>;
   /** Ids already in the library. The Store never sells a game you own. */
   listOwnedGameIds(signal: AbortSignal): Promise<string[]>;
+  /**
+   * Compatibility verdicts for visible Store cards against the user's
+   * remembered computer (AppleGamingWiki on macOS, ProtonDB on Linux).
+   */
+  getCompatibility?(
+    games: readonly CompatibilityLookupInput[],
+    signal: AbortSignal,
+  ): Promise<Record<string, GameCompatibility>>;
 }
 
 export interface StorePageOptions {
@@ -105,6 +119,17 @@ function cloneGame(game: GameSummary): GameSummary {
           platforms: [...game.curation.platforms],
         }
       : undefined,
+    compatibility: game.compatibility
+      ? {
+          ...game.compatibility,
+          methods: game.compatibility.methods
+            ? game.compatibility.methods.map((entry) => ({ ...entry }))
+            : undefined,
+          matchedReport: game.compatibility.matchedReport
+            ? { ...game.compatibility.matchedReport }
+            : null,
+        }
+      : game.compatibility,
   };
 }
 
@@ -168,6 +193,9 @@ export function createDefaultStorePageClient(): StorePageClient {
         // A library that cannot be read is not a reason to show no store.
         return [];
       }
+    },
+    async getCompatibility(games, signal) {
+      return fetchGamesCompatibility(games, signal);
     },
   };
 }
@@ -270,6 +298,9 @@ export function createStorePage(options: StorePageOptions): AppPage {
   let quiky: QuikyController | null = null;
   let quikyOff: (() => void) | null = null;
   const installNodes = new Map<string, InstallNodes>();
+  const compatByGameId = new Map<string, GameCompatibility>();
+  const compatRequested = new Set<string>();
+  const compatNodes = new Map<string, Array<{ card: HTMLElement; media: HTMLElement }>>();
   let quikySearchPhase: "idle" | "loading" | "ready" | "empty" | "error" = "idle";
   let quikySearchMessage = "";
   let quikySearchResults: QuikyTitle[] = [];
@@ -894,6 +925,7 @@ export function createStorePage(options: StorePageOptions): AppPage {
       for (const key of [...installNodes.keys()]) {
         if (!key.startsWith("quiky:")) installNodes.delete(key);
       }
+      compatNodes.clear();
       let index = 0;
       const card = (game: GameSummary, rank?: number): HTMLElement => buildCard(game, index++, rank);
       const sections: HTMLElement[] = [];
@@ -921,6 +953,92 @@ export function createStorePage(options: StorePageOptions): AppPage {
       );
     }
     renderInstallState();
+    syncCompatibilityNodes(games);
+    void ensureCompatibility(games);
+  };
+
+  /**
+   * Paints or removes the bottom-left compatibility pill on a Store card in
+   * place, without rebuilding the shelf when async AppleGamingWiki lookups
+   * arrive after the first paint.
+   */
+  const renderCardCompatibility = (
+    card: HTMLElement,
+    media: HTMLElement,
+    compat: GameCompatibility | null,
+  ): void => {
+    const existing = media.querySelector(".store-card__compat");
+    existing?.remove();
+    card.classList.toggle("store-card--has-compat", Boolean(compat));
+    if (!compat) return;
+    const pill = element(
+      "span",
+      `store-card__compat store-card__compat--${compat.rating}`,
+    );
+    pill.dataset.compatRating = compat.rating;
+    const tooltip = formatCompatibilityTooltip(compat);
+    pill.title = tooltip;
+    pill.setAttribute("aria-label", t("compat.aria", { summary: tooltip }));
+    const dot = element("span", "store-card__compat-dot");
+    dot.setAttribute("aria-hidden", "true");
+    pill.append(dot, element("span", "store-card__compat-label", formatCompatibilityBadge(compat)));
+    media.append(pill);
+  };
+
+  const paintGameCompatibility = (gameId: string, compat: GameCompatibility | null): void => {
+    const targets = compatNodes.get(gameId);
+    if (!targets) return;
+    for (const target of targets) {
+      renderCardCompatibility(target.card, target.media, compat);
+    }
+  };
+
+  /**
+   * Keeps already-mounted cards in sync when `get_store_home` delivers cached
+   * compatibility for the exact same card set the initial loading pass painted.
+   */
+  const syncCompatibilityNodes = (games: GameSummary[]): void => {
+    for (const game of games) {
+      if (game.compatibility) compatByGameId.set(game.id, game.compatibility);
+      const compat = compatByGameId.get(game.id) ?? null;
+      if (compat) paintGameCompatibility(game.id, compat);
+    }
+  };
+
+  const ensureCompatibility = async (games: GameSummary[]): Promise<void> => {
+    const context = activation;
+    if (!isActive(context) || !client.getCompatibility || state.phase === "loading" || games.length === 0) return;
+    const pending: CompatibilityLookupInput[] = [];
+    for (const game of games) {
+      if (game.compatibility && !compatByGameId.has(game.id)) {
+        compatByGameId.set(game.id, game.compatibility);
+      }
+      const existing = compatByGameId.get(game.id);
+      if (compatRequested.has(game.id)) continue;
+      if (existing && existing.source !== "platform") continue;
+      compatRequested.add(game.id);
+      pending.push({
+        id: game.id,
+        title: game.title,
+        supportedPlatforms: game.supportedPlatforms,
+        availablePlatforms: game.availablePlatforms,
+      });
+    }
+    if (pending.length === 0) return;
+    try {
+      const results = await client.getCompatibility(pending, context.signal);
+      if (!isActive(context)) {
+        for (const item of pending) compatRequested.delete(item.id);
+        return;
+      }
+      for (const [gameId, compat] of Object.entries(results)) {
+        compatByGameId.set(gameId, compat);
+        paintGameCompatibility(gameId, compat);
+      }
+    } catch {
+      for (const item of pending) compatRequested.delete(item.id);
+      // Compatibility enrichment is optional and never fails the shelf.
+    }
   };
 
   const buildCard = (game: GameSummary, index: number, rank?: number): HTMLElement => {
@@ -969,6 +1087,12 @@ export function createStorePage(options: StorePageOptions): AppPage {
     // blank price the shopper would read as "free".
     const price = priceLabel(game);
     if (price) media.append(element("span", "store-card__price", price));
+    const compat = compatByGameId.get(game.id) ?? game.compatibility ?? null;
+    if (compat) compatByGameId.set(game.id, compat);
+    renderCardCompatibility(card, media, compat);
+    const list = compatNodes.get(game.id) ?? [];
+    list.push({ card, media });
+    compatNodes.set(game.id, list);
     open.append(media);
     open.addEventListener("click", () => openGame(game, media));
 
@@ -1178,6 +1302,7 @@ export function createStorePage(options: StorePageOptions): AppPage {
       // An activation that replaces another one takes the installer with it:
       // the old controller's event subscription belongs to the old signal.
       teardownQuiky();
+      compatRequested.clear();
       const controller = createQuikyController(quikyClient);
       quiky = controller;
       quikyOff = controller.onChange(onQuikyChange);
@@ -1206,6 +1331,7 @@ export function createStorePage(options: StorePageOptions): AppPage {
       quikySearchResults = [];
       renderedQuikySearch = "";
       teardownQuiky();
+      compatRequested.clear();
       const focusKey = captureFocus()?.focusKey ?? null;
       const restoreState: PageRestoreState = {
         scrollTop: readScrollTop(),

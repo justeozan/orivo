@@ -1765,6 +1765,120 @@ describe("a store game on the game page", () => {
     expect(container.querySelector("[data-quicky-mode='search']")).toBeNull();
   });
 
+  it("places every buy, install, favourite and more pill directly in the actions row", async () => {
+    const quiky = fakeQuiky([repack]);
+    await mountWith(
+      storeDetail([
+        storeOffer("offer_steam", "steam", "Steam", 2_999),
+        storeOffer("offer_gog", "gog", "GOG", 1_999),
+      ]),
+      {},
+      { quiky: quiky.client },
+    );
+
+    const actions = container.querySelector(".gd-hero__actions");
+    expect(actions).not.toBeNull();
+    // Offers are not isolated in a full-width `.gd-offers` sub-grid: every pill
+    // shares one left-aligned wrapping flex row with Quicky, Favourite and More.
+    expect(container.querySelector(".gd-offers")).toBeNull();
+    const direct = [...(actions?.children ?? [])].map((child) =>
+      child.matches(".gd-offer")
+        ? `offer:${(child as HTMLElement).dataset.provider}`
+        : child.matches(".gd-quicky-install")
+          ? "quicky"
+          : child.matches(".gd-wishlist")
+            ? "favourite"
+            : child.matches(".gd-more-wrap")
+              ? "more"
+              : child.className,
+    );
+    expect(direct).toEqual(["offer:gog", "offer:steam", "quicky", "favourite", "more"]);
+  });
+
+  it("shows AppleGamingWiki compatibility with the remembered machine inside Game info", async () => {
+    const detail = storeDetail([storeOffer("offer_steam", "steam", "Steam", 2_999)]);
+    detail.compatibility = {
+      rating: "perfect",
+      method: "crossover",
+      source: "apple-gaming-wiki",
+      sourceLabel: "AppleGamingWiki",
+      machineLabel: "Apple M4 Pro · 24 GB",
+      matchedReport: {
+        device: "MacBook Pro M4 Pro 24GB",
+        framerate: "60 FPS",
+      },
+    };
+    await mountWith(detail);
+
+    const infoPanel = container.querySelector(".gd-info");
+    const pill = infoPanel?.querySelector<HTMLElement>(".gd-compat-pill");
+    const meta = infoPanel?.querySelector<HTMLElement>(".gd-compat-meta");
+    expect(pill?.textContent).toBe("Perfect · CrossOver");
+    expect(pill?.dataset.compatRating).toBe("perfect");
+    expect(meta?.textContent).toBe("60 FPS (MacBook Pro M4 Pro 24GB) · AppleGamingWiki");
+  });
+
+  it("enriches Game info with compatibility asynchronously when not pre-cached", async () => {
+    const detail = storeDetail([storeOffer("offer_steam", "steam", "Steam", 2_999)]);
+    await mountWith(detail, {
+      getCompatibility: async () => ({
+        rating: "playable",
+        method: "rosetta-2",
+        source: "apple-gaming-wiki",
+        sourceLabel: "AppleGamingWiki",
+        machineLabel: "Apple M2 · 16 GB",
+      }),
+    });
+
+    await vi.waitFor(() => {
+      const pill = container.querySelector<HTMLElement>(".gd-info .gd-compat-pill");
+      expect(pill?.textContent).toBe("Playable · Rosetta 2");
+    });
+    expect(container.querySelector(".gd-info .gd-compat-meta")?.textContent).toBe(
+      "Apple M2 · 16 GB · AppleGamingWiki",
+    );
+  });
+
+  it("shows one pill per Switch emulator in Game info when multiple emulators report compatibility", async () => {
+    const detail = storeDetail([]);
+    detail.availablePlatforms = ["switch"];
+    detail.compatibility = {
+      rating: "perfect",
+      method: "nxnative",
+      source: "switch-emulators",
+      sourceLabel: "nxnative · Ryubing · Citron",
+      machineLabel: "Apple M4 Pro · 24 GB",
+      methods: [
+        { method: "nxnative", rating: "perfect" },
+        { method: "citron", rating: "perfect" },
+        { method: "ryujinx", rating: "runs" },
+      ],
+      matchedReport: {
+        device: "Mac",
+        method: "nxnative",
+        framerate: "60 fps",
+      },
+    };
+    await mountWith(detail);
+
+    const pills = Array.from(
+      container.querySelectorAll<HTMLElement>(".gd-info .gd-compat-pill"),
+    );
+    expect(pills.map((el) => el.textContent)).toEqual([
+      "Perfect · nxnative",
+      "Perfect · Citron",
+      "Runs · Ryujinx",
+    ]);
+    expect(pills.map((el) => el.dataset.compatMethod)).toEqual([
+      "nxnative",
+      "citron",
+      "ryujinx",
+    ]);
+    expect(container.querySelector(".gd-info .gd-compat-meta")?.textContent).toBe(
+      "60 fps (Mac) · Apple M4 Pro · 24 GB",
+    );
+  });
+
   it("grows the notice out of the card when the game cannot be loaded", async () => {
     const stub = stubOpenAnimation();
     try {
