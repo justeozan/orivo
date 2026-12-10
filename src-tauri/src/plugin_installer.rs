@@ -1219,7 +1219,7 @@ mod tests {
 
     #[test]
     fn an_ios_build_is_offered_no_registry_plugin_at_all() {
-        let ios = crate::platform::for_target(true, true, false);
+        let ios = crate::platform::for_target(true, true, false, false);
         assert!(!entry_runs_here(&registry_entry(None), "0.3.7", ios));
         assert!(!entry_runs_here(
             &registry_entry(Some("0.3.0")),
@@ -1230,7 +1230,7 @@ mod tests {
 
     #[test]
     fn other_builds_are_offered_what_their_version_can_run() {
-        let desktop = crate::platform::for_target(false, false, false);
+        let desktop = crate::platform::for_target(false, false, true, false);
         assert!(entry_runs_here(&registry_entry(None), "0.3.7", desktop));
         assert!(entry_runs_here(
             &registry_entry(Some("0.3.0")),

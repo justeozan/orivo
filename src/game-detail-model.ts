@@ -255,6 +255,7 @@ export interface PrimaryActionDescriptor {
     | "open-offer"
     | "open-plugin-page"
     | "install-epic"
+    | "install-epic-pc-menu"
     | "store-choices"
     | "locate"
     | "none";
@@ -1009,11 +1010,28 @@ interface HostFitInput {
   hostPlatform?: string;
   supportedPlatforms?: readonly string[];
   macCompatibility?: "native" | "not-native" | "unknown";
+  installState?: string;
   /**
    * The ways to start this game, as the host listed them. Only the ones that
    * run somewhere else have any say here — see below.
    */
   launchOptions?: readonly { launchable: boolean; remote?: boolean }[];
+}
+
+/**
+ * Whether an owned Epic game with no native macOS build can be downloaded as
+ * its Windows build directly by Orivo on this Mac (for Whisky / D3DMetal).
+ */
+export function isEpicMacPcInstallable(
+  game: HostFitInput,
+  epicSelfDownload: boolean,
+): boolean {
+  if (!epicSelfDownload) return false;
+  if (game.source !== "epic" || game.hostPlatform !== "macos") return false;
+  if (game.installState === "installed") return false;
+  const platforms = desktopPlatformsOf(game.supportedPlatforms ?? []);
+  if (platforms.includes("macos")) return false;
+  return platforms.includes("windows") || game.macCompatibility === "not-native";
 }
 
 /**
@@ -1031,9 +1049,22 @@ interface HostFitInput {
  * build exists for this platform, so that would unblock games this machine
  * really cannot run.
  */
-export function isBlockedForHost(game: HostFitInput): boolean {
+export function isBlockedForHost(
+  game: HostFitInput,
+  options: { epicSelfDownload?: boolean } = {},
+): boolean {
   if (game.source === "wine") return false;
   if (game.launchOptions?.some((option) => option.remote && option.launchable)) return false;
+  if (
+    options.epicSelfDownload &&
+    game.source === "epic" &&
+    game.hostPlatform === "macos" &&
+    (isEpicMacPcInstallable(game, true) ||
+      game.installState === "installed" ||
+      game.installState === "installing")
+  ) {
+    return false;
+  }
   const host = game.hostPlatform;
   if (host !== "windows" && host !== "macos" && host !== "linux") return false;
   const platforms = desktopPlatformsOf(game.supportedPlatforms ?? []);
@@ -1077,6 +1108,8 @@ export function resolvePrimaryAction(
     playport?: boolean;
     /** Whether the App Store may sell a GOG or Epic game's iOS version. */
     appStoreVersions?: boolean;
+    /** Whether direct macOS Epic Windows downloads (Whisky / D3DMetal) are allowed. */
+    epicSelfDownload?: boolean;
   } = {},
 ): PrimaryActionDescriptor {
   const base: PrimaryActionDescriptor = {
@@ -1093,7 +1126,7 @@ export function resolvePrimaryAction(
   // No build for this machine's OS: the button states where the game does
   // run and goes quiet rather than offering a launch or download this
   // machine could never use.
-  if (isBlockedForHost(detail)) {
+  if (isBlockedForHost(detail, { epicSelfDownload: options.epicSelfDownload })) {
     return {
       ...base,
       label: blockedRunsOnLabel(detail),
@@ -1158,6 +1191,18 @@ export function resolvePrimaryAction(
           intent: "none",
           disabled: true,
           hint: t("detail.action.epicDownloadingHint", { title: detail.title }),
+        };
+      }
+      if (isEpicMacPcInstallable(detail, options.epicSelfDownload === true)) {
+        return {
+          ...base,
+          kind: "install-epic",
+          label: t("detail.action.install"),
+          progress: null,
+          icon: "download",
+          intent: "install-epic-pc-menu",
+          disabled: false,
+          hint: t("detail.action.epicPcInstallHint", { title: detail.title }),
         };
       }
       return {

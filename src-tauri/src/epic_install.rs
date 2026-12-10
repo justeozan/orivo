@@ -147,16 +147,23 @@ pub fn status(app_name: &str) -> EpicInstallStatus {
 }
 
 /// Every Epic game this device has, installed or downloading. On a desktop
-/// that is what the Epic Games Launcher recorded; on a phone, which has no
-/// launcher, it is what Orivo installed there itself (`epic_android.rs`).
+/// that includes what the Epic Games Launcher recorded plus — on direct macOS
+/// builds — Windows builds Orivo installed itself (`epic_macos.rs`). On a
+/// phone, which has no launcher, it is what `epic_android.rs` installed.
 pub fn statuses() -> BTreeMap<String, EpicInstallStatus> {
     if cfg!(target_os = "android") {
         return crate::epic_android::statuses();
     }
-    installations()
+    let mut statuses: BTreeMap<String, EpicInstallStatus> = installations()
         .iter()
         .map(|(app_name, installation)| (app_name.clone(), status_for(installation)))
-        .collect()
+        .collect();
+    if cfg!(target_os = "macos") && crate::platform::CURRENT.epic_self_download {
+        for (app_name, macos_status) in crate::epic_macos::statuses() {
+            statuses.entry(app_name).or_insert(macos_status);
+        }
+    }
+    statuses
 }
 
 pub fn status_for(installation: &EpicInstallation) -> EpicInstallStatus {
@@ -231,26 +238,30 @@ impl std::fmt::Display for UninstallError {
 /// launcher's own manifest, is matched against the requested game, and has to
 /// clear `is_removable` before a single byte is touched.
 pub fn uninstall(app_name: &str) -> Result<(), UninstallError> {
-    let installation = installations()
-        .remove(app_name)
-        .ok_or(UninstallError::NotInstalled)?;
-    // Paranoia, not politeness: the map is keyed by this, but the delete below
-    // is unforgiving enough to be worth confirming twice.
-    if installation.app_name != app_name {
-        return Err(UninstallError::NotInstalled);
-    }
-    if !is_removable(&installation.install_location) {
-        return Err(UninstallError::UnsafeLocation);
-    }
+    if let Some(installation) = installations().remove(app_name) {
+        // Paranoia, not politeness: the map is keyed by this, but the delete
+        // below is unforgiving enough to be worth confirming twice.
+        if installation.app_name != app_name {
+            return Err(UninstallError::NotInstalled);
+        }
+        if !is_removable(&installation.install_location) {
+            return Err(UninstallError::UnsafeLocation);
+        }
 
-    fs::remove_dir_all(&installation.install_location)
-        .map_err(|error| UninstallError::Failed(error.to_string()))?;
-    // A manifest left behind would keep the game showing as installed with no
-    // files under it, which is a worse state than either end of the operation.
-    if installation.manifest_path.is_file() {
-        let _ = fs::remove_file(&installation.manifest_path);
+        fs::remove_dir_all(&installation.install_location)
+            .map_err(|error| UninstallError::Failed(error.to_string()))?;
+        // A manifest left behind would keep the game showing as installed with
+        // no files under it, which is a worse state than either end of the
+        // operation.
+        if installation.manifest_path.is_file() {
+            let _ = fs::remove_file(&installation.manifest_path);
+        }
+        return Ok(());
     }
-    Ok(())
+    if cfg!(target_os = "macos") && crate::platform::CURRENT.epic_self_download {
+        return crate::epic_macos::uninstall(app_name);
+    }
+    Err(UninstallError::NotInstalled)
 }
 
 /// Whether a recorded install directory may be deleted recursively.
@@ -259,7 +270,7 @@ pub fn uninstall(app_name: &str) -> Result<(), UninstallError> {
 /// symlink, and any of the well-known directories below is refused outright: a
 /// corrupted or hand-edited manifest must not be able to turn "uninstall one
 /// game" into "erase a home directory".
-fn is_removable(path: &Path) -> bool {
+pub(crate) fn is_removable(path: &Path) -> bool {
     if !path.is_absolute() {
         return false;
     }

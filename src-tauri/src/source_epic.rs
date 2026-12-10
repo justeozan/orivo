@@ -22,6 +22,10 @@ const CLIENT_SECRET: &str = "daafbccc737745039dffe53d94fc76cf";
 const REDIRECT_URL: &str = "https://www.epicgames.com/id/api/redirect?clientId=34a02cf8f4414e29b15921876da36f9a&responseType=code";
 const OAUTH_TOKEN_ENDPOINT: &str =
     "https://account-public-service-prod.ol.epicgames.com/account/api/oauth/token";
+/// Issues a single-use exchange code (valid ~300 s) for launching an owned
+/// Epic game with `-AUTH_TYPE=exchangecode` without running the Epic launcher.
+const OAUTH_EXCHANGE_ENDPOINT: &str =
+    "https://account-public-service-prod.ol.epicgames.com/account/api/oauth/exchange";
 /// Epic's entitlement list is platform-scoped. The Windows list is the whole
 /// library — nearly every Epic game ships a Windows build — and the Mac list is
 /// exactly the subset that has a native macOS build. Asking for both is how
@@ -253,6 +257,102 @@ async fn access_token() -> Result<String, SourceError> {
         .ok_or(SourceError::InvalidCredential(PROVIDER))
 }
 
+/// One-time launch credentials issued by Epic's OAuth exchange endpoint.
+/// Kept strictly in Rust; its `Debug` impl redacts `exchange_code` so logs,
+/// error messages, or Sentry breadcrumbs can never leak it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct EpicLaunchAuth {
+    exchange_code: String,
+    pub account_id: String,
+    pub display_name: String,
+}
+
+impl EpicLaunchAuth {
+    #[cfg(test)]
+    pub(crate) fn for_test(
+        exchange_code: impl Into<String>,
+        account_id: impl Into<String>,
+        display_name: impl Into<String>,
+    ) -> Self {
+        Self {
+            exchange_code: exchange_code.into(),
+            account_id: account_id.into(),
+            display_name: display_name.into(),
+        }
+    }
+
+    pub(crate) fn exchange_code(&self) -> &str {
+        &self.exchange_code
+    }
+}
+
+impl std::fmt::Debug for EpicLaunchAuth {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("EpicLaunchAuth")
+            .field("exchange_code", &"[REDACTED]")
+            .field("account_id", &self.account_id)
+            .field("display_name", &self.display_name)
+            .finish()
+    }
+}
+
+#[derive(Deserialize)]
+struct ExchangeCodeResponse {
+    #[serde(default)]
+    code: String,
+}
+
+fn parse_exchange_code(body: &[u8]) -> Option<String> {
+    let payload = serde_json::from_slice::<ExchangeCodeResponse>(body).ok()?;
+    let code = payload.code.trim();
+    (!code.is_empty()
+        && code.len() <= MAX_AUTHORIZATION_CODE_LENGTH
+        && code.bytes().all(|byte| byte.is_ascii_alphanumeric()))
+    .then(|| code.to_string())
+}
+
+/// Request a single-use launch exchange code from Epic using the player's
+/// stored keychain OAuth session. Never returns secrets across IPC.
+pub async fn request_launch_auth() -> Result<EpicLaunchAuth, SourceError> {
+    let token = access_token().await?;
+    let credential = sources::require_credential(PROVIDER)?;
+    let (account_id, display_name) = match credential {
+        StoredSourceCredential::OAuth {
+            account_id,
+            account_label,
+            ..
+        } => (account_id, account_label),
+        StoredSourceCredential::Session { .. } => {
+            return Err(SourceError::InvalidCredential(PROVIDER));
+        }
+    };
+    let client = sources::http_client(PROVIDER)?;
+    let response = client
+        .get(OAUTH_EXCHANGE_ENDPOINT)
+        .bearer_auth(token)
+        .send()
+        .await
+        .map_err(|_| SourceError::Network(PROVIDER))?;
+    if !response.status().is_success() {
+        return Err(match response.status() {
+            reqwest::StatusCode::UNAUTHORIZED => SourceError::SessionExpired(PROVIDER),
+            status => sources::error_for_status(PROVIDER, status),
+        });
+    }
+    let body = response
+        .bytes()
+        .await
+        .map_err(|_| SourceError::UnexpectedResponse(PROVIDER))?;
+    let exchange_code =
+        parse_exchange_code(&body).ok_or(SourceError::UnexpectedResponse(PROVIDER))?;
+    Ok(EpicLaunchAuth {
+        exchange_code,
+        account_id,
+        display_name,
+    })
+}
+
 /// Where the current Windows build of one owned game can be downloaded from.
 /// Asked with the player's own session, like the library itself: Epic only
 /// answers for a game the account owns.
@@ -361,8 +461,9 @@ pub async fn fetch_library() -> Result<SourceLibrary, SourceError> {
                 .collect::<BTreeSet<_>>()
         });
     // Locally installed games are joined in by app name, which is exactly the
-    // `source_id` the catalog already stores for an Epic entry.
-    let installations = crate::epic_install::installations();
+    // `source_id` the catalog already stores for an Epic entry. Reading
+    // `statuses()` also picks up games Orivo installed itself on macOS/Android.
+    let installations = crate::epic_install::statuses();
 
     // Group by namespace: Epic's bulk catalog endpoint is namespace-scoped, so
     // one request per namespace batch replaces one request per game.
@@ -407,9 +508,7 @@ pub async fn fetch_library() -> Result<SourceLibrary, SourceError> {
                     asset,
                     item,
                     native_mac.as_ref().map(|set| set.contains(&asset.app_name)),
-                    installations
-                        .get(&asset.app_name)
-                        .map(crate::epic_install::status_for),
+                    installations.get(&asset.app_name).cloned(),
                 );
                 if !first_of_its_title(&mut titles, &namespace, &game.title) {
                     continue;
@@ -826,5 +925,22 @@ mod tests {
         let url = login_url();
         assert!(url.starts_with("https://www.epicgames.com/id/login?redirectUrl=https%3A%2F%2F"));
         assert!(!url.contains("redirectUrl=https://"));
+    }
+
+    #[test]
+    fn parses_valid_exchange_codes_and_redacts_them_in_debug_output() {
+        assert_eq!(
+            parse_exchange_code(br#"{"expiresInSeconds":300,"code":"0123456789abcdef"}"#),
+            Some("0123456789abcdef".into())
+        );
+        assert_eq!(parse_exchange_code(br#"{"code":""}"#), None);
+        assert_eq!(parse_exchange_code(br#"{"code":"bad code"}"#), None);
+        assert_eq!(parse_exchange_code(br#"{"code":"bad\nline"}"#), None);
+
+        let secret = "SuperSecretExchangeCode987654";
+        let auth = EpicLaunchAuth::for_test(secret, "acct-1", "Sam");
+        let debug = format!("{auth:?}");
+        assert!(debug.contains("[REDACTED]"));
+        assert!(!debug.contains(secret));
     }
 }

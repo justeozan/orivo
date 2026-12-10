@@ -258,6 +258,60 @@ describe("primary action resolution", () => {
     // Another store is still a record of what you own.
     expect(resolvePrimaryAction(onIphone("ubisoft"), "game_1", null, ios).disabled).toBe(true);
   });
+
+  it("offers the PC version install menu for Windows-only Epic games on macOS when epicSelfDownload is enabled", () => {
+    const deathStranding = detailWith({
+      title: "Death Stranding",
+      source: "epic",
+      hostPlatform: "macos",
+      supportedPlatforms: ["windows"],
+      macCompatibility: "not-native",
+      primaryAction: "install-epic",
+      installState: "not-installed",
+      launchable: false,
+    });
+
+    // Direct macOS build: unblocked, opens the Whisky / D3DMetal PC version menu.
+    expect(
+      resolvePrimaryAction(deathStranding, "epic:DeathStranding", null, {
+        epicSelfDownload: true,
+      }),
+    ).toMatchObject({
+      kind: "install-epic",
+      label: "Install",
+      intent: "install-epic-pc-menu",
+      disabled: false,
+    });
+
+    // Mac App Store build (`epicSelfDownload: false`): remains blocked as Windows only.
+    expect(
+      resolvePrimaryAction(deathStranding, "epic:DeathStranding", null, {
+        epicSelfDownload: false,
+      }),
+    ).toMatchObject({
+      kind: "unavailable",
+      label: "Windows only",
+      disabled: true,
+    });
+
+    // Once installed by Orivo, Play stays unblocked even though Epic has no Mac build.
+    const installed = detailWith({
+      ...deathStranding,
+      primaryAction: "play",
+      installState: "installed",
+      launchable: true,
+    });
+    expect(
+      resolvePrimaryAction(installed, "epic:DeathStranding", null, {
+        epicSelfDownload: true,
+      }),
+    ).toMatchObject({
+      kind: "play",
+      label: "Play",
+      intent: "play",
+      disabled: false,
+    });
+  });
 });
 
 describe("media grouping and preview", () => {

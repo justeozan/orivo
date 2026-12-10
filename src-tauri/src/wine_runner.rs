@@ -534,14 +534,12 @@ fn default_wine_staging_locations() -> Vec<PathBuf> {
 /// the user's Library folder. Orivo never bundles, downloads, or redistributes
 /// Whisky or Apple's Game Porting Toolkit; it only detects a runtime the user
 /// already installed.
-#[allow(dead_code)]
 const WHISKY_WINE_RELATIVE_PATH: &str =
     "Library/Application Support/com.isaacmarovitz.Whisky/Libraries/Wine/bin/wine64";
 
 /// Probe the fixed conventional macOS location of a user-installed Whisky Wine
 /// binary without executing it. Never inspects `$PATH`, `~/.wine`, or any
 /// inherited `WINEPREFIX`, and is disabled in the Mac App Store edition.
-#[allow(dead_code)]
 pub fn detect_whisky_wine(cancelled: &AtomicBool) -> Result<Option<PathBuf>, WineRunnerError> {
     if cfg!(not(target_os = "macos")) || cfg!(feature = "app-store") {
         return Ok(None);
@@ -549,7 +547,6 @@ pub fn detect_whisky_wine(cancelled: &AtomicBool) -> Result<Option<PathBuf>, Win
     detect_whisky_wine_in(&default_whisky_wine_locations(), cancelled)
 }
 
-#[allow(dead_code)]
 fn default_whisky_wine_locations() -> Vec<PathBuf> {
     let Some(home) = std::env::var_os("HOME") else {
         return Vec::new();
@@ -561,7 +558,6 @@ fn default_whisky_wine_locations() -> Vec<PathBuf> {
     vec![home.join(WHISKY_WINE_RELATIVE_PATH)]
 }
 
-#[allow(dead_code)]
 fn detect_whisky_wine_in(
     candidates: &[PathBuf],
     cancelled: &AtomicBool,
@@ -764,6 +760,59 @@ pub fn prepare_wine_launch(
         executable_fingerprint: game.fingerprint.clone(),
         graphics,
         macos_retina_mode_enabled,
+        extra_arguments: Vec::new(),
+    })
+}
+
+/// Prepare a host-managed Whisky / D3DMetal launch for an executable Orivo
+/// installed itself (such as an Epic Windows build on macOS).
+///
+/// Always uses Orivo's own private prefix under `prefix_root` (never Whisky's
+/// container), never installs DXVK or sets `WINEDLLOVERRIDES`, and passes
+/// `extra_arguments` directly as argv tokens without involving a shell.
+pub fn prepare_whisky_direct_launch(
+    wine_binary: &Path,
+    prefix_root: &Path,
+    prefix_id: &str,
+    executable: &Path,
+    working_directory: &Path,
+    extra_arguments: Vec<String>,
+    metal_hud: bool,
+) -> Result<PreparedWineLaunch, WineRunnerError> {
+    if cfg!(feature = "app-store") {
+        return Err(WineRunnerError::AppStoreRestricted);
+    }
+    let wine_binary = probe_whisky_wine(wine_binary, &AtomicBool::new(false))?;
+    let link_metadata = fs::symlink_metadata(executable).map_err(wine_launch_file_error)?;
+    if link_metadata.file_type().is_symlink() || !link_metadata.is_file() {
+        return Err(WineRunnerError::GameNotLaunchable);
+    }
+    let canonical_executable = fs::canonicalize(executable).map_err(wine_launch_file_error)?;
+    if !canonical_executable.is_file() || !is_windows_executable(&canonical_executable) {
+        return Err(WineRunnerError::GameNotLaunchable);
+    }
+    let canonical_working_dir =
+        fs::canonicalize(working_directory).map_err(wine_launch_file_error)?;
+    if !canonical_working_dir.is_dir() {
+        return Err(WineRunnerError::GameNotLaunchable);
+    }
+    let fingerprint = content_fingerprint_for(&canonical_executable, &AtomicBool::new(false))?;
+    let prefix = ensure_managed_profile_prefix(prefix_root, prefix_id)?;
+    let macos_retina_mode_enabled = synchronize_macos_retina_mode(&wine_binary, &prefix, None)?;
+
+    Ok(PreparedWineLaunch {
+        wine_binary,
+        prefix,
+        executable: canonical_executable,
+        working_directory: canonical_working_dir,
+        executable_fingerprint: fingerprint,
+        graphics: WineGraphicsOptions {
+            backend: WineGraphicsBackend::D3dMetal,
+            virtual_desktop: None,
+            metal_hud,
+        },
+        macos_retina_mode_enabled,
+        extra_arguments,
     })
 }
 
@@ -908,7 +957,6 @@ fn resolve_automatic_graphics_backend(
     Ok(WineGraphicsBackend::WineD3d)
 }
 
-#[derive(Debug)]
 pub struct PreparedWineLaunch {
     wine_binary: PathBuf,
     prefix: PathBuf,
@@ -917,6 +965,39 @@ pub struct PreparedWineLaunch {
     executable_fingerprint: String,
     graphics: WineGraphicsOptions,
     macos_retina_mode_enabled: Option<bool>,
+    extra_arguments: Vec<String>,
+}
+
+impl std::fmt::Debug for PreparedWineLaunch {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Redact one-time Epic exchange codes so debug formatting can never
+        // expose them in logs or crash reports.
+        let redacted_args: Vec<&str> = self
+            .extra_arguments
+            .iter()
+            .map(|arg| {
+                if arg
+                    .get(.."-AUTH_PASSWORD=".len())
+                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case("-AUTH_PASSWORD="))
+                {
+                    "-AUTH_PASSWORD=[REDACTED]"
+                } else {
+                    arg.as_str()
+                }
+            })
+            .collect();
+        formatter
+            .debug_struct("PreparedWineLaunch")
+            .field("wine_binary", &self.wine_binary)
+            .field("prefix", &self.prefix)
+            .field("executable", &self.executable)
+            .field("working_directory", &self.working_directory)
+            .field("executable_fingerprint", &self.executable_fingerprint)
+            .field("graphics", &self.graphics)
+            .field("macos_retina_mode_enabled", &self.macos_retina_mode_enabled)
+            .field("extra_arguments", &redacted_args)
+            .finish()
+    }
 }
 
 impl PreparedWineLaunch {
@@ -962,6 +1043,9 @@ impl PreparedWineLaunch {
         // their sibling `*_Data` directory from the module pathname rather
         // than the current working directory.
         append_fixed_graphics_arguments(&mut command, &self.graphics, &self.executable);
+        if !self.extra_arguments.is_empty() {
+            command.args(&self.extra_arguments);
+        }
         command.current_dir(&self.working_directory);
         command
     }
@@ -2853,6 +2937,7 @@ mod tests {
                 metal_hud: false,
             },
             macos_retina_mode_enabled: None,
+            extra_arguments: Vec::new(),
         };
 
         let command = prepared.command();
@@ -3277,6 +3362,62 @@ mod tests {
         assert_eq!(
             install_dxvk_macos(&d3dmetal_profile, &prefixes, &empty_package),
             Err(WineRunnerError::D3dMetalRuntimeUnavailable)
+        );
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(not(feature = "app-store"))]
+    #[test]
+    fn whisky_direct_launch_passes_extra_args_and_redacts_auth_password_in_debug() {
+        let root = temporary_directory("whisky-direct");
+        let game_dir = root.join("drive_c/Games/DeathStranding");
+        fs::create_dir_all(&game_dir).unwrap();
+        let executable = game_dir.join("ds.exe");
+        fs::write(&executable, b"MZ-game").unwrap();
+        let wine = write_whisky_binary(&root);
+        let prefixes = root.join("prefixes");
+
+        let prepared = prepare_whisky_direct_launch(
+            &wine,
+            &prefixes,
+            "orivo-epic-whisky",
+            &executable,
+            &game_dir,
+            vec![
+                "-AUTH_LOGIN=unused".into(),
+                "-AUTH_PASSWORD=secret-exchange-token".into(),
+                "-AUTH_TYPE=exchangecode".into(),
+                "-EpicPortal".into(),
+            ],
+            true,
+        )
+        .unwrap();
+
+        assert_eq!(prepared.graphics_backend(), WineGraphicsBackend::D3dMetal);
+        let debug = format!("{prepared:?}");
+        assert!(debug.contains("-AUTH_PASSWORD=[REDACTED]"));
+        assert!(!debug.contains("secret-exchange-token"));
+
+        let command = prepared.command();
+        let args: Vec<&OsStr> = command.get_args().collect();
+        assert_eq!(args[0], fs::canonicalize(&executable).unwrap().as_os_str());
+        assert_eq!(args[1], OsStr::new("-AUTH_LOGIN=unused"));
+        assert_eq!(args[2], OsStr::new("-AUTH_PASSWORD=secret-exchange-token"));
+        assert_eq!(args[3], OsStr::new("-AUTH_TYPE=exchangecode"));
+        assert_eq!(args[4], OsStr::new("-EpicPortal"));
+        let envs = command
+            .get_envs()
+            .map(|(k, v)| (k.to_owned(), v.map(ToOwned::to_owned)))
+            .collect::<BTreeMap<_, _>>();
+        assert_eq!(envs.get(OsStr::new("WINEDLLOVERRIDES")), Some(&None));
+        assert_eq!(
+            envs.get(OsStr::new("MTL_HUD_ENABLED")),
+            Some(&Some(OsStr::new("1").to_owned()))
+        );
+        assert_eq!(
+            envs.get(OsStr::new("ROSETTA_ADVERTISE_AVX")),
+            Some(&Some(OsStr::new("1").to_owned()))
         );
 
         fs::remove_dir_all(root).unwrap();

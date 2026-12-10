@@ -476,7 +476,7 @@ async fn download(
 
 /// The biggest `.exe` in the game's top two levels: what a build that names no
 /// launch program almost always means.
-fn largest_executable(root: &Path) -> Option<String> {
+pub(crate) fn largest_executable(root: &Path) -> Option<String> {
     let mut best: Option<(u64, String)> = None;
     let mut visit = |directory: &Path, prefix: &str| {
         let Ok(entries) = fs::read_dir(directory) else {
