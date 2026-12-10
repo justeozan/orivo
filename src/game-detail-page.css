@@ -1934,7 +1934,9 @@ html[data-form-factor="compact"] .gd-hero__logo { --gd-logo-box: clamp(56px, 12s
   display: grid;
   flex: 0 1 auto;
   min-height: 0;
-  grid-template-columns: minmax(0, 0.95fr) minmax(0, 1.3fr) minmax(0, 1fr);
+  /* Game info + Features lead the row now that About lives inside Game info,
+     so the first track takes the wide share before Achievements and Friends. */
+  grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) minmax(0, 0.95fr);
   grid-auto-rows: minmax(0, 1fr);
   gap: clamp(14px, 1.5vw, 24px);
   margin-inline: var(--gd-mg-left) var(--gd-mg-right);
@@ -2210,6 +2212,9 @@ html[data-form-factor="compact"] .gd-hero__logo { --gd-logo-box: clamp(56px, 12s
 
 .gd-features__list {
   display: grid;
+  /* Bound the single column so nowrap feature labels ellipsize instead of
+     widening the card past its track and triggering a horizontal scroller. */
+  grid-template-columns: minmax(0, 1fr);
   gap: 7px;
   margin: 0;
   padding: 0;
@@ -2218,6 +2223,7 @@ html[data-form-factor="compact"] .gd-hero__logo { --gd-logo-box: clamp(56px, 12s
 
 .gd-features__item {
   display: flex;
+  min-width: 0;
   align-items: center;
   gap: 9px;
   color: #e4e3e8;
@@ -2228,6 +2234,7 @@ html[data-form-factor="compact"] .gd-hero__logo { --gd-logo-box: clamp(56px, 12s
 .gd-features__item .icon {
   width: 17px;
   height: 17px;
+  flex-shrink: 0;
   color: var(--gd-dim);
 }
 
@@ -2624,7 +2631,7 @@ html[data-form-factor="compact"] .gd-hero__logo { --gd-logo-box: clamp(56px, 12s
     animation-duration: 0.001ms !important;
     animation-iteration-count: 1 !important;
     scroll-behavior: auto !important;
-    transition-duration: 0.001ms !important;
+    transition-duration: 0s !important;
   }
 }
 

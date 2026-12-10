@@ -69,20 +69,7 @@ for (const golden of GOLDENS) {
       });
     });
 
-    test("does not overflow the document horizontally", async ({ page }, testInfo) => {
-      // KNOWN PRODUCT DEFECT — `.gd-infocard--facts` (Game info + Features,
-      // sharing one card) is ~22px wider than its box at 1040px: the CSS
-      // spec's used-value rule turns its otherwise-default `overflow-x` into
-      // `auto` because `.gd-body > *` sets `overflow-y: auto` for the
-      // per-panel scroll+fade, and that sliver of horizontal overflow is real
-      // (`scrollWidth 393 / clientWidth 371`, measured locally), not a
-      // measurement artefact. Repro: open #/games/steam%3A1245620 at 1040x700
-      // and read `document.querySelector('.gd-infocard--facts')`'s
-      // `scrollWidth` vs `clientWidth`.
-      test.fixme(
-        golden.golden === "game-detail" && testInfo.project.name === "chromium-1040",
-        "the Game info / Features card overflows its box by ~22px at 1040px",
-      );
+    test("does not overflow the document horizontally", async ({ page }) => {
       await prepare(page, golden);
       const overflow = await documentOverflow(page);
       expect(

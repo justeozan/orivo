@@ -60,9 +60,12 @@ test.describe("game detail sections", () => {
     await expect(page.locator(`${detailHost} .gd-activity`)).toHaveCount(1);
     await expect(page.locator(`${detailHost} .gd-related`)).toHaveCount(1);
 
+    // About copy lives inside Game info without its own heading (`d9f9d31`),
+    // so Game info opens the panel sequence.
+    await expect(page.locator(`${detailHost} .gd-about`)).toHaveCount(1);
+
     const headings = await page.locator(`${detailHost} .gd-panel__title`).allTextContents();
     expect(headings).toEqual([
-      "About this game",
       "Game info",
       "Features",
       "Achievements",
