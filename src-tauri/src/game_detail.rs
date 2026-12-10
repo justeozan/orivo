@@ -9,7 +9,7 @@ use crate::catalog::{
     Catalog, Game, GameSource as CatalogGameSource, LaunchTarget, SOURCE_COVER_URL_KEY,
     SOURCE_DEVELOPER_KEY, SOURCE_GENRE_KEY, SOURCE_HERO_URL_KEY, SOURCE_INSTALL_PERCENT_KEY,
     SOURCE_INSTALLED_KEY, SOURCE_INSTALLING_KEY, SOURCE_LANDSCAPE_URL_KEY, SOURCE_NATIVE_MAC_KEY,
-    SOURCE_PLATFORMS_KEY, STEAM_STORE_GENRE_KEY, STEAM_STORE_PLATFORMS_KEY, WINE_STAGING_RUNNER_ID,
+    SOURCE_PLATFORMS_KEY, STEAM_STORE_GENRE_KEY, STEAM_STORE_PLATFORMS_KEY, is_wine_runner_id,
     WINLATOR_RUNNER_ID,
 };
 use serde::{Deserialize, Serialize};
@@ -909,7 +909,7 @@ fn project_catalog_game(
     cache_dir: Option<&Path>,
 ) -> GameDetailRecord {
     let source = match &game.launch_target {
-        LaunchTarget::Runner { runner_id, .. } if runner_id == WINE_STAGING_RUNNER_ID => {
+        LaunchTarget::Runner { runner_id, .. } if is_wine_runner_id(runner_id) => {
             GameSourceView::Wine
         }
         _ if game.id.starts_with("showcase-") => GameSourceView::Showcase,
@@ -924,8 +924,9 @@ fn project_catalog_game(
             runner_id,
             profile_id,
             game_ref,
-        } if runner_id == WINE_STAGING_RUNNER_ID => {
+        } if is_wine_runner_id(runner_id) => {
             cfg!(target_os = "macos")
+                && !cfg!(feature = "app-store")
                 && catalog
                     .wine_profile(profile_id)
                     .is_some_and(|profile| profile.enabled)
@@ -967,7 +968,7 @@ fn project_catalog_game(
             // Its files moved: the way back is to say where they are now.
             (LaunchTarget::Direct, _) if missing && cfg!(desktop) => PrimaryAction::Locate,
             (LaunchTarget::Runner { runner_id, .. }, GameSourceView::Wine)
-                if runner_id == WINE_STAGING_RUNNER_ID && !missing =>
+                if is_wine_runner_id(runner_id) && !missing =>
             {
                 PrimaryAction::ConfigureWine
             }
