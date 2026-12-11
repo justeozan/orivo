@@ -244,24 +244,28 @@ jobs:
       - name: Cache the plugin build
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: 'plugins/ryujinx -> target'
-          key: ryujinx-plugin
+          workspaces: |
+            plugins/ryujinx -> target
+            plugins/whisky -> target
+          key: official-plugins
 
       # A digest that differs is a build to fix, never an artefact to re-hash:
       # this step prints both so the diff is visible in the log, and fails.
-      - name: Rebuild the component and compare its digest
+      - name: Rebuild the components and compare their digests
         run: |
-          plugins/ryujinx/build.sh
-          DECLARED=$(python3 -c "import json;print(json.load(open('plugins/ryujinx/package/manifest.json'))['artifacts'][0]['sha256'])")
-          ACTUAL=$(shasum -a 256 plugins/ryujinx/package/component.wasm | cut -d' ' -f1)
-          echo "declared $DECLARED"
-          echo "rebuilt  $ACTUAL"
-          test "$DECLARED" = "$ACTUAL"
+          for plugin in ryujinx whisky; do
+            "plugins/$plugin/build.sh"
+            DECLARED=$(python3 -c "import json;print(json.load(open('plugins/$plugin/package/manifest.json'))['artifacts'][0]['sha256'])")
+            ACTUAL=$(shasum -a 256 "plugins/$plugin/package/component.wasm" | cut -d' ' -f1)
+            echo "$plugin declared $DECLARED"
+            echo "$plugin rebuilt  $ACTUAL"
+            test "$DECLARED" = "$ACTUAL"
+          done
 
       # The digest is only meaningful if the committed bytes are the ones that
       # were compared, so the rebuild must have changed nothing on disk.
-      - name: The committed artefact is byte-identical
-        run: git diff --exit-code -- plugins/ryujinx/package/component.wasm
+      - name: The committed artefacts are byte-identical
+        run: git diff --exit-code -- plugins/ryujinx/package/component.wasm plugins/whisky/package/component.wasm
 
   android:
     name: Android (cargo check)

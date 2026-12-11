@@ -129,6 +129,7 @@ describe("sourceOf", () => {
       game({ id: "a", source: "local" }),
       game({ id: "b", source: "wine" }),
       game({ id: "c", source: "wine", runner: "com.orivo.wine-staging" }),
+      game({ id: "w", source: "local", runner: "com.orivo.whisky" }),
       game({ id: "d", source: "local", runner: "com.orivo.winlator" }),
       game({ id: "e" }),
     ]) {

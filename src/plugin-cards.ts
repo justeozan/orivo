@@ -46,7 +46,7 @@ export function pluginCategory(
   const key = `${id} ${name}`.toLocaleLowerCase();
   if (/stream|moonlight|sunshine/.test(key)) return "streaming";
   if (/ryujinx|switch|ppsspp|psp|retroarch|emul|dolphin|pcsx|duckstation/.test(key)) return "emulation";
-  if (/winlator|wine/.test(key)) return "compatibility";
+  if (/winlator|wine|whisky/.test(key)) return "compatibility";
   if (/wallpaper|artwork|theme/.test(key)) return "visuals";
   if (/spotify|music/.test(key)) return "music";
   if (/ludusavi|save/.test(key)) return "saves";

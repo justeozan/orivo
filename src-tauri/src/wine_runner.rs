@@ -2231,7 +2231,7 @@ impl Drop for ProbePrefix {
     }
 }
 
-fn clear_untrusted_wine_environment(command: &mut Command) {
+pub(crate) fn clear_untrusted_wine_environment(command: &mut Command) {
     // Wine reads a broad family of WINE* switches. Carrying one from the
     // parent process into either the probe or launch could select another
     // application's prefix or loader. macOS's DYLD injection family is also
@@ -2909,6 +2909,29 @@ mod tests {
         symlink(&wine, &linked).unwrap();
         assert_eq!(
             probe_whisky_wine(&linked, &AtomicBool::new(false)),
+            Err(WineRunnerError::InvalidWine)
+        );
+
+        // Wine 10+/11 WoW64 Whisky layout: `Wine/bin/wine64 -> ../lib/wine/x86_64-unix/wine`.
+        let wine_root = root.join("Wine");
+        let bin_dir = wine_root.join("bin");
+        let unix_dir = wine_root.join("lib/wine/x86_64-unix");
+        fs::create_dir_all(&bin_dir).unwrap();
+        fs::create_dir_all(&unix_dir).unwrap();
+        let wow64_target = unix_dir.join("wine");
+        fs::write(&wow64_target, "#!/bin/sh\necho 'wine-11.19'\n").unwrap();
+        fs::set_permissions(&wow64_target, fs::Permissions::from_mode(0o755)).unwrap();
+        let wow64_link = bin_dir.join("wine64");
+        symlink("../lib/wine/x86_64-unix/wine", &wow64_link).unwrap();
+        assert_eq!(
+            probe_whisky_wine(&wow64_link, &AtomicBool::new(false)),
+            Ok(fs::canonicalize(&wow64_target).unwrap())
+        );
+
+        let escape_link = bin_dir.join("wine64-escape");
+        symlink("../../wine64", &escape_link).unwrap();
+        assert_eq!(
+            probe_whisky_wine(&escape_link, &AtomicBool::new(false)),
             Err(WineRunnerError::InvalidWine)
         );
 

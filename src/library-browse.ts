@@ -166,7 +166,11 @@ const STREAM_RUNNERS: ReadonlySet<string> = new Set(["com.orivo.gamestream"]);
  * Runners that start a file from a folder on this machine. Their games are
  * the player's own folders, whatever compatibility layer opens them.
  */
-const LOCAL_RUNNERS: ReadonlySet<string> = new Set(["com.orivo.wine-staging", "com.orivo.winlator"]);
+const LOCAL_RUNNERS: ReadonlySet<string> = new Set([
+  "com.orivo.wine-staging",
+  "com.orivo.whisky",
+  "com.orivo.winlator",
+]);
 
 /** The names Orivo gives a third-party runner it knows nothing about. */
 const KNOWN_RUNNER_LABELS: ReadonlyMap<string, string> = new Map([["com.orivo.retroarch", "RetroArch"]]);

@@ -21,7 +21,7 @@ use crate::plugin_runtime::PluginRuntime;
 use crate::runner_host::{
     CatalogStore, PreparedRunnerLaunch, RunnerHostError, RunnerImportLimits, RunnerImportProgress,
     RunnerPackage, apply_profile_validation, directory_grant_is_active, directory_identity,
-    import_runner_games, prepare_runner_launch, resolve_application, unix_millis,
+    import_runner_games, prepare_runner_launch_with_prefix_root, resolve_application, unix_millis,
     validate_profile_with_plugin,
 };
 use serde::Serialize;
@@ -1254,8 +1254,19 @@ impl ThirdPartyRunnerService {
             .runner_profile(profile_id)
             .is_some_and(|profile| profile.settings.launch_mode == RunnerLaunchMode::Stream);
         let cancelled = AtomicBool::new(false);
-        let launched = prepare_runner_launch(&package, &catalog, profile_id, game_ref, &cancelled)
-            .and_then(|prepared| prepared.spawn().map(|child| (prepared, child)));
+        let prefix_root = self
+            .managed_root
+            .as_ref()
+            .map(|root| root.join("wine-prefixes"));
+        let launched = prepare_runner_launch_with_prefix_root(
+            &package,
+            &catalog,
+            profile_id,
+            game_ref,
+            prefix_root.as_deref(),
+            &cancelled,
+        )
+        .and_then(|prepared| prepared.spawn().map(|child| (prepared, child)));
         match launched {
             Ok((prepared, child)) => {
                 Ok((prepared.title().to_owned(), child, prepared.stream_quit()))
