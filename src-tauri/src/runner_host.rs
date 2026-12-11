@@ -1226,6 +1226,11 @@ pub struct PreparedRunnerLaunch {
     program: PathBuf,
     arguments: Vec<PathBuf>,
     working_directory: Option<PathBuf>,
+    /// Private Orivo-managed Wine prefix for the `com.orivo.whisky` Wasm
+    /// runner plugin. When present, `command()` strips inherited Wine/DYLD
+    /// variables, sets `WINEPREFIX` and `ROSETTA_ADVERTISE_AVX=1`, and never
+    /// injects DXVK overrides.
+    whisky_prefix: Option<PathBuf>,
     title: String,
 }
 
@@ -1239,6 +1244,12 @@ impl PreparedRunnerLaunch {
     /// splitting or interpolation happens anywhere in this path.
     pub fn command(&self) -> Command {
         let mut command = Command::new(&self.program);
+        if let Some(prefix) = self.whisky_prefix.as_ref() {
+            crate::wine_runner::clear_untrusted_wine_environment(&mut command);
+            command
+                .env("WINEPREFIX", prefix)
+                .env("ROSETTA_ADVERTISE_AVX", "1");
+        }
         command
             .args(&self.arguments)
             .stdin(Stdio::null())
@@ -1284,6 +1295,7 @@ impl PreparedRunnerLaunch {
             program: self.program.clone(),
             arguments: vec![PathBuf::from("quit"), self.arguments[1].clone()],
             working_directory: self.working_directory.clone(),
+            whisky_prefix: None,
             title: self.title.clone(),
         })
     }
@@ -1297,11 +1309,23 @@ impl PreparedRunnerLaunch {
 /// the call that was made, and only then does the host resolve an application
 /// and a file. A plugin that refuses, lies or hangs stops the launch at its own
 /// step, and none of those steps can produce a command line.
+#[cfg(test)]
 pub fn prepare_runner_launch(
     package: &RunnerPackage,
     catalog: &Catalog,
     profile_id: &str,
     game_ref: &str,
+    cancelled: &AtomicBool,
+) -> Result<PreparedRunnerLaunch, RunnerHostError> {
+    prepare_runner_launch_with_prefix_root(package, catalog, profile_id, game_ref, None, cancelled)
+}
+
+pub fn prepare_runner_launch_with_prefix_root(
+    package: &RunnerPackage,
+    catalog: &Catalog,
+    profile_id: &str,
+    game_ref: &str,
+    prefix_root: Option<&Path>,
     cancelled: &AtomicBool,
 ) -> Result<PreparedRunnerLaunch, RunnerHostError> {
     let profile = usable_profile(catalog, package, profile_id)?;
@@ -1364,11 +1388,34 @@ pub fn prepare_runner_launch(
 
     match intent.mode() {
         // The v1 contract's shape: the application is started in its own
-        // directory with the resolved game file as its single argument.
+        // directory with the resolved game file as its single argument, except
+        // for `com.orivo.whisky`, where the host isolates a private Orivo
+        // Wine/D3DMetal prefix so Whisky's own container plists are never
+        // touched and DXVK is never injected.
+        PluginLaunchMode::Default if package.plugin_id() == crate::catalog::WHISKY_RUNNER_ID => {
+            if cfg!(feature = "app-store") {
+                return Err(RunnerHostError::ApplicationUnavailable);
+            }
+            let validated_wine = crate::wine_runner::probe_whisky_wine(&application, cancelled)
+                .map_err(|_| RunnerHostError::ApplicationUnavailable)?;
+            let prefix_root = prefix_root.ok_or(RunnerHostError::ApplicationUnavailable)?;
+            let prefix = crate::wine_runner::ensure_managed_profile_prefix(prefix_root, profile_id)
+                .map_err(|_| RunnerHostError::ApplicationUnavailable)?;
+            crate::wine_runner::initialize_managed_wine_prefix(&validated_wine, &prefix)
+                .map_err(|_| RunnerHostError::ApplicationUnavailable)?;
+            Ok(PreparedRunnerLaunch {
+                working_directory: game_file.parent().map(Path::to_path_buf),
+                program: validated_wine,
+                arguments: vec![game_file],
+                whisky_prefix: Some(prefix),
+                title: entry.title.clone(),
+            })
+        }
         PluginLaunchMode::Default => Ok(PreparedRunnerLaunch {
             working_directory: application.parent().map(Path::to_path_buf),
             program: application,
             arguments: vec![game_file],
+            whisky_prefix: None,
             title: entry.title.clone(),
         }),
         // A stream: the resolved file is the host's own placeholder document,
@@ -1385,6 +1432,7 @@ pub fn prepare_runner_launch(
                     PathBuf::from(host),
                     PathBuf::from(app),
                 ],
+                whisky_prefix: None,
                 title: entry.title.clone(),
             })
         }
@@ -1862,6 +1910,7 @@ mod tests {
             program: PathBuf::from("/Applications/Moonlight.app/Contents/MacOS/Moonlight"),
             arguments: arguments.iter().map(PathBuf::from).collect(),
             working_directory: None,
+            whisky_prefix: None,
             title: "Hades II".into(),
         }
     }

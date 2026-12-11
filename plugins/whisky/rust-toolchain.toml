@@ -1,0 +1,5 @@
+# The committed `package/component.wasm` carries a SHA-256 the test suite and CI
+# verify, so the compiler is pinned to the same release as `plugins/ryujinx`.
+[toolchain]
+channel = "1.98.1"
+targets = ["wasm32-unknown-unknown"]

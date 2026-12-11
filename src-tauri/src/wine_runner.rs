@@ -1235,7 +1235,7 @@ fn dxvk_target_path(prefix: &Path, relative: &str) -> Result<PathBuf, WineRunner
     Ok(directory.join(file_name))
 }
 
-fn initialize_managed_wine_prefix(
+pub(crate) fn initialize_managed_wine_prefix(
     wine_binary: &Path,
     prefix: &Path,
 ) -> Result<(), WineRunnerError> {
@@ -2058,7 +2058,7 @@ impl Drop for ProbePrefix {
     }
 }
 
-fn clear_untrusted_wine_environment(command: &mut Command) {
+pub(crate) fn clear_untrusted_wine_environment(command: &mut Command) {
     // Wine reads a broad family of WINE* switches. Carrying one from the
     // parent process into either the probe or launch could select another
     // application's prefix or loader. macOS's DYLD injection family is also

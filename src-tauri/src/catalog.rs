@@ -1501,10 +1501,24 @@ impl Catalog {
         Ok(())
     }
 
+    /// Whether a runner launch target belongs to a host-owned `WineProfile`
+    /// rather than a Wasm plugin `RunnerProfile`. Wine-Staging is always a
+    /// built-in Wine profile; `com.orivo.whisky` may be backed either by a
+    /// legacy built-in `WineProfile` or by the `com.orivo.whisky` Wasm runner
+    /// plugin (`runner_profiles`).
+    pub fn is_wine_profile_runner(&self, runner_id: &str, profile_id: &str) -> bool {
+        runner_id == WINE_STAGING_RUNNER_ID
+            || (runner_id == WHISKY_RUNNER_ID
+                && self
+                    .wine_profiles
+                    .iter()
+                    .any(|profile| profile.id == profile_id))
+    }
+
     pub fn add(&mut self, game: Game) -> Result<(), CatalogError> {
         game.validate()?;
         if let Some((runner_id, profile_id, game_ref)) = runner_target_key(&game) {
-            if is_wine_runner_id(runner_id) {
+            if self.is_wine_profile_runner(runner_id, profile_id) {
                 self.validate_wine_runner_reference(profile_id, game_ref)?;
             }
             if runner_id == WINLATOR_RUNNER_ID {
@@ -1828,7 +1842,7 @@ impl Catalog {
             CatalogError::Invalid("upsert_runner requires a runner launch target".into())
         })?;
 
-        if is_wine_runner_id(runner_id) {
+        if self.is_wine_profile_runner(runner_id, profile_id) {
             self.validate_wine_runner_reference(profile_id, game_ref)?;
         }
         if runner_id == WINLATOR_RUNNER_ID {
@@ -2753,7 +2767,9 @@ impl Catalog {
                         "duplicate runner game reference for profile".into(),
                     ));
                 }
-                if is_wine_runner_id(runner_id) {
+                let is_wine_profile_target = runner_id == WINE_STAGING_RUNNER_ID
+                    || (runner_id == WHISKY_RUNNER_ID && wine_profiles.contains_key(profile_id));
+                if is_wine_profile_target {
                     let profile = wine_profiles.get(profile_id).ok_or_else(|| {
                         CatalogError::Invalid("Wine game references an unknown profile".into())
                     })?;
@@ -2800,7 +2816,7 @@ impl Catalog {
                 // not cost the user the games it imported, and an orphan simply
                 // reports why it cannot start. What is refused is a card
                 // pointing at a profile that exists and disagrees with it.
-                if !is_wine_runner_id(runner_id)
+                if !is_wine_profile_target
                     && runner_id != WINLATOR_RUNNER_ID
                     && !is_console_runner_id(runner_id)
                     && let Some(profile) = runner_profiles.get(profile_id)

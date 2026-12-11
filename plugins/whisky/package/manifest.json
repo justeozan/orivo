@@ -1,0 +1,23 @@
+{
+  "id": "com.orivo.whisky",
+  "name": "Whisky",
+  "version": "1.0.0",
+  "sdk": "orivo-plugin@1",
+  "minOrivoVersion": "0.4.32",
+  "extensions": [
+    "runner"
+  ],
+  "capabilities": [
+    "runner_prepare",
+    "files_read"
+  ],
+  "networkDomains": [],
+  "artifacts": [
+    {
+      "path": "component.wasm",
+      "kind": "component",
+      "sha256": "b8ea0bd0c5a84f29a1e41aea8fe292133b6a59742d37362ff9f7c30a37991637",
+      "byteSize": 44933
+    }
+  ]
+}

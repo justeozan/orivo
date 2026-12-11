@@ -63,6 +63,8 @@ mod shortcut;
 // grant, import, process — and nothing a release build executes.
 #[cfg(test)]
 mod ryujinx_plugin;
+#[cfg(test)]
+mod whisky_plugin;
 mod source_epic;
 mod source_gog;
 mod source_instant_gaming;
@@ -7156,7 +7158,7 @@ async fn launch_game_inner(
                 runner_id,
                 profile_id,
                 game_ref,
-            } if is_wine_runner_id(runner_id) => {
+            } if catalog.is_wine_profile_runner(runner_id, profile_id) => {
                 let profile = catalog.wine_profile(profile_id).cloned().ok_or_else(|| {
                     "This Wine profile is no longer available. Review its setup and try again."
                         .to_string()
@@ -7238,7 +7240,7 @@ async fn launch_game_inner(
                 runner_id,
                 profile_id,
                 game_ref,
-            } if !is_wine_runner_id(runner_id)
+            } if !catalog.is_wine_profile_runner(runner_id, profile_id)
                 && runner_id != WINLATOR_RUNNER_ID
                 && !is_console_runner_id(runner_id) =>
             {

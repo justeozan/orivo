@@ -6,6 +6,7 @@ describe("pluginCategory", () => {
     expect(pluginCategory("com.orivo.gamestream", "Moonlight")).toBe("streaming");
     expect(pluginCategory("org.ryujinx.runner", "Ryujinx")).toBe("emulation");
     expect(pluginCategory("wine", "Wine")).toBe("compatibility");
+    expect(pluginCategory("com.orivo.whisky", "Whisky", ["runner"])).toBe("compatibility");
     expect(pluginCategory("winlator", "Winlator")).toBe("compatibility");
     expect(pluginCategory("wallpaper-searcher", "Wallpaper Searcher")).toBe("visuals");
     expect(pluginCategory("", "Spotify")).toBe("music");
