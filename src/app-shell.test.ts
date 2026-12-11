@@ -1744,6 +1744,177 @@ describe("application shell against the desktop backend", () => {
     expect(moves).toBeGreaterThan(0);
     expect(moves).toBeLessThan(4);
   });
+
+  it("slides the rendered window in both directions when scrolled by hand without clicking", async () => {
+    backend.library = Array.from({ length: 130 }, (_, index) => ({
+      id: `local:game-${String(index).padStart(3, "0")}`,
+      title: `Game ${index}`,
+      source: "local",
+      launchable: true,
+      lastPlayedAt: `${index} days ago`,
+      playTimeSeconds: (130 - index) * 3_600,
+      coverUrl: `cache:cover-${index}.jpg`,
+    }));
+    mount();
+    await goto("#/library");
+
+    const rail = root.querySelector<HTMLElement>("#game-cards");
+    if (!rail) throw new Error("the rail must exist");
+
+    const CARD_WIDTH = 148;
+    const CARD_STEP = 158;
+    const VIEWPORT_WIDTH = 1440;
+    const offsetLeftDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetLeft");
+    const offsetWidthDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetWidth");
+    Object.defineProperty(rail, "clientWidth", { value: VIEWPORT_WIDTH, configurable: true });
+    Object.defineProperty(HTMLElement.prototype, "offsetLeft", {
+      configurable: true,
+      get(this: HTMLElement) {
+        if (this.parentElement === rail && this.classList.contains("game-card")) {
+          return Array.prototype.indexOf.call(rail.children, this) * CARD_STEP;
+        }
+        return offsetLeftDesc?.get?.call(this) ?? 0;
+      },
+    });
+    Object.defineProperty(HTMLElement.prototype, "offsetWidth", {
+      configurable: true,
+      get(this: HTMLElement) {
+        if (this.parentElement === rail && this.classList.contains("game-card")) {
+          return CARD_WIDTH;
+        }
+        return offsetWidthDesc?.get?.call(this) ?? 0;
+      },
+    });
+
+    const nextFrame = (): Promise<void> =>
+      new Promise((resolve) => requestAnimationFrame(() => resolve()));
+
+    const scrollTo = async (left: number): Promise<void> => {
+      rail.scrollLeft = Math.max(0, left);
+      rail.dispatchEvent(new Event("scroll"));
+      await nextFrame();
+      await settle();
+    };
+
+    try {
+      // Starting at the first game, scrolling right by hand loads every game
+      // up to the end of the library without ever changing the selection.
+      expect(libraryCardIds()[0]).toBe("local:game-000");
+      expect(libraryCardIds()).not.toContain("local:game-129");
+      await scrollTo(0);
+
+      for (let guard = 0; guard < 30 && !libraryCardIds().includes("local:game-129"); guard += 1) {
+        const maxLeft = Math.max(0, libraryCardIds().length * CARD_STEP - VIEWPORT_WIDTH);
+        await scrollTo(Math.min(maxLeft, rail.scrollLeft + 900));
+      }
+      expect(libraryCardIds()).toContain("local:game-129");
+      // The hero stayed on the first game the whole time.
+      expect(root.querySelector("#hero-title")?.textContent).toBe("Game 0");
+
+      // Click the last game so the selection is now at the far right, then
+      // scroll back left by hand all the way to the first game.
+      root
+        .querySelector<HTMLButtonElement>('#game-cards .game-card[data-game-id="local:game-129"]')
+        ?.click();
+      await settle();
+      expect(root.querySelector("#hero-title")?.textContent).toBe("Game 129");
+      expect(libraryCardIds()).not.toContain("local:game-000");
+
+      const rightEnd = Math.max(0, libraryCardIds().length * CARD_STEP - VIEWPORT_WIDTH);
+      await scrollTo(rightEnd);
+
+      for (let guard = 0; guard < 30 && !libraryCardIds().includes("local:game-000"); guard += 1) {
+        await scrollTo(Math.max(0, rail.scrollLeft - 900));
+      }
+      expect(libraryCardIds()).toContain("local:game-000");
+      expect(root.querySelector("#hero-title")?.textContent).toBe("Game 129");
+
+      // Newly revealed cards got their cache covers hydrated, and the repaint
+      // that painted them did not yank the shelf back to Game 129.
+      await settleAll();
+      expect(libraryCardIds()).toContain("local:game-000");
+      const firstCardImg = root.querySelector<HTMLImageElement>(
+        '#game-cards .game-card[data-game-id="local:game-000"] .card-art--portrait',
+      );
+      expect(firstCardImg?.getAttribute("src")).toContain("cover-0.jpg");
+
+      // Clicking a card in the scrolled stretch selects it without jumping away.
+      root
+        .querySelector<HTMLButtonElement>('#game-cards .game-card[data-game-id="local:game-003"]')
+        ?.click();
+      await settle();
+      expect(root.querySelector("#hero-title")?.textContent).toBe("Game 3");
+      expect(libraryCardIds()).toContain("local:game-000");
+    } finally {
+      if (offsetLeftDesc) Object.defineProperty(HTMLElement.prototype, "offsetLeft", offsetLeftDesc);
+      if (offsetWidthDesc) Object.defineProperty(HTMLElement.prototype, "offsetWidth", offsetWidthDesc);
+    }
+  });
+
+  it("does not slide the window backward while scrolling forward out of a wrap", async () => {
+    backend.library = Array.from({ length: 130 }, (_, index) => ({
+      id: `local:game-${String(index).padStart(3, "0")}`,
+      title: `Game ${index}`,
+      source: "local",
+      launchable: true,
+      lastPlayedAt: `${index} days ago`,
+      playTimeSeconds: (130 - index) * 3_600,
+    }));
+    mount();
+    await goto("#/library");
+
+    const rail = root.querySelector<HTMLElement>("#game-cards");
+    if (!rail) throw new Error("the rail must exist");
+
+    const CARD_WIDTH = 148;
+    const CARD_STEP = 158;
+    const VIEWPORT_WIDTH = 1440;
+    const offsetLeftDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetLeft");
+    const offsetWidthDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetWidth");
+    Object.defineProperty(rail, "clientWidth", { value: VIEWPORT_WIDTH, configurable: true });
+    Object.defineProperty(HTMLElement.prototype, "offsetLeft", {
+      configurable: true,
+      get(this: HTMLElement) {
+        if (this.parentElement === rail && this.classList.contains("game-card")) {
+          return Array.prototype.indexOf.call(rail.children, this) * CARD_STEP;
+        }
+        return offsetLeftDesc?.get?.call(this) ?? 0;
+      },
+    });
+    Object.defineProperty(HTMLElement.prototype, "offsetWidth", {
+      configurable: true,
+      get(this: HTMLElement) {
+        if (this.parentElement === rail && this.classList.contains("game-card")) {
+          return CARD_WIDTH;
+        }
+        return offsetWidthDesc?.get?.call(this) ?? 0;
+      },
+    });
+
+    const nextFrame = (): Promise<void> =>
+      new Promise((resolve) => requestAnimationFrame(() => resolve()));
+
+    try {
+      // Step left once from game 0: wraps to game 129 and moves the window to
+      // the end while scrollLeft starts at 0. Smooth-scrolling rightward toward
+      // game 129 passes through the left margin, and must not pull the window
+      // back left and detach game 129.
+      rail.dispatchEvent(new CustomEvent(NAV_STEP_EVENT, { detail: { delta: -1 }, cancelable: true }));
+      await settle();
+      const wrapped = libraryCardIds();
+      expect(wrapped).toContain("local:game-129");
+
+      rail.scrollLeft = 240;
+      rail.dispatchEvent(new Event("scroll"));
+      await nextFrame();
+      await settle();
+
+      expect(libraryCardIds()).toEqual(wrapped);
+    } finally {
+      if (offsetLeftDesc) Object.defineProperty(HTMLElement.prototype, "offsetLeft", offsetLeftDesc);
+      if (offsetWidthDesc) Object.defineProperty(HTMLElement.prototype, "offsetWidth", offsetWidthDesc);
+    }
+  });
 });
 
 /**

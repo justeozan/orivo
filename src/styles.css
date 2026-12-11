@@ -1396,6 +1396,7 @@ html[data-device="phone"] .nav-indicator { display: none; }
   padding: 8px 14px var(--rail-focus-bleed) 3px;
   overflow-x: auto;
   overflow-y: visible;
+  overflow-anchor: none;
   scroll-snap-type: x proximity;
   scrollbar-width: none;
 }

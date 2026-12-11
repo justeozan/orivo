@@ -962,21 +962,32 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
    */
   /** Where the rendered window starts in the visible library. */
   let railWindowStart = 0;
+  /**
+   * Whether the window follows the selected game. Hand scrolling (trackpad,
+   * wheel, touch) frees it so background repaints — hydrated covers arriving,
+   * a refresh tick — do not yank the shelf back to a selection that scrolled
+   * off screen; picking a game or changing the shelf re-attaches it.
+   */
+  let railFollowsSelection = true;
+  /** The rail's `scrollLeft` on the previous frame, to tell which way it moves. */
+  let lastRailScrollLeft = 0;
 
-  const railGames = (games: LibraryGame[]): LibraryGame[] => {
+  const railGames = (games: LibraryGame[], targetStart?: number): LibraryGame[] => {
     if (games.length <= MAX_RENDERED_LIBRARY_CARDS) {
       railWindowStart = 0;
       return games;
     }
 
-    const selectedIndex = Math.max(0, games.findIndex((game) => game.id === state.selectedId));
     const lastStart = games.length - MAX_RENDERED_LIBRARY_CARDS;
-    let start = Math.min(Math.max(0, railWindowStart), lastStart);
-    if (
-      selectedIndex < start + RAIL_WINDOW_MARGIN ||
-      selectedIndex >= start + MAX_RENDERED_LIBRARY_CARDS - RAIL_WINDOW_MARGIN
-    ) {
-      start = selectedIndex - Math.floor(MAX_RENDERED_LIBRARY_CARDS / 2);
+    let start = Math.min(Math.max(0, targetStart ?? railWindowStart), lastStart);
+    if (targetStart === undefined && railFollowsSelection) {
+      const selectedIndex = Math.max(0, games.findIndex((game) => game.id === state.selectedId));
+      if (
+        selectedIndex < start + RAIL_WINDOW_MARGIN ||
+        selectedIndex >= start + MAX_RENDERED_LIBRARY_CARDS - RAIL_WINDOW_MARGIN
+      ) {
+        start = selectedIndex - Math.floor(MAX_RENDERED_LIBRARY_CARDS / 2);
+      }
     }
 
     railWindowStart = Math.min(Math.max(0, start), lastStart);
@@ -1459,6 +1470,7 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
     if (!kept) {
       state.selectedId = games[0]?.id ?? state.selectedId;
     }
+    railFollowsSelection = true;
     renderSelection();
     if (!kept) {
       refs.cards.scrollTo?.({ left: 0, behavior: prefersReducedMotion() ? "auto" : "smooth" });
@@ -1523,18 +1535,20 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
    * was puts the whole shelf back, because the games between them keep their
    * order and their widths.
    */
-  const railAnchor = (): { id: string; offset: number } | null => {
+  const railAnchor = (): { id: string; offset: number; scrollLeft: number } | null => {
     const edge = refs.cards.scrollLeft;
     for (const card of refs.cards.querySelectorAll<HTMLButtonElement>(".game-card")) {
       const id = card.dataset.gameId;
-      if (id && card.offsetLeft + card.offsetWidth > edge) return { id, offset: card.offsetLeft };
+      if (id && card.offsetLeft + card.offsetWidth > edge) {
+        return { id, offset: card.offsetLeft, scrollLeft: edge };
+      }
     }
     return null;
   };
 
-  const renderCards = (): void => {
+  const renderCards = (targetStart?: number): LibraryGame[] => {
     const windowBefore = railWindowStart;
-    const games = railGames(visibleGames());
+    const games = railGames(visibleGames(), targetStart);
     // Only a window that moved can shift the shelf under the eye, and reading
     // an offset forces a layout, so nothing is measured on an ordinary repaint.
     const anchor = windowBefore === railWindowStart ? null : railAnchor();
@@ -1546,7 +1560,7 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
         empty.textContent = t("app.rail.empty");
         refs.cards.replaceChildren(empty);
       }
-      return;
+      return games;
     }
 
     refs.cards.querySelector(".rail-empty")?.remove();
@@ -1575,6 +1589,8 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
     // inserts, and a card that stays put is never moved.
     let cursor = refs.cards.firstElementChild;
     const selectedIndex = games.findIndex((game) => game.id === state.selectedId);
+    const focalIndex =
+      railFollowsSelection && selectedIndex >= 0 ? selectedIndex : Math.floor(games.length / 2);
     for (const [index, game] of games.entries()) {
       const card = cardsById.get(game.id) ?? createGameCard();
       if (cursor === card) {
@@ -1582,20 +1598,23 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
       } else {
         refs.cards.insertBefore(card, cursor);
       }
-      // How far the card is from the one on screen decides what it fetches
-      // and how urgently: the shelf starts at the selection, not at the
-      // window's first card, which a re-centred window has scrolled away.
-      const distance = selectedIndex < 0 ? index : Math.abs(index - selectedIndex);
-      syncGameCard(card, game, distance, game.id === state.selectedId);
+      // How far the card is from what is on screen decides what it fetches
+      // and how urgently: the shelf starts at the selection, or at the centre
+      // of a window the player scrolled to by hand.
+      const distance = Math.abs(index - focalIndex);
+      const nearSelected = selectedIndex >= 0 && Math.abs(index - selectedIndex) <= 1;
+      syncGameCard(card, game, distance, game.id === state.selectedId, nearSelected);
     }
 
-    if (!anchor) return;
+    if (!anchor) return games;
     const moved = Array.from(refs.cards.querySelectorAll<HTMLButtonElement>(".game-card")).find(
       (card) => card.dataset.gameId === anchor.id,
     );
     // A wrap from one end of the library to the other shares no card with the
     // window it left, and that one is meant to jump.
-    if (moved) refs.cards.scrollLeft += moved.offsetLeft - anchor.offset;
+    if (moved) refs.cards.scrollLeft = anchor.scrollLeft + (moved.offsetLeft - anchor.offset);
+    lastRailScrollLeft = refs.cards.scrollLeft;
+    return games;
   };
 
   /**
@@ -1719,6 +1738,7 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
     game: LibraryGame,
     distance: number,
     selected: boolean,
+    nearSelected: boolean,
   ): void => {
     const portrait = card.querySelector<HTMLImageElement>(".card-art--portrait");
     const landscape = card.querySelector<HTMLImageElement>(".card-art--landscape");
@@ -1757,7 +1777,7 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
     // The landscape art is 1920 pixels wide and shown by one card at a time.
     // Fetching it for every card in the window was dozens of megabytes racing
     // the wallpaper, so only the selection and its two neighbours ask for it.
-    if (distance <= 1) {
+    if (nearSelected) {
       assignCardImage(
         landscape,
         [game.landscapeUrl ?? "", game.heroUrl, game.coverUrl ?? "", fallback],
@@ -1922,6 +1942,7 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
     const titleChanged = refs.title.textContent !== game.title;
     if (!visibleGames().some((candidate) => candidate.id === state.selectedId)) {
       state.selectedId = game.id;
+      railFollowsSelection = true;
     }
 
     // The pill is the genre and only the genre. "Library" is what the backend
@@ -2052,9 +2073,9 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
     updatePlayAmbient(game);
     primeNeighbourLogos();
     renderBrowseBar();
-    renderCards();
+    const renderedCards = renderCards();
     renderLaunchFeedback();
-    hydrateLibraryMedia([game, ...railGames(visibleGames())]);
+    hydrateLibraryMedia([game, ...renderedCards]);
   };
 
   const selectGame = (id: string, scroll = true): void => {
@@ -2063,6 +2084,7 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
     }
 
     state.selectedId = id;
+    railFollowsSelection = true;
     // The list was about *that* game. Left and right on Play change the game
     // under it, so an open list would be answering a question nobody asked.
     closeLaunchMenu();
@@ -2379,11 +2401,15 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
     state.games = library.games;
     state.libraryMediaTokens = library.mediaTokens;
     pendingLibraryMediaIds.clear();
+    const previousSelectedId = state.selectedId;
     state.selectedId = library.games.some((game) => game.id === importedId)
       ? importedId!
       : library.games.some((game) => game.id === state.selectedId)
         ? state.selectedId
         : library.games[0]?.id ?? "";
+    if (importedId || state.selectedId !== previousSelectedId) {
+      railFollowsSelection = true;
+    }
     // Set before the render: it is what lets the Library commit to showing
     // either the scene or the welcome screen instead of holding its backdrop.
     libraryLoaded = true;
@@ -6618,6 +6644,71 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
 
   // The keys step the rail through the library's own list: the rail renders a
   // window of it, so the card after the last one on screen is ours to name.
+  // Hand scrolling (trackpad, wheel, touch) moves the viewport without moving
+  // the selection, so approaching either edge of the rendered window slides it
+  // in that direction and compensates `scrollLeft` in the same frame.
+  const slideRailWindowForScroll = (): void => {
+    const scrollLeft = refs.cards.scrollLeft;
+    const delta = scrollLeft - lastRailScrollLeft;
+    lastRailScrollLeft = scrollLeft;
+
+    if (currentRoute.page !== "library" || refs.cards.hasAttribute("data-nav-driven")) {
+      return;
+    }
+
+    const games = visibleGames();
+    if (games.length <= MAX_RENDERED_LIBRARY_CARDS) {
+      return;
+    }
+
+    const viewportWidth = refs.cards.clientWidth;
+    if (viewportWidth <= 0) {
+      return;
+    }
+
+    const cards = Array.from(refs.cards.querySelectorAll<HTMLButtonElement>(".game-card"));
+    if (cards.length === 0 || (cards[0].offsetWidth === 0 && cards[cards.length - 1].offsetLeft === 0)) {
+      return;
+    }
+
+    const viewportRight = scrollLeft + viewportWidth;
+    let firstVisible = -1;
+    let lastVisible = 0;
+    for (let index = 0; index < cards.length; index += 1) {
+      const left = cards[index].offsetLeft;
+      const right = left + cards[index].offsetWidth;
+      if (firstVisible < 0 && right > scrollLeft) firstVisible = index;
+      if (left < viewportRight) lastVisible = index;
+      else if (firstVisible >= 0) break;
+    }
+    if (firstVisible < 0) firstVisible = cards.length - 1;
+
+    const lastStart = games.length - MAX_RENDERED_LIBRARY_CARDS;
+    const nearLeft = delta <= 0 && railWindowStart > 0 && firstVisible < RAIL_WINDOW_MARGIN;
+    const nearRight =
+      delta >= 0 && railWindowStart < lastStart && lastVisible >= cards.length - RAIL_WINDOW_MARGIN;
+    if (!nearLeft && !nearRight) {
+      return;
+    }
+
+    const visibleCenter = railWindowStart + Math.floor((firstVisible + lastVisible) / 2);
+    const nextStart = Math.min(
+      Math.max(0, visibleCenter - Math.floor(MAX_RENDERED_LIBRARY_CARDS / 2)),
+      lastStart,
+    );
+    if (
+      nextStart === railWindowStart ||
+      (nearLeft && !nearRight && nextStart > railWindowStart) ||
+      (nearRight && !nearLeft && nextStart < railWindowStart)
+    ) {
+      return;
+    }
+
+    railFollowsSelection = false;
+    const rendered = renderCards(nextStart);
+    hydrateLibraryMedia(rendered);
+  };
+
   // Cards leaving on the left fade over the first stretch of the shelf. Each
   // departing card gets its own mask, placed where the shelf's edge crosses
   // it; every other card has none, so the glass ones keep their blur. At rest
@@ -6626,6 +6717,7 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
   const syncShelfFade = (): void => {
     cancelAnimationFrame(shelfFadeFrame);
     shelfFadeFrame = requestAnimationFrame(() => {
+      slideRailWindowForScroll();
       const scrolled = refs.cards.scrollLeft > 4;
       const edge = refs.cards.getBoundingClientRect().left;
       for (const card of refs.cards.querySelectorAll<HTMLElement>(".game-card")) {
@@ -7361,13 +7453,17 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
       // and outlives every navigation, so re-applying a snapshot here would
       // discard a query typed on another page on the way back.
       if (restore?.selectedGameId && state.games.some((game) => game.id === restore.selectedGameId)) {
-        state.selectedId = restore.selectedGameId;
+        if (state.selectedId !== restore.selectedGameId) {
+          state.selectedId = restore.selectedGameId;
+          railFollowsSelection = true;
+        }
       }
       renderSelection(true);
       if (!restore) return;
       // The rail is a horizontal scroller, so the restored offset is its
       // `scrollLeft`; `PageRestoreState` keeps a single scroll field.
       refs.cards.scrollLeft = restore.scrollTop;
+      lastRailScrollLeft = refs.cards.scrollLeft;
       const focusKey = restore.focusKey;
       if (!focusKey) return;
       requestAnimationFrame(() => {
@@ -7884,6 +7980,7 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
     const value = refs.search.value;
     if (route.page === "library") {
       state.query = value;
+      railFollowsSelection = true;
       const matches = visibleGames();
       if (matches.length > 0 && !matches.some((game) => game.id === state.selectedId)) {
         state.selectedId = matches[0].id;
@@ -8414,6 +8511,7 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
   }
 
   return () => {
+    cancelAnimationFrame(shelfFadeFrame);
     stopRouting();
     attached.abort();
     runnerManager.dispose();
