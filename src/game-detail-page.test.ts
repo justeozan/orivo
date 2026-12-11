@@ -788,6 +788,76 @@ describe("game detail page on a device that cannot install", () => {
   });
 });
 
+describe("installing a Windows-only Epic game on macOS", () => {
+  const primary = () =>
+    container.querySelector<HTMLButtonElement>("[data-focus-key='primary-action']")!;
+  const menu = () => container.querySelector<HTMLElement>(".gd-store-choices .play-launch-menu")!;
+
+  async function mountEpicWindowsGame(
+    runnerStatus: { state: "ready" | "whisky-missing" | "unavailable"; ready: boolean },
+  ) {
+    const detail = createFallbackGameDetail(GAME_ID);
+    detail.title = "Death Stranding";
+    detail.source = "epic";
+    detail.hostPlatform = "macos";
+    detail.supportedPlatforms = ["windows"];
+    detail.macCompatibility = "not-native";
+    detail.primaryAction = "install-epic";
+    detail.installState = "not-installed";
+    detail.launchable = false;
+    const epicPcInstall = {
+      status: vi.fn(async () => runnerStatus),
+      install: vi.fn(async () => {}),
+    };
+    const page = createGameDetailPage({
+      navigate: () => {},
+      back: () => {},
+      play: () => {},
+      client: clientWithDetail(detail),
+      epicPcInstall: () => epicPcInstall,
+    });
+    host = new PageLifecycleHost(container, page);
+    await host.activate({ page: "game", gameId: GAME_ID, from: "library" });
+    await flush();
+    return epicPcInstall;
+  }
+
+  it("opens a PC version row with a Ready pill and installs on click when Whisky is installed", async () => {
+    const epicPcInstall = await mountEpicWindowsGame({ state: "ready", ready: true });
+    expect(primary().disabled).toBe(false);
+    expect(primary().textContent).toBe("Install");
+
+    primary().click();
+    await flush();
+
+    expect(epicPcInstall.status).toHaveBeenCalledTimes(1);
+    expect(menu().hidden).toBe(false);
+    const row = menu().querySelector<HTMLButtonElement>("[data-epic-pc-option='default']")!;
+    expect(row.disabled).toBe(false);
+    expect(row.querySelector(".play-launch-option__label")?.textContent).toBe("PC version");
+    expect(row.querySelector(".ws-pill")?.textContent).toBe("Ready");
+
+    row.click();
+    await flush();
+    expect(epicPcInstall.install).toHaveBeenCalledWith(GAME_ID, false);
+    expect(menu().hidden).toBe(true);
+  });
+
+  it("shows a disabled PC version row with a Whisky missing pill when Whisky is absent", async () => {
+    const epicPcInstall = await mountEpicWindowsGame({ state: "whisky-missing", ready: false });
+    primary().click();
+    await flush();
+
+    expect(menu().hidden).toBe(false);
+    const row = menu().querySelector<HTMLButtonElement>("[data-epic-pc-option='default']")!;
+    expect(row.disabled).toBe(true);
+    expect(row.querySelector(".ws-pill")?.textContent).toBe("Whisky missing");
+    row.click();
+    await flush();
+    expect(epicPcInstall.install).not.toHaveBeenCalled();
+  });
+});
+
 describe("watching an Epic install", () => {
   const status = (
     state: "not-installed" | "installing" | "installed",

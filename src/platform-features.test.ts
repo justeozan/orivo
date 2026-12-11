@@ -23,6 +23,7 @@ describe("platform features", () => {
         stepsAside: false,
         selfUpdates: false,
         showsDataFolder: false,
+        epicSelfDownload: false,
       }),
     ).toEqual({
       downloadablePlugins: false,
@@ -32,7 +33,14 @@ describe("platform features", () => {
       stepsAside: false,
       selfUpdates: false,
       showsDataFolder: false,
+      epicSelfDownload: false,
     });
+  });
+
+  it("reads epicSelfDownload when a direct macOS host enables it", () => {
+    expect(readPlatformFeatures({ epicSelfDownload: true }).epicSelfDownload).toBe(true);
+    expect(readPlatformFeatures({ epicSelfDownload: false }).epicSelfDownload).toBe(false);
+    expect(readPlatformFeatures({}).epicSelfDownload).toBe(false);
   });
 
   // Like every other flag, an answer the host did not give is the desktop's.

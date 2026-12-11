@@ -67,6 +67,11 @@ import {
   whenMediaSaveSettled,
 } from "./media-save-queue";
 import { fillStoreChoiceMenu, type StoreChoice, type StoreChoicesClient } from "./store-choices";
+import {
+  fillEpicPcInstallMenu,
+  type EpicPcInstallClient,
+  type EpicPcRunnerStatus,
+} from "./epic-pc-install";
 import { takeOpenOrigin, type OpenOrigin } from "./detail-origin";
 import { prefersReducedMotion } from "./motion";
 import { shopMark } from "./shop-marks";
@@ -311,6 +316,11 @@ export interface GameDetailPageOptions {
   playportInstalled?(): boolean;
   /** Whether the App Store may sell a GOG or Epic game's iOS version (iOS). */
   appStoreVersions?(): boolean;
+  /**
+   * Direct Windows Epic install menu on macOS (`epic-pc-install.ts`), or null
+   * when this build does not allow Epic self-download (e.g. Mac App Store).
+   */
+  epicPcInstall?(): EpicPcInstallClient | null;
   /**
    * The installer a repack is offered through (`quiky-install.ts`). Absent means
    * the real host; a test hands it a recorder.
@@ -813,12 +823,48 @@ export function createGameDetailPage(options: GameDetailPageOptions): AppPage {
   };
 
   const storeChoicesClient = (): StoreChoicesClient | null => options.storeChoices?.() ?? null;
+  const epicPcInstallClient = (): EpicPcInstallClient | null => options.epicPcInstall?.() ?? null;
   /** What the device lets Install do, read afresh for every resolution. */
   const actionOptions = () => ({
     storeChoices: storeChoicesClient() !== null,
     playport: options.playportInstalled?.() ?? false,
     appStoreVersions: options.appStoreVersions?.() ?? false,
+    epicSelfDownload: epicPcInstallClient() !== null,
   });
+
+  const offerEpicPcInstall = async (
+    pcClient: EpicPcInstallClient,
+    context: PageActivation,
+    gameId: GameId,
+    button: HTMLElement,
+    menu: HTMLElement,
+  ): Promise<void> => {
+    let status: EpicPcRunnerStatus;
+    try {
+      status = await pcClient.status();
+    } catch (error) {
+      if (isFresh(context, gameId)) {
+        showTransientStatus(requestErrorMessage(error, t("app.epicPc.statusFailed")));
+      }
+      return;
+    }
+    if (!isFresh(context, gameId)) return;
+    fillEpicPcInstallMenu(menu, status, (chooseFolder) => {
+      closeMoreMenu(button, menu);
+      void pcClient
+        .install(gameId, chooseFolder)
+        .then(() => {
+          if (!isFresh(context, gameId)) return;
+          showTransientStatus(t("detail.epic.starting"));
+          trackEpicInstall(context, gameId);
+        })
+        .catch((error) => {
+          if (!isFresh(context, gameId) || isUserCancellation(error)) return;
+          showTransientStatus(requestErrorMessage(error, t("detail.epic.startFailed")));
+        });
+    });
+    openMoreMenu(button, menu);
+  };
 
   /**
    * Install on a device that installs nothing: open the one place the host
@@ -1010,6 +1056,13 @@ export function createGameDetailPage(options: GameDetailPageOptions): AppPage {
       const choicesClient = storeChoicesClient();
       if (choicesClient && button && menu) {
         await offerStoreChoices(choicesClient, context, gameId, button, menu);
+      }
+      return;
+    }
+    if (action.intent === "install-epic-pc-menu") {
+      const pcClient = epicPcInstallClient();
+      if (pcClient && button && menu) {
+        await offerEpicPcInstall(pcClient, context, gameId, button, menu);
       }
       return;
     }
@@ -1665,7 +1718,7 @@ export function createGameDetailPage(options: GameDetailPageOptions): AppPage {
     button.append(glyph, element("span", "play-button__label", descriptor.label));
     if (descriptor.price) button.append(element("span", "gd-button__price", descriptor.price));
     applyPrimaryAmbient(button);
-    if (descriptor.intent !== "store-choices") {
+    if (descriptor.intent !== "store-choices" && descriptor.intent !== "install-epic-pc-menu") {
       button.addEventListener("click", () => void handlePrimaryAction());
       return button;
     }

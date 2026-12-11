@@ -317,9 +317,10 @@ pub fn provider_installable(provider: &str) -> bool {
 }
 
 /// Stores whose games Orivo downloads itself on this device rather than
-/// handing the download to the store's client (`epic_android.rs`).
+/// handing the download to the store's client (`epic_android.rs` on Android,
+/// `epic_macos.rs` on direct macOS).
 pub fn orivo_installs_on_this_device(provider: &str) -> bool {
-    cfg!(target_os = "android") && provider == "epic"
+    provider == "epic" && crate::platform::CURRENT.epic_self_download
 }
 
 /// Ask a connected store's own client to begin a download. Like Steam's install

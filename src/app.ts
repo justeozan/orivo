@@ -13,6 +13,7 @@ import {
   HOST_NAMES,
   blockedRunsOnLabel,
   isBlockedForHost,
+  isEpicMacPcInstallable,
 } from "./game-detail-model";
 import { ambientPalette } from "./ambient-colour";
 import { displayTitle } from "./game-title";
@@ -206,6 +207,11 @@ import { createDefaultQuikyClient } from "./quiky-install";
 import { grantStoreFolder, loadStoreFolderAccess, renderStoreFolders } from "./store-folders";
 import { DESKTOP_FEATURES, loadPlatformFeatures, type PlatformFeatures } from "./platform-features";
 import { createStoreChoicesClient, fillStoreChoiceMenu, type StoreChoice } from "./store-choices";
+import {
+  createEpicPcInstallClient,
+  fillEpicPcInstallMenu,
+  type EpicPcRunnerStatus,
+} from "./epic-pc-install";
 import { loadPlayportInstalled, playportTakes } from "./playport";
 import {
   NAV_STEP_EVENT,
@@ -641,6 +647,7 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
   // The games folders the host watches, by name and opaque id only.
   let gameFolders: GameFolderView[] = [];
   const storeChoices = createStoreChoicesClient();
+  const epicPcInstall = createEpicPcInstallClient();
   /**
    * Whether Playport is installed (`playport.ts`). Only iOS asks, and it asks
    * again each time Orivo comes back to the front.
@@ -1612,7 +1619,7 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
    * fallback on a Mac — so the hero and the detail page can never disagree.
    */
   const blockedOnThisMachine = (game: LibraryGame): boolean =>
-    isBlockedForHost(game);
+    isBlockedForHost(game, { epicSelfDownload: platformFeatures.epicSelfDownload });
 
   /**
    * What the button says instead of Play. It names what the game *does* run on
@@ -1905,6 +1912,40 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
       return;
     }
     fillStoreChoiceMenu(menu, choices, open);
+    menu.hidden = false;
+    menu.querySelector<HTMLButtonElement>("button")?.focus();
+  };
+
+  /**
+   * Install menu for a Windows-only Epic game on macOS: checks Whisky's
+   * readiness in Rust and displays a compact "PC version" row with a status
+   * pill (Ready / Whisky missing).
+   */
+  const offerEpicPcInstall = async (
+    game: LibraryGame,
+    menu: HTMLElement,
+    closeMenu: () => void,
+  ): Promise<void> => {
+    let status: EpicPcRunnerStatus;
+    try {
+      status = await epicPcInstall.status();
+    } catch (error) {
+      showToast(messageFromError(error, t("app.epicPc.statusFailed")));
+      return;
+    }
+    fillEpicPcInstallMenu(menu, status, (chooseFolder) => {
+      closeMenu();
+      showToast(t("app.launch.startingDownload", { title: game.title }));
+      void epicPcInstall
+        .install(game.id, chooseFolder)
+        .then(() => {
+          startInstallWatch(INSTALL_WATCH_GRACE_TICKS);
+        })
+        .catch((error) => {
+          if (String(error).toLowerCase() === "cancelled") return;
+          showToast(messageFromError(error, t("app.launch.failed", { title: game.title })));
+        });
+    });
     menu.hidden = false;
     menu.querySelector<HTMLButtonElement>("button")?.focus();
   };
@@ -5854,6 +5895,8 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
           // The download the launcher is already running is the answer here,
           // not a reason to start a second one.
           showToast(t("app.launch.alreadyDownloading", { title: game.title }));
+        } else if (game.source === "epic" && isEpicMacPcInstallable(game, platformFeatures.epicSelfDownload)) {
+          await offerEpicPcInstall(game, refs.playLaunchMenu, closeLaunchMenu);
         } else if (game.source === "epic") {
           showToast(t("app.launch.startingDownload", { title: game.title }));
           await invoke("install_epic_game", { gameId: game.id });
@@ -7555,6 +7598,7 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
         // is installed to take it.
         playportInstalled: () => playportInstalled,
         appStoreVersions: () => platformFeatures.appStoreVersions,
+        epicPcInstall: () => (platformFeatures.epicSelfDownload ? epicPcInstall : null),
         emulator: isTauriRuntime()
           ? {
               get: (gameId) => invoke("game_emulator", { gameId }),

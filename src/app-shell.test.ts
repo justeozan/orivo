@@ -2240,6 +2240,7 @@ describe("the application shell on iOS", () => {
     choices: [] as Record<string, unknown>[],
     library: [] as Record<string, unknown>[],
     playport: false,
+    epicPcStatus: { state: "ready", ready: true } as { state: string; ready: boolean },
   };
   const stardew = { id: "steam:413150", title: "Stardew Valley", source: "steam", launchable: false };
   const bioshock = {
@@ -2290,6 +2291,8 @@ describe("the application shell on iOS", () => {
           return backend.choices;
         case "is_playport_installed":
           return backend.playport;
+        case "get_epic_pc_runner_status":
+          return backend.epicPcStatus;
         case "get_preferences":
           return {};
         case "get_steam_account_status":
@@ -2464,6 +2467,61 @@ describe("the application shell on iOS", () => {
     playButton().click();
     await settle();
     expect(commandArgs("install_epic_game")).toEqual([{ gameId: "epic:SuperMeatBoy" }]);
+  });
+
+  it("opens the PC version Install menu for a Windows-only Epic game on macOS", async () => {
+    backend.features = {
+      downloadablePlugins: true,
+      localRunners: true,
+      storeChoices: false,
+      appStoreVersions: false,
+      stepsAside: true,
+      selfUpdates: true,
+      showsDataFolder: true,
+      epicSelfDownload: true,
+    };
+    backend.epicPcStatus = { state: "ready", ready: true };
+    backend.library = [
+      {
+        id: "epic:DeathStranding",
+        title: "Death Stranding",
+        source: "epic",
+        launchable: false,
+        hostPlatform: "macos",
+        supportedPlatforms: ["windows"],
+        macCompatibility: "not-native",
+        installState: "not-installed",
+      },
+    ];
+    mount();
+    await settle();
+
+    // Unblocked on direct macOS builds: offers Install instead of "Windows only".
+    expect(playButton().textContent).toContain("Install");
+    expect(playButton().hasAttribute("aria-disabled")).toBe(false);
+
+    playButton().click();
+    await settle();
+
+    expect(menu().hidden).toBe(false);
+    const row = menu().querySelector<HTMLButtonElement>("[data-epic-pc-option='default']")!;
+    expect(row.disabled).toBe(false);
+    expect(row.querySelector(".play-launch-option__label")?.textContent).toBe("PC version");
+    expect(row.querySelector(".ws-pill")?.textContent).toBe("Ready");
+
+    row.click();
+    await settle();
+    expect(commandArgs("install_epic_pc_game")).toEqual([
+      { gameId: "epic:DeathStranding", chooseFolder: false },
+    ]);
+
+    // When Whisky is absent, the row stays visible with a "Whisky missing" pill and is disabled.
+    backend.epicPcStatus = { state: "whisky-missing", ready: false };
+    playButton().click();
+    await settle();
+    const missingRow = menu().querySelector<HTMLButtonElement>("[data-epic-pc-option='default']")!;
+    expect(missingRow.disabled).toBe(true);
+    expect(missingRow.querySelector(".ws-pill")?.textContent).toBe("Whisky missing");
   });
 });
 
