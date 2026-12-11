@@ -47,7 +47,7 @@ export function pluginCategory(
   if (/stream|moonlight|sunshine/.test(key)) return "streaming";
   if (/ryujinx|switch|ppsspp|psp|retroarch|emul|dolphin|pcsx|duckstation/.test(key)) return "emulation";
   if (/winlator|wine|whisky/.test(key)) return "compatibility";
-  if (/wallpaper|artwork|theme/.test(key)) return "visuals";
+  if (/wallpaper|artwork|theme|dlss/.test(key)) return "visuals";
   if (/spotify|music/.test(key)) return "music";
   if (/ludusavi|save/.test(key)) return "saves";
   if (/playnite/.test(key)) return "library";

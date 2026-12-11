@@ -71,6 +71,26 @@ export function nxnativeCardStatus(
   return { text: t("app.plugins.ready"), tone: "ok" };
 }
 
+/** DLSS 5 Neural Rendering: Active when overlay runs, Ready once built, else missing count. */
+export function dlss5CardStatus(
+  status: {
+    supported: boolean;
+    ready: boolean;
+    running: boolean;
+    settingUp: boolean;
+    checks: ReadonlyArray<{ state: string }>;
+  } | null,
+): CardStatus | null {
+  if (!status) return null;
+  if (!status.supported) return { text: t("app.plugins.unsupported"), tone: "warn" };
+  if (status.running) return { text: t("dlss5.state.running"), tone: "ok" };
+  if (status.settingUp) return { text: t("dlss5.state.settingUp"), tone: "muted" };
+  if (status.ready) return { text: t("app.plugins.ready"), tone: "ok" };
+  const missing = status.checks.filter((check) => check.state !== "ok").length;
+  if (missing > 0) return { text: t("app.plugins.toInstall", { count: missing }), tone: "warn" };
+  return { text: t("app.plugins.ready"), tone: "ok" };
+}
+
 /** The grey line at the bottom of a plugin's ⋯ menu: version · source · updates. */
 export function pluginMetaLine(input: { version: string; trusted: boolean; automatic: boolean }): string {
   return [

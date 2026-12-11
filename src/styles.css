@@ -3209,7 +3209,7 @@ html:not([data-beta]) .plugins-debug-only { display: none !important; }
 
 /* Native Switch (Switch Natif), drawn by DESIGN.md §4.4: a head line with a count pill,
    then one plugin-field line per missing item (name, pill, its button). */
-#nxnative-body { padding: 0; }
+#nxnative-body, #dlss5-body { padding: 0; }
 .nxnative-panel { display: grid; gap: 18px; }
 .nxnative-section { display: grid; gap: 6px; }
 .nxnative-head { display: flex; align-items: center; gap: 10px; min-height: 32px; }
@@ -3221,7 +3221,7 @@ html:not([data-beta]) .plugins-debug-only { display: none !important; }
 .nxnative-check__actions { display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
 .nxnative-check .plugin-install-button { min-width: 0; }
 .nxnative-head .plugin-install-button { min-width: 0; }
-#nxnative-panel button:disabled { opacity: .38; cursor: default; }
+#nxnative-panel button:disabled, #dlss5-panel button:disabled { opacity: .38; cursor: default; }
 .nxnative-check__under { display: grid; grid-column: 1 / -1; gap: 6px; min-width: 0; }
 .nxnative-live { overflow: hidden; margin: 0; color: rgba(244,242,248,.5); font: 11.5px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; text-overflow: ellipsis; white-space: nowrap; }
 .nxnative-live--error { color: #f2a3a3; font-family: inherit; white-space: normal; }
