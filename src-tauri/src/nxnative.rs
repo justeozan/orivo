@@ -21,7 +21,7 @@
 //! What it never does: read `prod.keys`. The build is handed the path the
 //! player picked, and the file stays the script's business.
 //!
-//! This is the proof of concept described in `docs/nxnative.md`; the pure
+//! This is the proof of concept described in `docs/runners/nxnative.md`; the pure
 //! parts are here and tested, the process and window plumbing is in
 //! `nxnative_commands.rs`.
 

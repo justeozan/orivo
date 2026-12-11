@@ -6616,8 +6616,6 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
     await checkForUpdates();
   };
 
-  root.querySelector<HTMLButtonElement>("#previous-game")?.addEventListener("click", () => moveSelection(-1));
-  root.querySelector<HTMLButtonElement>("#next-game")?.addEventListener("click", () => moveSelection(1));
   // The keys step the rail through the library's own list: the rail renders a
   // window of it, so the card after the last one on screen is ours to name.
   // Cards leaving on the left fade over the first stretch of the shelf. Each
@@ -8565,8 +8563,6 @@ function normaliseGame(record: BackendRecord): NormalisedLibraryGame | null {
       systems: readStringArray(record, "systems"),
       hostPlatform,
       supportedPlatforms,
-      compatibleWithHost: readBoolean(record, "compatibleWithHost", "compatible_with_host"),
-      wineAttachable: readBoolean(record, "wineAttachable", "wine_attachable") ?? false,
       installState: readInstallState(record),
       installPercent: readNumber(record, "installPercent", "install_percent") ?? null,
       macCompatibility: readMacCompatibility(record),
@@ -9091,12 +9087,6 @@ function shell(): string {
            leans on its shadow in styles.css for the rest. -->
       <div class="scene-overlay scene-overlay--left" aria-hidden="true"></div>
       <div class="scene-overlay scene-overlay--bottom" aria-hidden="true"></div>
-
-      <!-- The arrows are left and right for the pointer. The keys already are
-           left and right, so they walk past these rather than stopping on a
-           second way to do what they just did. -->
-      <button id="previous-game" class="scene-arrow scene-arrow--previous" type="button" aria-label="${t("app.scene.previous")}" data-nav-skip>${icon("chevron-left")}</button>
-      <button id="next-game" class="scene-arrow scene-arrow--next" type="button" aria-label="${t("app.scene.next")}" data-nav-skip>${icon("chevron-right")}</button>
 
       <section class="hero-content" aria-live="polite">
         <!-- The wordmark when a store published one, the title text when it did

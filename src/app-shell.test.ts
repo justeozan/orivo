@@ -3,6 +3,7 @@ import type { AppRoute } from "./contracts";
 import type { GameDetailPageOptions } from "./game-detail-page";
 import { mountApp } from "./app";
 import type { AppPage } from "./page-lifecycle";
+import { NAV_STEP_EVENT } from "./spatial-nav";
 
 /**
  * The shell owns launching, routing, and every shared load. These doubles let
@@ -1710,11 +1711,12 @@ describe("application shell against the desktop backend", () => {
     mount();
     await goto("#/library");
 
-    // The scene's next-game arrow, which is the same one-step move the arrow
-    // keys and a controller ask for. jsdom lays nothing out, so the keys
-    // themselves have no geometry to walk and cannot drive this.
+    // Dispatch the rail's real one-step navigation event (the same event the
+    // arrow keys and a controller emit through spatial-nav).
     const step = async (): Promise<void> => {
-      root.querySelector<HTMLButtonElement>("#next-game")?.click();
+      root.querySelector<HTMLElement>("#game-cards")?.dispatchEvent(
+        new CustomEvent(NAV_STEP_EVENT, { detail: { delta: 1 }, cancelable: true }),
+      );
       await settle();
     };
     const selected = (): string =>

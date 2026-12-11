@@ -24,9 +24,9 @@ Run `pnpm check` before every push. `cargo` needs `dist/` to exist
 (`tauri::generate_context!` embeds it), which `check:rust` builds first; for a
 bare `cargo` command, run `pnpm exec vite build` once.
 
-Device runs: `scripts/run-android-device.sh`, `scripts/run-android-emulator.sh`,
-`scripts/run-ios-simulator.sh`, `scripts/run-windows-wine.sh`,
-`scripts/run-linux-docker.sh`.
+Device runs: `utils/scripts/run-android-device.sh`, `utils/scripts/run-android-emulator.sh`,
+`utils/scripts/run-ios-simulator.sh`, `utils/scripts/run-windows-wine.sh`,
+`utils/scripts/run-linux-docker.sh`.
 
 ## Map
 
@@ -37,21 +37,21 @@ Device runs: `scripts/run-android-device.sh`, `scripts/run-android-emulator.sh`,
 | `src/router.ts`, `src/page-lifecycle.ts`, `src/spatial-nav.ts` | Routes, page mount/unmount, controller focus |
 | `src/*-page.ts` / `src/*-model.ts` | A screen's DOM and IPC / its pure logic (test the model) |
 | `src/contracts.ts` | Shapes shared with the host |
-| `src/i18n.ts`, `src/locales/` | Every visible string, via `t()` (see `docs/i18n.md`) |
+| `src/i18n.ts`, `src/locales/` | Every visible string, via `t()` (see `docs/frontend/i18n.md`) |
 | `src/generated/` | Script output. Never edit by hand |
 | `src-tauri/src/lib.rs` | `run()`, app setup, `tauri::generate_handler![…]` and many commands (large; being split) |
 | `src-tauri/src/catalog.rs` | The library on disk (`catalog.json`, `game-state.json`) |
 | `src-tauri/src/store.rs` | Store pages and the embedded catalogue |
 | `src-tauri/src/source_*.rs`, `sources.rs` | Store accounts and library sync |
 | `src-tauri/src/*runner*.rs`, `console_*.rs`, `gamestream.rs` | Launching: Wine, Winlator, emulators, streaming |
-| `src-tauri/src/plugin_*.rs`, `wit/`, `sdk/` | The Wasm plugin host, its contract and SDK |
+| `src-tauri/src/plugin_*.rs`, `wit/`, `plugins/orivo-plugin-sdk/` | The Wasm plugin host, its contract and SDK |
 | `src-tauri/src/platform.rs` | What each platform and edition may do |
-| `quiky-host/` | Separate crate for Quiky installs |
+| `plugins/quiky-host/` | Separate crate for Quiky installs |
 | `e2e/` | Playwright specs; goldens in `e2e/__screenshots__` are rendered on macOS |
 
-Specifications: `docs/DESIGN.md` (UI), `docs/ARCHITECTURE.md` (boundaries;
-its §7.1 SQLite is a target, not the present), `docs/selector-contract.md`
-(focus), `docs/RELEASING.md`, and one doc per runner or platform in `docs/`.
+Specifications: `docs/DESIGN.md` (UI & focus), `docs/ARCHITECTURE.md` (boundaries;
+its §7.1 SQLite is a target, not the present), `docs/frontend/selector-contract.md`
+(catalog & launch contract), `docs/RELEASING.md`, and the rest indexed in `docs/README.md`.
 
 ## Invariants
 

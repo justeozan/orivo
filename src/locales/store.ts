@@ -4,14 +4,9 @@ export const en = {
   "store.provider.steam": "Prices from the French store.",
   "store.provider.usd": "Prices read in US dollars.",
   "store.provider.notConfigured": "No authorised commercial feed is configured.",
-  "store.provider.unverified": "Availability known, price not verified.",
   "store.recommended": "Recommended for you",
   "store.offline": "You're offline. Here are the saved selections.",
   "store.free": "Free",
-  "store.session.variable": "Varies",
-  "store.mode.coop": "Coop",
-  "store.mode.solo": "Solo",
-  "store.genre.unverified": "Genre not verified",
 
   // Store page
   "store.page": "Store",
@@ -28,7 +23,6 @@ export const en = {
   "store.section.results": "Results",
   "store.empty.brand": "No exclusives yet",
   "store.card.ranked": "No. {rank}: {title}",
-  "store.detail.exclusive": "{brand} exclusive",
   "store.detail.buy": "Buy on {provider}",
   "store.error.unreachable":
     "Store sources are unreachable. Saved selections are still available.",
@@ -96,14 +90,9 @@ export const fr: Partial<Record<keyof typeof en, string>> = {
   "store.provider.steam": "Tarifs de la boutique française.",
   "store.provider.usd": "Tarifs relevés en dollars américains.",
   "store.provider.notConfigured": "Aucun flux commercial autorisé n'est configuré.",
-  "store.provider.unverified": "Disponibilité connue, tarif non vérifié.",
   "store.recommended": "Recommandé pour toi",
   "store.offline": "Tu es hors ligne. Voici les sélections enregistrées.",
   "store.free": "Gratuit",
-  "store.session.variable": "Variable",
-  "store.mode.coop": "Coop",
-  "store.mode.solo": "Solo",
-  "store.genre.unverified": "Genre non vérifié",
 
   "store.page": "Boutique",
   "store.switch.previous": "Store précédent : {store}",
@@ -119,7 +108,6 @@ export const fr: Partial<Record<keyof typeof en, string>> = {
   "store.section.results": "Résultats",
   "store.empty.brand": "Pas encore d'exclusivités",
   "store.card.ranked": "N° {rank} : {title}",
-  "store.detail.exclusive": "Exclusivité {brand}",
   "store.detail.buy": "Acheter sur {provider}",
   "store.error.unreachable":
     "Les sources de la Boutique sont injoignables. Les sélections enregistrées restent disponibles.",

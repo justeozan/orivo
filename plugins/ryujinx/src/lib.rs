@@ -31,7 +31,7 @@
 //! ## What Ryujinx accepts, and where that list comes from
 //!
 //! `GAME_SUFFIXES` is Ryujinx's own library scanner, not a guess — see
-//! `docs/ryujinx-runner.md` for the file and lines it was read from. Orivo never
+//! `docs/runners/ryujinx-runner.md` for the file and lines it was read from. Orivo never
 //! ships Ryujinx, a key, a firmware dump or a game.
 
 wit_bindgen::generate!({
@@ -67,7 +67,7 @@ const GAMES_GRANT: &str = "games";
 
 /// Every extension Ryujinx's own library scanner accepts, in its order.
 /// Copied from `src/Ryujinx.UI.Common/App/ApplicationLibrary.cs` and
-/// `src/Ryujinx.UI.Common/Configuration/FileTypes.cs`; `docs/ryujinx-runner.md`
+/// `src/Ryujinx.UI.Common/Configuration/FileTypes.cs`; `docs/runners/ryujinx-runner.md`
 /// records where those were read and what the macOS bundle declares beside
 /// them.
 const GAME_SUFFIXES: [&str; 6] = [".nsp", ".pfs0", ".xci", ".nca", ".nro", ".nso"];
@@ -158,7 +158,7 @@ impl RunnerGuest for Ryujinx {
         // listing is sorted and bounded by the host, so a position is stable
         // across calls — and unlike a name it cannot be mistaken for a path, nor
         // outgrow the 256 bytes a cursor is allowed. What it costs is stated in
-        // `docs/ryujinx-runner.md`: a file that appears earlier in the alphabet
+        // `docs/runners/ryujinx-runner.md`: a file that appears earlier in the alphabet
         // between two pages of one import is seen by the next import, not by
         // this one.
         let start = match request.cursor.as_deref() {

@@ -165,14 +165,6 @@ export function normalisePreferences(value: unknown): Preferences {
   };
 }
 
-export function applyPreferencesUpdate(
-  current: Preferences,
-  update: PreferencesUpdate,
-): Preferences {
-  if (update.reset) return { ...DEFAULT_PREFERENCES };
-  return normalisePreferences({ ...current, ...update });
-}
-
 export const EMPTY_WALLPAPER_CREDENTIALS: WallpaperCredentials = {
   igdbClientId: "",
   igdbClientSecret: "",
@@ -310,17 +302,6 @@ export function formatDataSize(bytes: number): string {
   if (safe < 1_024 ** 2) return t("misc.size.kb", { value: decimal(safe / 1_024) });
   if (safe < 1_024 ** 3) return t("misc.size.mb", { value: decimal(safe / 1_024 ** 2) });
   return t("misc.size.gb", { value: decimal(safe / 1_024 ** 3) });
-}
-
-export function formatFreshness(value: string | null, now = Date.now()): string {
-  if (!value) return t("misc.freshness.never");
-  const timestamp = Date.parse(value);
-  if (!Number.isFinite(timestamp)) return t("misc.freshness.invalid");
-  const elapsed = Math.max(0, now - timestamp);
-  if (elapsed < 60_000) return t("misc.freshness.justNow");
-  if (elapsed < 3_600_000) return t("misc.freshness.minutes", { count: Math.floor(elapsed / 60_000) });
-  if (elapsed < 86_400_000) return t("misc.freshness.hours", { count: Math.floor(elapsed / 3_600_000) });
-  return t("misc.freshness.days", { count: Math.floor(elapsed / 86_400_000) });
 }
 
 function asRecord(value: unknown): Record<string, unknown> {

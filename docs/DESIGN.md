@@ -256,7 +256,7 @@ This replaces the old modal/backdrop pattern. Settings now has:
 
 - A **place** is a destination: it can be linked to, returned to, and left with Back. Places are pages. A place gets a route, a page host, and a `PageRestoreState`.
 - A **task** is a bounded flow the user starts and then finishes or abandons. It has no address and must not destroy the page underneath. Tasks stay overlays.
-- The Wine wizard is the live example of a task: it floats above whichever page is active, never tears the shell down, and Escape closes it from anywhere.
+- Overlays such as the notifications panel, the library source menu, and the launch menu are tasks: they float above whichever page is active, never tear the shell down, and Escape closes them from anywhere.
 - When adding a surface: if it deserves a URL and a Back button, build it as a page. If it is something the user *does* and then dismisses, build it as an overlay task. Do not build a place as an overlay to save routing work.
 
 #### Route grammar
@@ -297,7 +297,7 @@ Each page implements `mount` / `activate` / `deactivate` and is driven by a life
 
 Maquettes : `docs/design/store/`. On doit comprendre au premier coup d'œil que c'est un store.
 
-- **Une marque à l'écran.** Sa couleur d'ambiance lave toute la page (un seul token, `--store-accent`, enregistré comme couleur pour que le changement de store soit un fondu) ; son logo officiel et ses machines officielles tiennent le haut de page, posées sur une ligne de lumière avec leur reflet. Sources et conditions d'usage : `docs/store-brand-assets.md`.
+- **Une marque à l'écran.** Sa couleur d'ambiance lave toute la page (un seul token, `--store-accent`, enregistré comme couleur pour que le changement de store soit un fondu) ; son logo officiel et ses machines officielles tiennent le haut de page, posées sur une ligne de lumière avec leur reflet. Sources et conditions d'usage : `docs/frontend/store-brand-assets.md`.
 - **Deux chevrons, pas de barre.** Un à gauche, un à droite, qui parcourent en boucle Tout, PlayStation, Xbox, Nintendo, Steam, Epic puis les stores ajoutés par les plugins. Aucun nom de store imprimé : le masthead dit où l'on est.
 - **Des rangées de trois grandes cartes paysage** (deux sous 900 px, une sous 600 px) : « Recommandé pour toi », « Les mieux notés » numérotés 1-2-3 sur la note de la presse publiée et sur rien d'autre, puis le reste. Les cartes grandissent avec la fenêtre : une télé a des cartes plus grandes, pas plus de colonnes.
 - **Seulement les exclusivités.** Une marque n'affiche que ses exclusivités (`exclusiveTo`, une donnée curée et sourcée) ; tant qu'aucun jeu n'en porte, « Tout » garde toute l'étagère et une marque montre un état vide.
@@ -588,7 +588,7 @@ Orivo shows what it actually knows. These are product rules, not copy suggestion
 - **Only the active page is focusable.** Inactive page hosts are `hidden` and `inert`, so Tab never lands in a page the user cannot see.
 - **`prefers-reduced-motion` is honoured, twice.** The system query collapses transitions and animations and forces `scroll-behavior: auto`. The Animations preference (Settings › General, `All` by default) mirrors it with `data-motion="reduced"` and wins over the system setting, so the app can be calmed down without changing macOS.
 - **No autoplaying video, anywhere.** Trailers use `controls` and `preload="metadata"` with autoplay off, and start only on explicit user intent. Motion-only embellishments are attached only when motion is allowed.
-- **Keyboard shortcuts are page-scoped.** The only shortcut shared by every page focuses the contextual search (`⌘K` / `Ctrl+K`, or `/` when not typing). Library shortcuts (arrows, Enter, `i`, `Shift+I`) return early unless Library is the active route, so they can never fire from the Store, a game detail or Settings. Escape belongs to whatever task is open — the Wine wizard first, then the library menu — and otherwise blurs the search field.
+- **Keyboard shortcuts are page-scoped.** The only shortcut shared by every page focuses the contextual search (`⌘K` / `Ctrl+K`, or `/` when not typing). Library shortcuts (arrows, Enter, `i`, `Shift+I`) return early unless Library is the active route, so they can never fire from the Store, a game detail or Settings. Escape belongs to whatever task is open — the launch splash, notifications panel, library menu, or launch menu — and otherwise blurs the search field.
 - **Announce what changes on its own.** Regions that update without a direct user action use `role="status"` / `aria-live="polite"`; nothing announces assertively.
 
 ## 16. Checklist de Conformite

@@ -45,12 +45,12 @@ jobs:
 
   e2e:
     name: E2E (Playwright)
-    # The six visual goldens (e2e/__screenshots__) are rendered locally on
+    # The visual goldens (e2e/__screenshots__) are rendered locally on
     # macOS; Linux ships different fonts and subpixel antialiasing, so a
     # `ubuntu-latest` runner would need its own baseline set to compare
     # against. Running on macos-latest instead keeps this job comparing
     # against the same goldens contributors update locally with
-    # `e2e-locked.sh e2e/visual.spec.ts --update-snapshots` — one baseline,
+    # `pnpm test:e2e e2e/visual.spec.ts --update-snapshots` — one baseline,
     # not two — at the cost of a slower, pricier macOS runner.
     runs-on: macos-latest
     steps:
@@ -75,8 +75,8 @@ jobs:
         run: pnpm exec playwright install --with-deps chromium
 
       # Runs every project declared in playwright.config.ts — chromium-1536,
-      # chromium-1040 and android-914 — the same three `pnpm test:e2e` runs
-      # locally.
+      # chromium-1040, android-914, iphone-874 and iphone-667 — the same five
+      # `pnpm test:e2e` runs locally.
       - name: End-to-end and visual-golden tests
         run: pnpm test:e2e
 
@@ -326,11 +326,11 @@ jobs:
           RUSTFLAGS: "-C link-arg=-Wl,-z,max-page-size=16384"
         run: cargo check --manifest-path src-tauri/Cargo.toml --target aarch64-linux-android
 
-  # Publishes reference numbers (docs/performance.md, "CI"), it does not gate a
+  # Publishes reference numbers (docs/perf/performance.md, "CI"), it does not gate a
   # PR: a wall-clock budget that fails on a noisy shared runner would just make
   # people re-run a job that never broke anything, which trains everyone to
   # ignore red. `continue-on-error` keeps the check visible without letting it
-  # block a merge until docs/performance.md's proposed budgets are validated
+  # block a merge until docs/perf/performance.md's proposed budgets are validated
   # and this job has run on `main` long enough to know its own variance.
   perf:
     name: Perf (reference numbers, non-blocking)
@@ -358,14 +358,14 @@ jobs:
         run: pnpm exec vite build
 
       - name: Bundle size
-        run: node perf/bundle/measure-bundle.mjs | tee -a "$GITHUB_STEP_SUMMARY"
+        run: node utils/perf/bundle/measure-bundle.mjs | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Install Playwright's Chromium
         run: pnpm exec playwright install --with-deps chromium
 
       # Desktop only: the Rust bench needs `--release` on every run to mean
-      # anything (docs/performance.md's "Reproduire ces mesures"), and the
+      # anything (docs/perf/performance.md's "Reproduire ces mesures"), and the
       # Android measurements need a real emulator — both cost more than a
       # per-PR informational job should.
       - name: Web performance bench
-        run: pnpm exec playwright test -c perf/web/playwright.perf.config.ts | tee -a "$GITHUB_STEP_SUMMARY"
+        run: pnpm exec playwright test -c utils/perf/web/playwright.perf.config.ts | tee -a "$GITHUB_STEP_SUMMARY"

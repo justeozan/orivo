@@ -1,0 +1,51 @@
+{
+  "meta": {
+    "commit": "dce8c44",
+    "branch": "main",
+    "date": "2026-12-11",
+    "node": "v22.23.1",
+    "platform": "darwin-arm64"
+  },
+  "code": {
+    "tsFiles": 84,
+    "tsTotalLoc": 36591,
+    "tsMaxLoc": 9665,
+    "tsMaxFile": "src/app.ts",
+    "tsOver1000": 8,
+    "rustFiles": 66,
+    "rustTotalLoc": 111441,
+    "rustMaxLoc": 13147,
+    "rustMaxFile": "src-tauri/src/lib.rs",
+    "rustOver1000": 32,
+    "cssHardcodedColors": 1249,
+    "innerHtmlCount": 40
+  },
+  "bundle": {
+    "jsEntryKb": 587.9,
+    "jsEntryGzipKb": 150.6,
+    "jsTotalKb": 1097.4,
+    "jsTotalGzipKb": 309.5,
+    "jsChunks": 10,
+    "cssTotalKb": 197.8,
+    "cssTotalGzipKb": 41.8
+  },
+  "build": {
+    "typecheckMs": 668,
+    "viteMs": 1043,
+    "vitestMs": 13517,
+    "vitestPassed": 1031
+  },
+  "web": {
+    "railLongTasks": 0,
+    "searchWarmMs": 0.3,
+    "navSettingsPluginsMs": 23.22,
+    "startupShellColdMs": 132.6,
+    "startupHydratedColdMs": 145.91,
+    "startupShellWarmMs": 3.85,
+    "startupHydratedWarmMs": 5.73,
+    "jsHeapMb": 14.08,
+    "navStoreMs": 7.47,
+    "navGameMs": 3.69
+  },
+  "rustPerf": {}
+}

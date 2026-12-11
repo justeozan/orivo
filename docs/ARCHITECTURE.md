@@ -1,16 +1,16 @@
 # Architecture cible: Orivo Gaming OS
 
-> Document de reference construit a partir de `.context/the-idea-orivo.md`, `.context/the-idea-orivo-detailed.md` et `.context/tech-stack-research-report.md`.
+> Document de reference d'architecture cible (les mesures d'etat actuel figurent dans [`docs/perf/benchmark.md`](perf/benchmark.md) et [`docs/plans/REFACTOR-PLAN.md`](plans/REFACTOR-PLAN.md)).
 
 ## 1. Statut du document
 
-Ce document decrit l'architecture cible d'Orivo et sert de reference aux implementations en cours.
+Ce document decrit l'architecture **cible** d'Orivo et sert de reference aux implementations en cours.
 
-Le Selector fullscreen est desormais une application **Tauri v2** : un frontend TypeScript/CSS leger dans le WebView systeme, pilote par des commandes Rust pour le catalogue, l'import, le lancement et les medias. Le premier vertical slice conserve un catalogue local et le lancement direct, tandis que les modules decrits ci-dessous restent les frontieres a construire autour de lui.
+Le Selector fullscreen est une application **Tauri v2** (macOS, Windows, Linux, Android et iOS) : un frontend TypeScript/CSS leger dans le WebView systeme, pilote par des commandes Rust pour le catalogue, l'import, le lancement et les medias. La persistance actuelle repose sur JSON versionne (`catalog.json` schema v9 + `game-state.json`); SQLite (§7.1) reste une cible ulterieure.
 
 ## 2. Vision produit
 
-Orivo est un **Gaming OS pour PC**, et non un simple launcher ou une bibliotheque de jeux.
+Orivo est un **Gaming OS** multi-plateforme (PC, TV et mobile), et non un simple launcher ou une bibliotheque de jeux.
 
 Les plateformes existantes comme Steam, Epic, GOG et les emulateurs sont traitees comme des fournisseurs de contenu. Orivo centralise ensuite:
 
@@ -194,7 +194,7 @@ Le runtime plugin recommande est **Wasmtime + WebAssembly Component Model + WIT*
 
 Le plan d'exécution, le modèle de sécurité, les contrats initiaux et
 l'intégration des runners d'émulation sont définis dans
-[`docs/plugin-system-plan.md`](docs/plugin-system-plan.md). Ce document est la
+[`docs/plugins/plugin-system-plan.md`](plugins/plugin-system-plan.md). Ce document est la
 référence avant d'introduire un runtime plugin dans le produit.
 
 Les plugins peuvent fournir:
@@ -489,7 +489,7 @@ Toute nouvelle fonctionnalite doit repondre a ces questions avant implementation
 
 ### 15.1 Constat: l'etat reel du frontend
 
-Mesures sur un build frais (`pnpm build`, Vite 8.1.5):
+Mesures historiques initiales (avant refacto ; pour les chiffres courants, voir [`docs/perf/benchmark.md`](perf/benchmark.md)):
 
 | Indicateur | Valeur |
 | --- | --- |

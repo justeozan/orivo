@@ -26,10 +26,6 @@ export const COMPACT_QUERY = `(max-height: ${COMPACT_MAX_HEIGHT}px)`;
  */
 export const TOUCH_QUERY = "(hover: none) and (pointer: coarse)";
 
-export function isCompactHeight(height: number): boolean {
-  return height <= COMPACT_MAX_HEIGHT;
-}
-
 /**
  * A phone, to the stylesheet: a compact screen that only a finger points at.
  * It gets the compact layout and then a quieter one on top (the phone block at

@@ -1,4 +1,4 @@
-//! O1 — reference numbers for `docs/performance.md`.
+//! O1 — reference numbers for `docs/perf/performance.md`.
 //!
 //! Every function here is `#[ignore]`: none of it runs in `cargo test`, because
 //! a wall-clock assertion in the normal gate is a flake waiting for a loaded
@@ -12,10 +12,10 @@
 //! `--release` matters more here than in most Rust tests: `AppState::load` and
 //! the plugin host both run at release optimisation in the shipped app, and
 //! the dev profile's JSON parsing and Wasmtime compilation are several times
-//! slower in a way that would misrepresent the budget in `docs/performance.md`.
+//! slower in a way that would misrepresent the budget in `docs/perf/performance.md`.
 //!
 //! This module measures, it does not optimise — that split is deliberate, see
-//! docs/plugin-system-plan.md's "Étape 2.4". Three questions, matching what
+//! docs/plugins/plugin-system-plan.md's "Étape 2.4". Three questions, matching what
 //! `AppState::load` (src-tauri/src/lib.rs) actually does at startup and what
 //! the Settings › Plugins panel and the emulator flow ask for on demand:
 //!
@@ -56,9 +56,9 @@ use std::{
 const WARMUP_ITERATIONS: usize = 1;
 const MEASURED_ITERATIONS: usize = 5;
 
-/// The real fixture from P1/P2 (`docs/plugin-system-plan.md` step 1.3), not a
+/// The real fixture from P1/P2 (`docs/plugins/plugin-system-plan.md` step 1.3), not a
 /// stub: a compile-cost number measured against eight zero bytes would not
-/// tell docs/performance.md anything about a real third-party component.
+/// tell docs/perf/performance.md anything about a real third-party component.
 const RUNNER_COMPONENT: &[u8] = include_bytes!("../fixtures/orivo-runner-fixture.wasm");
 const RUNNER_ID: &str = "com.orivo.fixture-runner";
 
@@ -202,7 +202,7 @@ fn bench_catalog_10000_games() {
 ///
 /// No managed profile exists yet in this synthetic catalog, so every run pays
 /// `wine_runner::detect_wine_staging`'s fixed disk probe — the same cost
-/// `docs/performance.md` recorded for the old startup call, reproduced here to
+/// `docs/perf/performance.md` recorded for the old startup call, reproduced here to
 /// show moving it did not change what it costs, only when it runs.
 fn bench_wine_auto_apply_at_size(n: usize) {
     let dir = scratch_dir(&format!("wine-auto-apply-{n}"));
@@ -251,7 +251,7 @@ fn bench_wine_auto_apply_10000_games() {
 
 /// Whether the installed copies share one component or carry different bytes.
 ///
-/// `Identical` is what the numbers in `docs/performance.md` section 3 were taken
+/// `Identical` is what the numbers in `docs/perf/performance.md` section 3 were taken
 /// with, and it is kept so those stay comparable. It is the wrong shape for a
 /// compile cache: N copies of one component are N packages sharing *one*
 /// artifact, which flatters a cache that is meant to hold one per component.
@@ -437,7 +437,7 @@ const CACHE_BENCH_KEY: [u8; 32] = [0x5a; 32];
 /// holds them.
 ///
 /// The uncached line is measured here rather than quoted from section 3 of
-/// `docs/performance.md` so that the comparison survives a different machine, a
+/// `docs/perf/performance.md` so that the comparison survives a different machine, a
 /// different day and — because these copies carry distinct component bytes,
 /// unlike the ones those numbers were taken with — a different fixture shape.
 fn bench_plugin_compile_cache_at_count(count: usize) {
@@ -494,7 +494,7 @@ fn bench_plugin_compile_cache_at_count(count: usize) {
 // P6 — the official Ryujinx runner, installed
 // ---------------------------------------------------------------------------
 //
-// Step 2.4 of `docs/plugin-system-plan.md` asks for startup, navigation, import
+// Step 2.4 of `docs/plugins/plugin-system-plan.md` asks for startup, navigation, import
 // and first launch measured *with a plugin installed*, and until this lot there
 // was no plugin to install: the benches above multiply the adversarial fixture
 // by a count, which answers "what does discovery cost per component" and nothing
@@ -504,7 +504,7 @@ fn bench_plugin_compile_cache_at_count(count: usize) {
 //
 // Navigation and the rail are deliberately absent here: no plugin runs on those
 // paths at all, which is an architectural fact rather than a measurement, and
-// `docs/performance.md`'s section 1 measures them in the browser where they
+// `docs/perf/performance.md`'s section 1 measures them in the browser where they
 // actually live.
 
 /// Filenames a dumped Switch library really uses, so the import pays for what a
@@ -718,7 +718,7 @@ fn bench_ryujinx_import_100_roms() {
 /// 1000 crosses `MAX_DIRECTORY_ENTRIES` (256 in `plugin_runtime.rs`): a granted
 /// folder is listed no further than that, so this run shows where a large
 /// library stops being visible to *any* plugin rather than pretending 1000 files
-/// import. `docs/performance.md` records what comes back.
+/// import. `docs/perf/performance.md` records what comes back.
 #[test]
 #[ignore]
 fn bench_ryujinx_import_1000_roms() {

@@ -12,7 +12,7 @@
 //!
 //! There is no production code in this file. The plugin's own logic lives in
 //! `plugins/ryujinx/src/lib.rs`, the host's in `runner_host.rs`; what is written
-//! down here is what the two have to agree on. See `docs/ryujinx-runner.md`.
+//! down here is what the two have to agree on. See `docs/runners/ryujinx-runner.md`.
 //!
 //! The emulation application is always a bundle this module fabricates. Orivo
 //! never ships Ryujinx, and no test here installs, downloads or starts it.
@@ -181,7 +181,7 @@ impl Harness {
     /// Install the shipped package the way a user would today: as a
     /// `.orivo-plugin` archive on the development channel, through the real
     /// transaction. There is no release signature to present — who holds the
-    /// registry key is an open question, see `docs/ryujinx-runner.md` — so this
+    /// registry key is an open question, see `docs/runners/ryujinx-runner.md` — so this
     /// is the channel the plugin genuinely arrives on.
     fn install(&self) {
         let installer = crate::plugin_installer::PluginInstallerService::new(

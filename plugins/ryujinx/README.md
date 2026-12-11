@@ -7,7 +7,7 @@ firmware and saves that live in the same folder are out of reach by
 construction.
 
 What it does and why, what Ryujinx accepts and where that was read from, what
-the v1 contract cannot express, and how to publish it: **[`docs/ryujinx-runner.md`](../../docs/ryujinx-runner.md)**.
+the v1 contract cannot express, and how to publish it: **[`docs/runners/ryujinx-runner.md`](../../docs/runners/ryujinx-runner.md)**.
 
 ```text
 src/lib.rs                the component
@@ -17,7 +17,7 @@ package/component.wasm    the committed artefact; `cargo test` checks its digest
 ```
 
 Tests: `src-tauri/src/ryujinx_plugin.rs` (the real host path — install, profile,
-grant, import, process) and `sdk/orivo-plugin-sdk/tests/ryujinx_plugin.rs` (the
+grant, import, process) and `plugins/orivo-plugin-sdk/tests/ryujinx_plugin.rs` (the
 published validator and simulator, on the package we publish).
 
 Orivo never ships Ryujinx, a key, a firmware dump or a game.

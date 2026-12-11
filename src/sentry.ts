@@ -346,11 +346,6 @@ export async function attachFeedbackTo(
   return true;
 }
 
-/** Report a caught error that the app handled but should not have hit. */
-export function reportError(error: unknown, context?: Record<string, unknown>): void {
-  send(error, context ? { extra: context } : undefined);
-}
-
 /**
  * Report something that failed and was handled — shown as a toast, retried,
  * swallowed — so that a failure only the player saw is one Sentry sees too.

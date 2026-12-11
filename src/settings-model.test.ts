@@ -2,9 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   DEFAULT_PREFERENCES,
   EMPTY_WALLPAPER_CREDENTIALS,
-  applyPreferencesUpdate,
   formatDataSize,
-  formatFreshness,
   hasWallpaperKey,
   normaliseDataUsage,
   normalisePreferences,
@@ -66,25 +64,6 @@ describe("settings model", () => {
     expect(normalisePreferences({ onGameStart: "quit" }).onGameStart).toBe("step-aside");
   });
 
-  it("resets preferences without carrying unrelated update fields", () => {
-    const current = {
-      startPage: "store",
-      language: "fr",
-      storeRegion: "jp",
-      motion: "reduced",
-      onGameStart: "stay",
-      showShowcaseGames: true,
-      debugSampleSocial: true,
-      betaFeatures: true,
-      showEditorialGames: true,
-      trailerAutoplayOff: true,
-      trailerMuted: true,
-    } as const;
-    expect(applyPreferencesUpdate(current, { reset: true, storeRegion: "de" })).toEqual(
-      DEFAULT_PREFERENCES,
-    );
-  });
-
   it("normalises data usage without exposing paths", () => {
     expect(
       normaliseDataUsage({
@@ -99,9 +78,6 @@ describe("settings model", () => {
       refreshedAt: "2026-08-01T08:00:00Z",
     });
     expect(formatDataSize(2_048)).toBe("2.0 KB");
-    expect(formatFreshness("2026-08-01T08:00:00Z", Date.parse("2026-08-01T08:05:00Z"))).toBe(
-      "Refreshed 5 min ago",
-    );
   });
 
   it("normalises wallpaper credentials and strips non-string values", () => {

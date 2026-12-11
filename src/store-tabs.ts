@@ -200,17 +200,6 @@ export function unregisterStoreTab(id: string): void {
   if (tabs.delete(id)) notify();
 }
 
-/** Removes every tab a plugin added: what uninstalling or disabling it does. */
-export function unregisterPluginStoreTabs(pluginId: string): void {
-  let changed = false;
-  for (const [id, tab] of tabs) {
-    if (tab.pluginId !== pluginId) continue;
-    tabs.delete(id);
-    changed = true;
-  }
-  if (changed) notify();
-}
-
 /** Plugin tabs in the order they were first registered. */
 export function listPluginStoreTabs(): readonly PluginStoreTab[] {
   return [...tabs.values()];

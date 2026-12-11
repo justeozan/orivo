@@ -35,7 +35,7 @@ export const FALLBACK_LIBRARY_IDS = [
  */
 export const STORE_CATALOG_SIZE = 47;
 /**
- * The sourced exclusives (`scripts/store-exclusives.json`): what "Tout" shows,
+ * The sourced exclusives (`utils/scripts/store-exclusives.json`): what "Tout" shows,
  * eight per brand but Epic's seven.
  */
 export const STORE_EXCLUSIVES_SIZE = 39;

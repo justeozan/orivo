@@ -6,13 +6,13 @@
 
 **Every game you own, in one place that looks like it was made for them.**
 
-A local-first game library for macOS, Windows and Linux. In a beautiful
-full-screen selector built to be read across a room and driven with a
+A local-first game library for macOS, Windows, Linux, Android and iOS. In a
+beautiful full-screen selector built to be read across a room and driven with a
 controller.
 
-[![Version](https://img.shields.io/badge/version-0.3.0-7D54F4)](https://github.com/justeozan/orivo/releases)
+[![Version](https://img.shields.io/badge/version-0.4.32-7D54F4)](https://github.com/justeozan/orivo/releases)
 [![Runtime](https://img.shields.io/badge/runtime-Tauri%20v2-24C8DB)](https://tauri.app)
-[![Platforms](https://img.shields.io/badge/platforms-macOS%20·%20Windows%20·%20Linux-eeeeee)](#install)
+[![Platforms](https://img.shields.io/badge/platforms-macOS%20·%20Windows%20·%20Linux%20·%20Android%20·%20iOS-eeeeee)](#install)
 [![Licence](https://img.shields.io/badge/licence-PolyForm%20Noncommercial%201.0.0-f0b429)](LICENSE)
 
 </div>
@@ -52,6 +52,8 @@ Latest build on the [releases page](https://github.com/justeozan/orivo/releases)
 | macOS (Intel) | Orivo_x64.dmg |
 | Windows | Orivo_x64-setup.exe |
 | Linux | .AppImage, .deb, .rpm |
+| Android | Orivo_android.apk (or Google Play) |
+| iOS | App Store / sideload .ipa |
 
 macOS: signed and notarized by Apple, it opens with a double-click. Windows: not signed yet, More info → Run anyway. Self-updating afterwards.
 

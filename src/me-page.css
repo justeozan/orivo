@@ -10,12 +10,8 @@
    proportionnellement au lieu de pousser la rangée suivante hors de l'écran. */
 
 .me-page {
-  --me-accent: #8a5cff;
-  --me-blue: #4aa8ff;
   --me-green: #43d98c;
   --me-amber: #ffd25e;
-  --me-orange: #ff8a3d;
-  --me-rose: #ef6bcb;
   --me-text: #f4f2f7;
   --me-muted: #a7a3b3;
   --me-dim: #767283;

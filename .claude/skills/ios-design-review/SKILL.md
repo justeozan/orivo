@@ -1,1 +1,0 @@
-/Users/spectre/conductor/repos/orivo/.claude/skills/gstack/ios-design-review/SKILL.md

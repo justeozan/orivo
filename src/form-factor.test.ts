@@ -3,7 +3,6 @@ import {
   COMPACT_QUERY,
   TOUCH_QUERY,
   applyFormFactor,
-  isCompactHeight,
   isPhone,
 } from "./form-factor";
 
@@ -42,15 +41,6 @@ afterEach(() => {
 });
 
 describe("form factor", () => {
-  it("calls a phone held sideways compact and a small desktop window not", () => {
-    expect(isCompactHeight(411)).toBe(true);
-    expect(isCompactHeight(560)).toBe(true);
-    expect(isCompactHeight(561)).toBe(false);
-    // The two Playwright viewports must keep the desktop scene.
-    expect(isCompactHeight(700)).toBe(false);
-    expect(isCompactHeight(1024)).toBe(false);
-  });
-
   it("asks about height alone, so a wide phone is not mistaken for a laptop", () => {
     expect(COMPACT_QUERY).toBe("(max-height: 560px)");
     expect(COMPACT_QUERY).not.toContain("width");

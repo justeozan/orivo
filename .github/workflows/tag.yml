@@ -145,7 +145,7 @@ jobs:
           set -euo pipefail
           # In the bump commit, so the tag carries the About page's "What's new"
           # for this version and the release notes can read it back.
-          node scripts/release-highlights.mjs stamp "$VERSION"
+          node utils/scripts/release-highlights.mjs stamp "$VERSION"
 
       - name: Commit, tag and push
         env:

@@ -136,7 +136,7 @@ describe("initErrorReporting", () => {
   });
 
   it("keeps a handled report rather than dropping it into the gap", async () => {
-    const { initErrorReporting, reportError } = await freshModule();
+    const { initErrorReporting, reportFailure } = await freshModule();
     const sdk = fakeSdk();
     let arrive!: (value: FakeSdk) => void;
     initErrorReporting("browser", {
@@ -144,15 +144,11 @@ describe("initErrorReporting", () => {
       load: () => new Promise<FakeSdk>((resolve) => (arrive = resolve)) as never,
     });
 
-    const failure = new Error("the catalogue would not save");
-    reportError(failure, { gameId: "local:alpha" });
+    reportFailure("save_catalog", new Error("the catalogue would not save"));
     expect(sdk.captureException).not.toHaveBeenCalled();
 
     arrive(sdk);
     await vi.waitFor(() => expect(sdk.captureException).toHaveBeenCalledTimes(1));
-    expect(sdk.captureException).toHaveBeenCalledWith(failure, {
-      extra: { gameId: "local:alpha" },
-    });
   });
 
   it("leaves the app running when the SDK chunk never arrives", async () => {

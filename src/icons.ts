@@ -1,6 +1,4 @@
 export type IconName =
-  | "orivo"
-  | "home"
   | "library"
   | "collections"
   | "store"
@@ -13,12 +11,10 @@ export type IconName =
   | "clock"
   | "trophy"
   | "play"
-  | "bookmark"
   | "chevron-left"
   | "chevron-right"
   | "chevron-down"
   | "grid"
-  | "layout"
   | "navigate"
   | "steam"
   | "download"
@@ -53,7 +49,6 @@ export type IconName =
   | "moon"
   | "palette"
   | "arrow-left"
-  | "arrow-right"
   | "chevron-up"
   | "playstation"
   | "xbox"
@@ -66,7 +61,6 @@ export type IconName =
   | "microsoft"
   | "microsoft-store"
   | "instant-gaming"
-  | "sun"
   | "cover"
   | "landscape"
   | "background"
@@ -77,9 +71,6 @@ export type IconName =
   | "android";
 
 const paths: Record<IconName, string> = {
-  orivo:
-    '<path fill="currentColor" stroke="none" d="M 2 28 C 4 18 7 8 13 3 C 15 1 18 1 20 3 C 26 8 29 18 30 28 L 23 28 C 22 21 20 15 17 12 C 14 14 11 20 10 28 Z M 12 21 C 14 19 18 19 20 21 L 21 25 L 11 25 Z" />',
-  home: '<path d="M3 10.5 12 3l9 7.5M5.5 9V20h13V9" />',
   // Library, Store and Settings are Lucide's ("library-big", "store",
   // "settings"; ISC licence, https://lucide.dev): the navigation's three
   // marks are the most-seen glyphs in the app and deserve drawn ones.
@@ -105,12 +96,10 @@ const paths: Record<IconName, string> = {
   trophy:
     '<path d="M8 4h8v4c0 2.5-1.5 4.5-4 5-2.5-.5-4-2.5-4-5zM12 13v5M8 21h8M6 6H3v2c0 2 1.3 3.6 3.2 4M18 6h3v2c0 2-1.3 3.6-3.2 4" />',
   play: '<path fill="currentColor" stroke="none" d="m6 4 13 8-13 8z" />',
-  bookmark: '<path d="M6 3h12v18l-6-4-6 4z" />',
   "chevron-left": '<path d="m15 4-7 8 7 8" />',
   "chevron-right": '<path d="m9 4 7 8-7 8" />',
   "chevron-down": '<path d="m6 9 6 6 6-6" />',
   grid: '<rect x="3" y="3" width="6" height="6" rx=".5" /><rect x="15" y="3" width="6" height="6" rx=".5" /><rect x="3" y="15" width="6" height="6" rx=".5" /><rect x="15" y="15" width="6" height="6" rx=".5" />',
-  layout: '<rect x="3" y="3" width="6" height="6" rx=".5" /><rect x="15" y="3" width="6" height="6" rx=".5" /><rect x="3" y="15" width="6" height="6" rx=".5" /><rect x="15" y="15" width="6" height="6" rx=".5" />',
   navigate: '<path d="m12 3 7 9-7 9-7-9zM9 12h6" />',
   // Steam's official glyph, kept inline so source badges do not need a
   // network request or a raster asset at small sizes.
@@ -175,7 +164,6 @@ const paths: Record<IconName, string> = {
   palette:
     '<path d="M12 20.5a8.5 8.5 0 1 1 8.5-8.5c0 2-1.6 3-3.3 3h-1.6a2 2 0 0 0-1.4 3.4c.5.6.2 2.1-2.2 2.1Z" /><circle cx="8.2" cy="12.4" r="1" fill="currentColor" stroke="none" /><circle cx="9.8" cy="8.6" r="1" fill="currentColor" stroke="none" /><circle cx="14" cy="8" r="1" fill="currentColor" stroke="none" />',
   "arrow-left": '<path d="M19 12H5m0 0 6-6m-6 6 6 6" />',
-  "arrow-right": '<path d="M5 12h14m0 0-6-6m6 6-6 6" />',
   "chevron-up": '<path d="m6 15 6-6 6 6" />',
   // Simplified platform marks: legible at 15px, no vendor artwork copied.
   playstation:
@@ -188,7 +176,6 @@ const paths: Record<IconName, string> = {
     '<rect x="2.8" y="6.4" width="18.4" height="11.2" rx="2.4" /><path d="M6.6 12h2.8M8 10.6v2.8" /><circle cx="16" cy="11.4" r=".9" fill="currentColor" stroke="none" /><circle cx="18" cy="13.4" r=".9" fill="currentColor" stroke="none" />',
   chart:
     '<rect x="4.8" y="12" width="2.9" height="6.6" rx=".5" /><rect x="10.2" y="5.9" width="4.1" height="12.7" rx=".6" /><rect x="16.3" y="13.3" width="2.9" height="5.3" rx=".5" /><path d="M3.2 18.6h17.6" />',
-  sun: '<circle cx="12" cy="12" r="3.4" /><path d="M12 3.4v2.2M12 18.4v2.2M3.4 12h2.2M18.4 12h2.2M6 6l1.6 1.6M16.4 16.4 18 18M18 6l-1.6 1.6M7.6 16.4 6 18" />',
   // The three wallpaper shapes, drawn as the frame each row actually renders:
   // a portrait plate, a wide plate, and a wide plate with scenery in it.
   cover: '<rect x="6.6" y="3" width="10.8" height="18" rx="2" />',
@@ -251,7 +238,7 @@ const brandPaths: Partial<Record<IconName, string>> = {
 };
 
 export function icon(name: IconName, className = "", label?: string): string {
-  return svg(name, paths[name], className, label);
+  return svg(paths[name], className, label);
 }
 
 /**
@@ -260,15 +247,10 @@ export function icon(name: IconName, className = "", label?: string): string {
  * that do have one simply present as themselves, and the others still read.
  */
 export function brandIcon(name: IconName, className = "", label?: string): string {
-  return svg(name, brandPaths[name] ?? paths[name], `${className} icon--brand`.trim(), label);
+  return svg(brandPaths[name] ?? paths[name], `${className} icon--brand`.trim(), label);
 }
 
-export function hasBrandIcon(name: IconName): boolean {
-  return brandPaths[name] !== undefined;
-}
-
-function svg(name: IconName, body: string, className: string, label?: string): string {
+function svg(body: string, className: string, label?: string): string {
   const title = label ? `<title>${label}</title>` : "";
-  const viewBox = name === "orivo" ? "0 0 32 30" : "0 0 24 24";
-  return `<svg class="icon ${className}" viewBox="${viewBox}" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="${label ? "false" : "true"}"${label ? ' role="img"' : ""}>${title}${body}</svg>`;
+  return `<svg class="icon ${className}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="${label ? "false" : "true"}"${label ? ' role="img"' : ""}>${title}${body}</svg>`;
 }

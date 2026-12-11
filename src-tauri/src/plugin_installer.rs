@@ -332,22 +332,6 @@ impl PluginInstallerService {
         self.store.observe(observer);
     }
 
-    /// What the live version of a plugin is: its version, the SHA-256 of the
-    /// component that will actually run, and which key signed it. The stable
-    /// answer to "is this still the package that grant was given to".
-    ///
-    /// Unused in this build on purpose: it is the read half of the seam E2
-    /// wires itself to once third-party runners have profiles to invalidate.
-    /// Landing it with the write half is the point — an interface that arrives
-    /// after the code meant to consume it is one nobody designed against.
-    #[allow(dead_code)]
-    pub fn package_identity(
-        &self,
-        plugin_id: &str,
-    ) -> Option<crate::plugin_update::PackageIdentity> {
-        self.store.identity(plugin_id)
-    }
-
     fn policy_path(&self) -> PathBuf {
         self.plugin_root.join(POLICY_FILE)
     }
@@ -414,11 +398,6 @@ pub async fn refresh_plugin_registry(
     tauri::async_runtime::spawn_blocking(move || service.catalog())
         .await
         .map_err(|_| "The plugin catalogue could not be read.".to_string())
-}
-
-#[tauri::command]
-pub fn cancel_plugin_update(service: State<'_, Arc<PluginInstallerService>>) {
-    service.cancelled.store(true, Ordering::Release);
 }
 
 #[tauri::command]
@@ -1852,7 +1831,8 @@ mod tests {
         .unwrap();
 
         let identity = service
-            .package_identity(RUNNER_ID)
+            .store
+            .identity(RUNNER_ID)
             .expect("an installed plugin has an identity");
         assert_eq!(identity.plugin_id, RUNNER_ID);
         assert_eq!(identity.version, RUNNER_VERSION);
@@ -1860,7 +1840,7 @@ mod tests {
         assert_eq!(identity.channel, PackageChannel::Development);
 
         service.uninstall(RUNNER_ID).unwrap();
-        assert_eq!(service.package_identity(RUNNER_ID), None);
+        assert_eq!(service.store.identity(RUNNER_ID), None);
         fs::remove_dir_all(&root).ok();
     }
 
@@ -2001,7 +1981,6 @@ mod tests {
                     prefix: app_data.join("wine-prefixes/wine-profile-1"),
                     game_directories: vec![PathBuf::from("/Games/Windows")],
                     graphics: WineGraphicsOptions::default(),
-                    dxmt_engine_supported: None,
                     macos_retina_mode_enabled: None,
                     enabled: true,
                     last_imported_at: Some(1_721_553_600_000),

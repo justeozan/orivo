@@ -1,10 +1,13 @@
-# Keep the Docker build context (scripts/orivo-linux-test.Dockerfile) small.
+# Keep the Docker build context (utils/scripts/orivo-linux-test.Dockerfile) small.
 # These are all recreated inside the container or not needed at runtime.
 .git
 .gitignore
 .github
+.claude
 .context
-.conductor
+builtin-streaming
+moonlight-bridge
+utils/research
 node_modules
 target
 dist

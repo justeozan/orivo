@@ -1,6 +1,6 @@
-// GENERATED FILE — DO NOT EDIT. Run `pnpm store:exclusives` after editing scripts/store-exclusives.json.
+// GENERATED FILE — DO NOT EDIT. Run `pnpm store:exclusives` after editing utils/scripts/store-exclusives.json.
 // One row per game sold on a single brand's store, by the rule in
-// docs/store-exclusives.md. Every row is sourced in that JSON file; prices are
+// docs/frontend/store-exclusives.md. Every row is sourced in that JSON file; prices are
 // the brand's own French store price on the day it was checked, or null.
 import type { GameSummary } from "../contracts";
 

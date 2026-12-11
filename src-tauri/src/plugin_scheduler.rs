@@ -180,7 +180,6 @@ struct Task {
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)]
 pub struct PluginHealthState {
     pub queued: usize,
     pub running: usize,
@@ -320,11 +319,6 @@ impl PluginScheduler {
         }
     }
 
-    #[allow(dead_code)]
-    pub fn limits(&self) -> SchedulerLimits {
-        self.inner.limits
-    }
-
     /// Queues one call. The closure runs on a worker thread and receives the
     /// job's own cancel token, which it is expected to hand to the host so a
     /// cancellation reaches the component itself.
@@ -452,7 +446,6 @@ impl PluginScheduler {
         })
     }
 
-    #[allow(dead_code)]
     pub fn health(&self, plugin_id: &str) -> PluginHealthState {
         self.inner
             .state
@@ -475,7 +468,6 @@ impl PluginScheduler {
     /// Takes a plugin out of `degraded`. Explicit on purpose: the plan asks for
     /// a resume button, not a timer that re-enables a broken extension behind
     /// the user's back.
-    #[allow(dead_code)]
     pub fn resume(&self, plugin_id: &str) {
         if let Ok(mut state) = self.inner.state.lock()
             && let Some(plugin) = state.plugins.get_mut(plugin_id)

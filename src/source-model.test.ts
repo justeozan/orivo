@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { brandIcon, hasBrandIcon, icon } from "./icons";
+import { brandIcon, icon } from "./icons";
 import {
   CONNECTED_SOURCES,
   defaultSourceAccounts,
@@ -9,7 +9,6 @@ import {
   normaliseSourceSyncResult,
   sourceBadge,
   sourceGameCount,
-  sourceStatusLine,
   sourceSyncSummary,
 } from "./source-model";
 
@@ -63,9 +62,7 @@ describe("brand marks", () => {
   });
 
   it("falls back to the monochrome mark for a store with no colour variant", () => {
-    expect(hasBrandIcon("gog")).toBe(true);
     // A glyph that is not a brand still renders rather than disappearing.
-    expect(hasBrandIcon("folder")).toBe(false);
     expect(brandIcon("folder")).toContain("<svg");
   });
 
@@ -219,19 +216,6 @@ describe("sourceSyncSummary", () => {
   it("distinguishes an empty library from one that had nothing new", () => {
     expect(sourceSyncSummary(result)).toBe("Epic Games: no games found");
     expect(sourceSyncSummary({ ...result, totalGames: 12 })).toBe("Epic Games: nothing new");
-  });
-});
-
-describe("sourceStatusLine", () => {
-  it("names the account when there is one and explains a session sign-in", () => {
-    const [epic, , ubisoft] = defaultSourceAccounts();
-
-    expect(sourceStatusLine({ ...epic, connected: true, accountLabel: "player-one" })).toBe(
-      "Connected as player-one",
-    );
-    expect(sourceStatusLine({ ...epic, connected: true, accountLabel: "  " })).toBe("Connected");
-    expect(sourceStatusLine(epic)).toBe("Not connected");
-    expect(sourceStatusLine(ubisoft)).toBe("Signs in through its own window");
   });
 });
 

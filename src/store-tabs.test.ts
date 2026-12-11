@@ -9,7 +9,6 @@ import {
   resetStoreTabsForTests,
   safeAccent,
   safeImageUrl,
-  unregisterPluginStoreTabs,
   unregisterStoreTab,
   type PluginStoreGame,
   type StoreTabInput,
@@ -214,7 +213,7 @@ describe("registerStoreTab", () => {
 });
 
 describe("unregistering and listeners", () => {
-  it("removes one tab, or every tab of one plugin and no other's", () => {
+  it("removes one tab and leaves every other tab intact", () => {
     registerStoreTab(tab({ key: "one" }));
     registerStoreTab(tab({ key: "two" }));
     registerStoreTab(tab({ pluginId: OTHER }));
@@ -222,7 +221,7 @@ describe("unregistering and listeners", () => {
     unregisterStoreTab(`plugin:${PLUGIN}:one`);
     expect(listPluginStoreTabs().map((entry) => entry.id)).toEqual([`plugin:${PLUGIN}:two`, `plugin:${OTHER}`]);
 
-    unregisterPluginStoreTabs(PLUGIN);
+    unregisterStoreTab(`plugin:${PLUGIN}:two`);
     expect(listPluginStoreTabs().map((entry) => entry.id)).toEqual([`plugin:${OTHER}`]);
     expect(pluginStoreTab(`plugin:${PLUGIN}:two`)).toBeNull();
   });
@@ -235,10 +234,9 @@ describe("unregistering and listeners", () => {
     expect(listener).toHaveBeenCalledTimes(1);
     registerStoreTab(tab({ pluginId: "bad" }));
     unregisterStoreTab(`plugin:${OTHER}`);
-    unregisterPluginStoreTabs(OTHER);
     expect(listener).toHaveBeenCalledTimes(1);
 
-    unregisterPluginStoreTabs(PLUGIN);
+    unregisterStoreTab(`plugin:${PLUGIN}`);
     expect(listener).toHaveBeenCalledTimes(2);
 
     stop();

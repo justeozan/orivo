@@ -490,12 +490,6 @@ pub struct WineProfile {
     /// variables, or arbitrary command arguments.
     #[serde(default)]
     pub graphics: WineGraphicsOptions,
-    /// Last host probe of the selected Wine engine's DXMT presentation ABI.
-    /// `None` represents a profile created before the probe existed or an
-    /// engine that has not been revalidated yet. This is a capability hint,
-    /// never a user-controlled graphics setting.
-    #[serde(default)]
-    pub dxmt_engine_supported: Option<bool>,
     /// Last host-applied high-density display policy for this private macOS
     /// Wine prefix. `None` means that an older profile has not been brought
     /// forward yet; the native host resolves it from the active display and
@@ -783,7 +777,7 @@ pub struct WinlatorShortcutInventoryEntry {
 /// surface was read from that project's own manifest and then from the APK that
 /// was installed to verify it. An emulator can never be a package name the
 /// WebView supplied. What each one actually reads is in
-/// `docs/console-emulators.md`.
+/// `docs/runners/console-emulators.md`.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
 pub enum ConsoleEmulator {
@@ -1890,6 +1884,7 @@ impl Catalog {
     /// Insert or replace a Wine profile after structural validation. Updating
     /// a profile cannot silently make existing inventory entries escape its
     /// granted directories: the full candidate catalog is validated first.
+    #[cfg(test)]
     pub fn upsert_wine_profile(&mut self, mut profile: WineProfile) -> Result<bool, CatalogError> {
         profile.validate()?;
         if let Some(index) = self
@@ -2450,7 +2445,6 @@ impl Catalog {
     /// Everything one plugin was allowed, taken back at once. Used when a
     /// package leaves: its profiles and the games they imported stay, and only
     /// the permissions go.
-    #[allow(dead_code)]
     pub fn revoke_plugin_grants(
         &mut self,
         plugin_id: &str,
@@ -5784,7 +5778,6 @@ mod tests {
             ),
             game_directories: vec![PathBuf::from("/Games/Windows")],
             graphics: WineGraphicsOptions::default(),
-            dxmt_engine_supported: None,
             macos_retina_mode_enabled: None,
             enabled: true,
             last_imported_at: Some(1_721_553_600_000),

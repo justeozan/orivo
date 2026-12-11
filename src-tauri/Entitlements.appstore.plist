@@ -2,7 +2,7 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<!-- The Mac App Store edition (docs/app-store.md). No JIT, no exceptions:
+	<!-- The Mac App Store edition (docs/platforms/app-store.md). No JIT, no exceptions:
 	     Steam's and Epic's folders are read through the grants the player
 	     gives in Settings › Libraries (folder_access.rs). -->
 	<key>com.apple.security.app-sandbox</key>

@@ -4,7 +4,7 @@ import { defineConfig, devices } from "@playwright/test";
  * End-to-end and visual-golden configuration.
  *
  *   pnpm test:e2e                       run every spec at both acceptance sizes
- *   pnpm test:e2e --update-snapshots    (re)generate the six golden screenshots
+ *   pnpm test:e2e --update-snapshots    (re)generate the golden screenshots
  *   pnpm test:e2e e2e/store.spec.ts     run one spec
  *   pnpm test:e2e --project=chromium-1040
  *
@@ -31,7 +31,7 @@ export default defineConfig({
   // Failure artefacts land under an already-ignored path so the repo stays clean
   // without a .gitignore change.
   outputDir: "node_modules/.cache/playwright",
-  // Golden files land in e2e/__screenshots__/<project>/<name>.png — six files.
+  // Golden files land in e2e/__screenshots__/<project>/<name>.png.
   snapshotPathTemplate: "{testDir}/__screenshots__/{projectName}/{arg}{ext}",
   use: {
     baseURL: "http://127.0.0.1:5173",
@@ -100,5 +100,8 @@ export default defineConfig({
     url: "http://127.0.0.1:5173",
     reuseExistingServer: true,
     timeout: 60_000,
+    // Keep local `.env` Sentry DSNs from adding the feedback button to the
+    // topbar during deterministic E2E runs (mirrors `vitest.config.ts`).
+    env: { VITE_SENTRY_DSN: "" },
   },
 });

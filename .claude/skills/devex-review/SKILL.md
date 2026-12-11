@@ -1,1 +1,0 @@
-/Users/spectre/conductor/repos/orivo/.claude/skills/gstack/devex-review/SKILL.md

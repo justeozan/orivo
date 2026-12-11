@@ -15,8 +15,7 @@
 
 .app-page--library.is-empty .hero-content,
 .app-page--library.is-empty .recently-played,
-.app-page--library.is-empty .browse-bar,
-.app-page--library.is-empty .scene-arrow {
+.app-page--library.is-empty .browse-bar {
   display: none;
 }
 

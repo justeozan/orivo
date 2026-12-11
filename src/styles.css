@@ -9,7 +9,6 @@
   --violet: #7d54f4;
   --text: #f4f2f7;
   --muted: #c8c5cf;
-  --ash: #9b97a3;
   /* The topbar is a floating bar, not a flow element: its real bottom edge is
      `--topbar-inset-top` + its 40px height = 65px. `--topbar-height` adds the
      breathing room below it and is the single source of both the page hosts'
@@ -25,15 +24,6 @@
   --halo-pad: 5px;
   --halo-icon: clamp(19px, 1.3vw, 22px);
   --topbar-bar-h: calc(var(--halo-item) + 2 * var(--halo-pad) + 2px);
-  --search-h: 40px;
-  --search-r: 22px;
-  --avatar-size: 40px;
-  --brand-mark-size: 40px;
-  /* Pointer-sized on desktop; a finger needs 44px, which is what the compact
-     block below hands them. */
-  --tap-min: 34px;
-  --tap-round: 36px;
-  --tap-icon: 15px;
   /* The Library scene. `--hero-bottom` is where Play sits, so it alone decides
      whether the hero resolves to a positive height. */
   --hero-top: clamp(196px, 21.6svh, 230px);
@@ -46,8 +36,6 @@
   --play-w: 148px;
   --play-h: 50px;
   --fs-play: 16px;
-  --arrow-top: 36.3svh;
-  --arrow-size: 50px;
   --rail-card-height: 222px;
   --rail-card-width: 148px;
   --rail-focus-bleed: 16px;
@@ -70,16 +58,12 @@
 @media (min-width: 1920px) and (min-height: 900px) {
   :root {
     --ui-scale: 1.25;
-    --tap-min: calc(34px * var(--ui-scale));
-    --tap-round: calc(36px * var(--ui-scale));
-    --tap-icon: calc(15px * var(--ui-scale));
     --hero-bottom: calc(443px * var(--ui-scale));
     --hero-width: min(calc(560px * var(--ui-scale)), calc(100vw - 160px));
     --fs-hero-title: calc(66px * var(--ui-scale));
     --play-w: calc(148px * var(--ui-scale));
     --play-h: calc(50px * var(--ui-scale));
     --fs-play: calc(16px * var(--ui-scale));
-    --arrow-size: calc(50px * var(--ui-scale));
     --rail-card-height: calc(222px * var(--ui-scale));
     --rail-card-width: calc(148px * var(--ui-scale));
     --rail-focus-bleed: calc(16px * var(--ui-scale));
@@ -767,32 +751,6 @@ html[data-device="phone"] .nav-indicator { display: none; }
 .notification-card__dismiss:hover, .notification-card__dismiss[data-nav-focus] { color: #f0edf5; background: rgba(255,255,255,.08); }
 .notification-card__dismiss .icon { width: 14px; height: 14px; }
 
-.scene-arrow {
-  position: absolute;
-  z-index: 4;
-  top: var(--arrow-top);
-  display: grid;
-  width: var(--arrow-size);
-  height: var(--arrow-size);
-  padding: 0;
-  place-items: center;
-  border: 1px solid rgba(255,255,255,.18);
-  border-radius: 50%;
-  color: #f5f3f6;
-  background: rgba(8,9,13,.22);
-  box-shadow: inset 0 1px rgba(255,255,255,.05);
-  -webkit-backdrop-filter: blur(14px);
-  backdrop-filter: blur(14px);
-  transition: transform 180ms cubic-bezier(.2,.8,.2,1), background 180ms ease;
-}
-.scene-arrow:hover, .scene-arrow[data-nav-focus] { background: rgba(255,255,255,.12); transform: scale(1.05); }
-.scene-arrow .icon { width: 18px; height: 18px; }
-/* Retired: the rail, the keys and the pad already walk the library, and two
-   round buttons over the artwork were in the way of it. */
-.scene-arrow { display: none !important; }
-.scene-arrow--previous { left: 24px; }
-.scene-arrow--next { right: 24px; }
-
 /* Bottom-anchored, not top-anchored. The scene is read from the Play button
    upwards: the button holds still and the wordmark above it grows into
    whatever room is left. */
@@ -1115,8 +1073,6 @@ html[data-device="phone"] .nav-indicator { display: none; }
 .steam-state--loading { justify-items: center; text-align: center; }
 .steam-state h2 { margin: 18px 0 7px; color: #f3f0f6; font-size: 17px; font-weight: 630; letter-spacing: -.018em; line-height: 1.2; }
 .steam-state p { max-width: 320px; margin: 0; color: #aaa5b0; font-size: 13px; line-height: 1.48; }
-.steam-state--unavailable { justify-items: center; text-align: center; }
-.steam-state--unavailable .steam-secondary-button { margin-top: 22px; }
 .steam-state__icon {
   display: grid;
   width: 48px;
@@ -1193,34 +1149,8 @@ html[data-device="phone"] .nav-indicator { display: none; }
 .steam-import-button:disabled { cursor: default; opacity: .42; }
 .steam-import-button .icon { width: 15px; height: 15px; }
 
-/* The Wine wizard stays an overlay task; Wine profiles themselves live in
-   Settings › Plugins. */
-.wine-panel {
-  position: fixed;
-  z-index: 21;
-  top: 84px;
-  right: 32px;
-  bottom: 28px;
-  display: flex;
-  width: min(460px, calc(100vw - 64px));
-  min-height: 440px;
-  flex-direction: column;
-  overflow: hidden;
-  border: 1px solid rgba(255,255,255,.16);
-  border-radius: 18px;
-  color: #f4f2f7;
-  background:
-    linear-gradient(148deg, rgba(70,51,96,.36), rgba(25,23,30,.9) 32%, rgba(17,18,23,.95)),
-    rgba(20,19,25,.92);
-  box-shadow: 0 28px 72px rgba(0,0,0,.54), inset 0 1px rgba(255,255,255,.09);
-  -webkit-backdrop-filter: blur(26px) saturate(135%);
-  backdrop-filter: blur(26px) saturate(135%);
-  animation: steam-panel-enter 220ms cubic-bezier(.2,.8,.2,1) both;
-}
-.wine-panel[hidden] { display: none; }
-.wine-source-mark { color: #f0ddff; background: linear-gradient(145deg, rgba(152,82,188,.43), rgba(73,42,116,.29)); }
-
-.wine-panel-body, .wine-settings-body {
+/* Wine profiles live in Settings › Plugins. */
+.wine-settings-body {
   display: flex;
   min-height: 0;
   flex: 1;
@@ -1231,17 +1161,15 @@ html[data-device="phone"] .nav-indicator { display: none; }
   scrollbar-color: rgba(218,194,255,.32) transparent;
   scrollbar-width: thin;
 }
-.wine-panel-body::-webkit-scrollbar, .wine-settings-body::-webkit-scrollbar { width: 8px; }
-.wine-panel-body::-webkit-scrollbar-thumb, .wine-settings-body::-webkit-scrollbar-thumb {
+.wine-settings-body::-webkit-scrollbar { width: 8px; }
+.wine-settings-body::-webkit-scrollbar-thumb {
   border: 2px solid transparent;
   border-radius: 999px;
   background: rgba(218,194,255,.28);
   background-clip: padding-box;
 }
 
-.wine-step-intro { padding: 2px 1px 17px; }
-.wine-step-intro--compact { padding-bottom: 12px; }
-.wine-step-intro h2, .wine-runner-summary h2, .wine-settings-heading {
+.wine-runner-summary h2, .wine-settings-heading {
   margin: 0 0 6px;
   color: #f4f1f8;
   font-size: 16px;
@@ -1249,7 +1177,7 @@ html[data-device="phone"] .nav-indicator { display: none; }
   letter-spacing: -.018em;
   line-height: 1.2;
 }
-.wine-step-intro p, .wine-runner-summary p {
+.wine-runner-summary p {
   margin: 0;
   color: #aaa5b0;
   font-size: 12px;
@@ -1272,64 +1200,6 @@ html[data-device="phone"] .nav-indicator { display: none; }
   border-radius: 12px;
 }
 .wine-runner-summary h2 { margin-top: 2px; }
-.wine-panel-body > .steam-import-button { width: fit-content; min-height: 38px; margin-top: 2px; }
-.wine-detection-status {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin: 0 0 13px;
-  padding: 10px 11px;
-  border: 1px solid rgba(202,184,255,.17);
-  border-radius: 10px;
-  color: #d9d1ed;
-  background: rgba(125,84,244,.08);
-}
-.wine-detection-status .steam-spinner { width: 18px; height: 18px; flex: none; border-width: 1.5px; }
-.wine-detection-status p, .wine-detected-label {
-  margin: 0;
-  color: inherit;
-  font-size: 12px;
-  line-height: 1.42;
-}
-.wine-detected-label {
-  margin: 0 0 12px;
-  padding: 9px 11px;
-  border: 1px solid rgba(103,218,148,.22);
-  border-radius: 10px;
-  color: #cdf1d8;
-  background: rgba(67,214,107,.08);
-}
-
-.wine-profile-form { display: grid; gap: 15px; }
-.wine-profile-form > label {
-  display: grid;
-  gap: 7px;
-  color: #ccc6d3;
-  font-size: 12px;
-  font-weight: 560;
-}
-.wine-profile-form input {
-  width: 100%;
-  height: 40px;
-  padding: 0 11px;
-  border: 1px solid rgba(255,255,255,.14);
-  border-radius: 10px;
-  outline: 0;
-  color: #f3eff7;
-  background: rgba(6,7,11,.34);
-  font-size: 13px;
-  transition: border-color 160ms ease, background 160ms ease;
-}
-.wine-profile-form input::placeholder { color: #817b88; }
-.wine-step-actions {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 9px;
-  margin-top: 18px;
-}
-.wine-step-actions--preview { margin-top: auto; padding-top: 17px; }
-.wine-step-actions .steam-import-button, .wine-step-actions .steam-secondary-button { min-height: 37px; }
 
 .wine-directory-empty {
   display: grid;
@@ -1344,34 +1214,6 @@ html[data-device="phone"] .nav-indicator { display: none; }
   font-size: 12px;
   line-height: 1.45;
 }
-.wine-directory-list { display: grid; gap: 7px; margin: 0 0 13px; }
-.wine-directory-row {
-  display: flex;
-  min-height: 48px;
-  align-items: center;
-  justify-content: space-between;
-  gap: 11px;
-  padding: 8px 10px;
-  border: 1px solid rgba(255,255,255,.09);
-  border-radius: 10px;
-  background: rgba(255,255,255,.035);
-}
-.wine-directory-row > span {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  gap: 8px;
-  color: #d8d3df;
-}
-.wine-directory-row .icon { width: 15px; height: 15px; flex: none; color: #cbbdff; }
-.wine-directory-row strong {
-  overflow: hidden;
-  color: inherit;
-  font-size: 12px;
-  font-weight: 560;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 .wine-text-button {
   min-height: 28px;
   flex: none;
@@ -1383,16 +1225,6 @@ html[data-device="phone"] .nav-indicator { display: none; }
   font-weight: 600;
 }
 .wine-text-button:hover, .wine-text-button[data-nav-focus] { color: #f0eaff; background: rgba(188,166,255,.12); }
-
-.wine-results-count {
-  margin: 0 1px 9px;
-  color: #918b99;
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-}
-.wine-list-controls { display: flex; justify-content: flex-end; margin: 0 0 9px; }
-.wine-game-list { margin-bottom: 3px; }
-.wine-load-more { align-self: center; margin: 12px auto 0; }
 
 .wine-settings-heading { margin: 7px 0 11px; font-size: 14px; }
 .wine-settings-profiles { display: grid; gap: 10px; }
@@ -1421,27 +1253,13 @@ html[data-device="phone"] .nav-indicator { display: none; }
   font-size: 11px;
   line-height: 1.45;
 }
-.wine-profile-card__graphics, .wine-profile-card__warning, .wine-profile-card__hint {
+.wine-profile-card__graphics, .wine-profile-card__warning {
   margin: 3px 0 10px;
   color: #d1c8df;
   font-size: 11px;
   line-height: 1.45;
 }
 .wine-profile-card__warning { color: #efd3a3; }
-.wine-profile-card__hint { color: #aaa5b0; }
-.wine-direct-association {
-  display: grid;
-  justify-items: start;
-  gap: 7px;
-  margin: 0 0 13px;
-  padding: 12px;
-  border: 1px solid rgba(202,184,255,.2);
-  border-radius: 12px;
-  background: rgba(125,84,244,.1);
-}
-.wine-direct-association h2, .wine-direct-association p { margin: 0; }
-.wine-direct-association h2 { color: #f2eef8; font-size: 13px; font-weight: 640; }
-.wine-direct-association p { color: #c7bfd0; font-size: 11px; line-height: 1.45; }
 .wine-profile-state {
   flex: none;
   padding: 4px 7px;
@@ -2161,28 +1979,12 @@ body[data-mood="rage"] { --violet: #f2453c; }
      nothing; here the stack is content-sized and reads from the top. */
   .hero-identity { flex: none; overflow: visible; }
   .hero-content h1 { font-size: clamp(48px, 9vw, 66px); }
-  /* Paired under the topbar, as on a phone: at mid-height the left one sat on
-     Play, which starts 40px from the edge here. */
-  .scene-arrow { top: calc(var(--topbar-height) + 8px); }
-  .scene-arrow--previous { right: calc(20px + var(--arrow-size) + 8px); left: auto; }
-  .scene-arrow--next { right: 20px; }
   .recently-played { right: 0; bottom: 82px; left: 32px; }
   .rail-header { padding-right: 24px; }
   /* The bar stays: it is the only way to change what the rail holds, so a
      narrow window loses the mood mark rather than the controls. */
   .browse-bar { right: 20px; bottom: 28px; left: 32px; gap: 14px; }
   .browse-bar__mood { display: none; }
-  .wine-panel {
-    top: 76px;
-    right: 16px;
-    bottom: 16px;
-    width: calc(100vw - 32px);
-    min-height: 360px;
-    /* On a narrow scene, legibility wins over the desktop glass effect. */
-    background: #17171d;
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
-  }
 }
 
 @media (max-height: 900px) and (min-width: 861px) {
@@ -2192,7 +1994,6 @@ body[data-mood="rage"] { --violet: #f2453c; }
   .hero-actions { margin-top: 14px; }
   .recently-played { bottom: 66px; }
   .browse-bar { bottom: 24px; }
-  .wine-panel { top: 72px; bottom: 16px; }
 }
 
 @media (max-height: 740px) and (min-width: 861px) {
@@ -2458,11 +2259,6 @@ body[data-mood="rage"] { --violet: #f2453c; }
   gap: 14px;
   padding: 20px 0 8px;
 }
-/* A header that is only an action: no title to sit beside it, so it sits at
-   the end of the line it belongs to. */
-.settings-card__copy { display: grid; min-width: 0; flex: 1; gap: 4px; }
-.settings-card__copy strong { color: #f7f5fa; font-size: 15px; font-weight: 620; letter-spacing: -.016em; }
-.settings-card__copy small { color: #d0cadf; font-size: 13px; line-height: 1.5; }
 
 /* The quiet uppercase label that names a group inside a panel. */
 .settings-group__label {
@@ -2484,7 +2280,6 @@ body[data-mood="rage"] { --violet: #f2453c; }
   padding: 15px 0;
 }
 .settings-row + .settings-row { border-top: 1px solid rgba(255,255,255,.08); }
-.settings-row--actions { flex-wrap: wrap; justify-content: flex-start; gap: 10px; }
 .settings-row__copy { display: grid; min-width: 0; gap: 5px; }
 .settings-row__copy strong { color: #f4f2f8; font-size: 14.5px; font-weight: 600; letter-spacing: -.01em; }
 .settings-row__copy small { color: #d0cadf; font-size: 13px; line-height: 1.55; }
@@ -2542,7 +2337,6 @@ body[data-mood="rage"] { --violet: #f2453c; }
   letter-spacing: 0;
   text-transform: none;
 }
-.settings-panel > .settings-card__header--start { justify-content: flex-start; padding: 16px 0 0; border-top: 0; }
 
 /* Two or three words in one pill, the chosen one lit. */
 .settings-segmented {
@@ -2634,7 +2428,6 @@ body[data-mood="rage"] { --violet: #f2453c; }
 .settings-button--primary { color: #e7dfff; font-weight: 640; }
 .settings-button--primary:hover:not(:disabled), .settings-button--primary[data-nav-focus]:not(:disabled) { color: #fff; }
 
-.settings-metric { color: #f4f2f8; font-size: 14.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .settings-hint { margin: 0; padding: 14px 0 4px; color: #b9b2cb; font-size: 12.5px; line-height: 1.55; }
 
 /* Updater status inside the About card: one emphasised line for the state, one
@@ -3028,8 +2821,6 @@ body[data-mood="rage"] { --violet: #f2453c; }
   transition: color 140ms ease;
 }
 .plugin-text-button:hover, .plugin-text-button[data-nav-focus] { color: #fff; }
-.plugin-text-button--danger { color: #f0a3a3; }
-.plugin-text-button--danger:hover { color: #ffc4c4; }
 .plugin-soon { color: rgba(244,242,248,.45); font-size: 12px; font-weight: 560; }
 .plugin-card--soon { opacity: .8; }
 html:not([data-beta]) .plugins-debug-only { display: none !important; }
@@ -3132,7 +2923,6 @@ html:not([data-beta]) .plugins-debug-only { display: none !important; }
 .plugin-fact__value { display: flex; min-width: 0; flex-wrap: wrap; align-items: center; gap: 10px; color: #ece8f3; }
 .plugin-fact[data-tone="ok"] .plugin-fact__value { color: #a9e6b3; }
 .plugin-fact[data-tone="warn"] .plugin-fact__value { color: #f2c46d; }
-.plugin-detail__footer { display: flex; flex-wrap: wrap; align-items: center; gap: 18px; padding-top: 2px; }
 .plugin-row__log {
   padding: 10px 12px;
   border: 1px solid rgba(255,255,255,.08);
@@ -3550,8 +3340,7 @@ html[data-motion="reduced"] .nxnative-indeterminate::after { width: 100%; opacit
 .source-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 170px), 1fr)); gap: 12px; align-items: stretch; padding-top: 4px; }
 .source-grid .source-accounts-body,
 .source-grid .source-account-list { display: contents; }
-.source-grid .source-accounts-body > :not(.source-account-list),
-.source-grid .source-account-shared { grid-column: 1 / -1; }
+.source-grid .source-accounts-body > :not(.source-account-list) { grid-column: 1 / -1; }
 .source-account-entry { display: grid; }
 .source-account-entry .steam-notice { margin: 0 0 14px; }
 /* Every source is one line in the same shape — logo, name, sync, and the
@@ -3737,15 +3526,6 @@ html[data-motion="reduced"] .nxnative-indeterminate::after { width: 100%; opacit
 .source-account-row__dot--degraded { background: #d8b25c; }
 .source-account-row__dot--unavailable { background: #c9636a; }
 .source-account-row__dot--not-configured { background: #56525e; }
-/* Aligned with the text column above it, not centred in the panel. */
-.source-account-shared {
-  margin: -6px 0 0;
-  padding: 0 0 14px 48px;
-  color: #b9b2cb;
-  font-size: 12.5px;
-  line-height: 1.55;
-  text-align: left;
-}
 
 .provider-status-list { display: grid; }
 /* The store-data-only rows, shaped exactly like the rows above them: same
@@ -3783,9 +3563,6 @@ html[data-motion="reduced"] .nxnative-indeterminate::after { width: 100%; opacit
 /* Migrated Steam and Wine surfaces sit inside settings cards. */
 .settings-card > .steam-account-body,
 .settings-card > .wine-settings-body { max-height: none; overflow: visible; }
-.steam-state--idle { justify-items: start; padding: 4px 0 2px; text-align: left; }
-.steam-state--idle h2 { margin-top: 0; }
-.steam-state--idle .settings-button { margin-top: 15px; }
 
 .not-found {
   display: grid;
@@ -3901,14 +3678,6 @@ html[data-form-factor="compact"] {
   --halo-pad: 3px;
   --halo-icon: 19px;
   --topbar-height: calc(var(--topbar-inset-top) + 48px);
-  --search-h: 36px;
-  --search-r: 18px;
-  --avatar-size: 32px;
-  /* A finger, not a cursor. */
-  --tap-min: 44px;
-  --tap-round: 44px;
-  --tap-icon: 20px;
-  --brand-mark-size: 44px;
   --hero-top: calc(var(--topbar-height) + 6px);
   /* Play clears the rail by 16px wherever the rail ends up: the rail moves
      with the home indicator and shrinks on a short screen, so a literal here
@@ -3920,7 +3689,6 @@ html[data-form-factor="compact"] {
   --play-w: 120px;
   --play-h: 44px;
   --fs-play: 14px;
-  --arrow-size: 44px;
   /* A one-line title and Play need 104px of hero. Below ~400px a 128px rail
      leaves less than that, and the title is what `.hero-identity` clips — to
      nothing at 360px. The cards give up the difference instead, down to 96px.
@@ -3974,12 +3742,6 @@ html[data-form-factor="compact"] .browse-bar { right: var(--edge-right); bottom:
 /* An optical nudge that costs 6px of a 24px header. */
 html[data-form-factor="compact"] .rail-header h2 { transform: none; }
 
-/* At 36.3svh the arrows would land on the title, which now starts 20px from the
-   left edge. They pair up under the topbar instead. */
-html[data-form-factor="compact"] .scene-arrow { top: calc(var(--topbar-height) + 8px); }
-html[data-form-factor="compact"] .scene-arrow--previous { right: calc(var(--edge-right) + var(--arrow-size) + 8px); left: auto; }
-html[data-form-factor="compact"] .scene-arrow--next { right: var(--edge-right); }
-
 html[data-form-factor="compact"] .browse-bar { gap: 12px; font-size: var(--fs-bar); }
 html[data-form-factor="compact"] .browse-bar__mood { display: none; }
 html[data-form-factor="compact"] .browse-bar__mode { min-height: 32px; }
@@ -4002,19 +3764,6 @@ html[data-form-factor="compact"] .settings-content { padding: 0 4px 8px; }
 html[data-form-factor="compact"] .settings-header { margin-bottom: 10px; padding-top: 0; }
 html[data-form-factor="compact"] .settings-header h1 { font-size: 20px; }
 html[data-form-factor="compact"] .settings-group__label { padding-top: 14px; }
-
-html[data-form-factor="compact"] .wine-panel {
-  top: calc(var(--topbar-height) + 4px);
-  right: 8px;
-  bottom: 8px;
-  left: 8px;
-  width: auto;
-  min-height: 0;
-  /* Legibility over the desktop glass, as the narrow layout already does. */
-  background: #17171d;
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
-}
 
 /* Starting a game on a phone: the words sit over the browse bar's corner, and
    the wordmark gets the hero's own compact height. */
@@ -4113,8 +3862,6 @@ html[data-device="phone"] .nav-link.is-active {
   color: #fff;
   background: rgba(255,255,255,.2);
 }
-
-html[data-device="phone"] .scene-arrow { display: none; }
 
 html[data-device="phone"] .hero-logo { --hero-logo-box: clamp(36px, 12svh, 58px); }
 html[data-device="phone"] .play-button { gap: 7px; }

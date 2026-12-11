@@ -184,16 +184,6 @@ export interface WallpaperCredentials {
   searchTermLogo: string;
 }
 
-/** What each term box shows when the user has not overridden it. */
-export const DEFAULT_WALLPAPER_SEARCH_TERMS: Readonly<
-  Record<WallpaperCategory, string>
-> = {
-  cover: '"{name}" box art cover',
-  landscape: '"{name}" key art',
-  background: '"{name}" wallpaper',
-  logo: '"{name}" logo transparent',
-};
-
 export type WallpaperCredentialsUpdate = Partial<WallpaperCredentials>;
 
 export interface StoreOffer {

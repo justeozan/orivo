@@ -8,7 +8,7 @@ Every PR merged into `main` cuts a release. Four workflows do it:
 
 | Workflow | File | Trigger | What it does |
 | --- | --- | --- | --- |
-| CI | `.github/workflows/ci.yml` | push to `main`, every PR | `pnpm typecheck`, `pnpm test`, and `cargo check` on Linux / macOS / Windows |
+| CI | `.github/workflows/ci.yml` | push to `main`, every PR | `web` (`typecheck` + Vitest), `e2e` (Playwright on macOS), `rust` (`cargo check` + tests on Linux / macOS / Windows), `plugin-artifact`, `android` (`cargo check`), and `perf` (non-blocking) |
 | Auto tag | `.github/workflows/auto-tag.yml` | a PR merged into `main` | starts Tag release with a patch bump (`release:minor` / `release:major` label: bigger; `release:skip`: none). Docs- or Markdown-only PRs do not start it |
 | Tag release | `.github/workflows/tag.yml` | Auto tag, or manual (`workflow_dispatch`) | works out the next version (or takes the one given), bumps it everywhere, commits to `main`, pushes `v<version>`, starts the release |
 | Release | `.github/workflows/release.yml` | push of a `v*` tag, or manual | stages, verifies, then publishes the bundles, signatures and `latest.json` |
@@ -17,10 +17,11 @@ Every PR merged into `main` cuts a release. Four workflows do it:
 
 ## 1. One-time setup: repository secrets
 
-Three secrets live under **Settings → Secrets and variables → Actions →
-Repository secrets**. The first two are required: without them the build still
-succeeds, but no `.sig` files and no `latest.json` are produced, so the in-app
-updater silently stops working. The third is optional.
+The repository secrets below live under **Settings → Secrets and variables →
+Actions → Repository secrets**. The first two are required for desktop updater
+signatures: without them the build still succeeds, but no `.sig` files and no
+`latest.json` are produced, so the in-app updater silently stops working. The
+Sentry secrets are optional.
 
 | Secret | Value |
 | --- | --- |
@@ -28,9 +29,9 @@ updater silently stops working. The third is optional.
 | `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | An **empty string**. The key was generated without a password, so the secret exists but has no value. |
 | `VITE_SENTRY_DSN` | Optional. The Sentry DSN from Sentry › Settings › Projects › _project_ › Client Keys (DSN). Vite inlines it at build time, so it has to exist before the build, not after. The Rust side reads the same variable at compile time to report panics. |
 | `SENTRY_AUTH_TOKEN` | Optional. A Sentry auth token with `project:releases` and `org:read` (Settings › Auth Tokens). With it the desktop release uploads source maps for `orivo@<version>`; without it nothing changes and stack traces stay minified. |
-| `ANDROID_UPLOAD_KEYSTORE_BASE64`, `ANDROID_UPLOAD_KEYSTORE_PASSWORD`, `ANDROID_UPLOAD_KEY_ALIAS` | The Google Play upload key, base64 of the keystore, its password and its alias. Required by the Android job: Play refuses a bundle it did not sign. See [`google-play.md`](google-play.md). |
+| `ANDROID_UPLOAD_KEYSTORE_BASE64`, `ANDROID_UPLOAD_KEYSTORE_PASSWORD`, `ANDROID_UPLOAD_KEY_ALIAS` | The Google Play upload key, base64 of the keystore, its password and its alias. Required by the Android job: Play refuses a bundle it did not sign. See [`google-play.md`](platforms/google-play.md). |
 
-The Android job also reads two repository **variables** (not secrets): `GOOGLE_PLAY_WORKLOAD_IDENTITY_PROVIDER` and `GOOGLE_PLAY_SERVICE_ACCOUNT`, which let it reach Google Play without any stored key ([`google-play.md`](google-play.md) › "The release job").
+The Android job also reads two repository **variables** (not secrets): `GOOGLE_PLAY_WORKLOAD_IDENTITY_PROVIDER` and `GOOGLE_PLAY_SERVICE_ACCOUNT`, which let it reach Google Play without any stored key ([`google-play.md`](platforms/google-play.md) › "The release job").
 
 With the GitHub CLI:
 
@@ -43,9 +44,7 @@ gh secret set SENTRY_AUTH_TOKEN --body "sntrys_…"
 
 Leave `VITE_SENTRY_DSN` unset and every official build behaves exactly like a
 build from source: the Sentry SDK never initialises, no network call is made,
-and the in-app feedback button beside the profile picture stays hidden. That is
-a legitimate way to ship — but README describes the button as present, so drop
-that claim too if you choose it.
+and the in-app feedback button beside the profile picture stays hidden.
 
 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` still has to be created even though it is
 empty: the Tauri bundler prompts interactively for a password when the variable
@@ -102,7 +101,7 @@ both secrets.
 ### Before you start
 
 - Everything you want to ship is merged into `main` and CI is green.
-- Nothing else: the release notes are written by `scripts/release-notes.sh`:
+- Nothing else: the release notes are written by `utils/scripts/release-notes.sh`:
   the version's highlights (below), one line per PR merged since the previous
   stable tag (`- #N : <PR title>`), then the download notes. PR titles are the
   changelog, so make them read well.
@@ -123,7 +122,7 @@ would notice adds, in the same change:
    colour). Four per release at most are shown; merge small ones.
 
 A fix, a refactor or CI work adds nothing. **Tag release** runs
-`node scripts/release-highlights.mjs stamp <version>`, which renames `"next"` to
+`node utils/scripts/release-highlights.mjs stamp <version>`, which renames `"next"` to
 the new version in the bump commit and opens an empty `"next"`; with nothing
 waiting it changes nothing, and About keeps showing the last release that had
 highlights, under that release's version. `release-notes.sh` puts the English
@@ -204,14 +203,14 @@ device refuses the update as a different app — and since Orivo is on Google
 Play, that key is Play's. The job sends the bundle to Google Play and attaches
 the universal APK Play generates and signs from it, so an install from GitHub
 and an install from Play update each other
-([`google-play.md`](google-play.md)). The bundle itself is signed with the
+([`google-play.md`](platforms/google-play.md)). The bundle itself is signed with the
 upload key; losing that one means asking Play support for a new one, not
 losing the app. The `.aab` is not installable directly.
 
 The `_ios-sideload.ipa` is the App Store app under another identifier, for
 AltStore, SideStore or Sideloadly to sign with the player's own Apple ID; the
 `.json` beside it is what orivo.evey.run's AltStore source is built from. Its
-job is not a release gate yet. See [`ios-sideload.md`](ios-sideload.md).
+job is not a release gate yet. See [`ios-sideload.md`](platforms/ios-sideload.md).
 
 `src-tauri/gen/android` is committed, unlike `gen/apple`, because the release
 build needs it and because the signing configuration lives in its
@@ -293,9 +292,8 @@ certificate from a paid program.
 Outside the Mac App Store, Developer ID is what lets Orivo stay unsandboxed: it
 starts Moonlight with a host and a game on its command line
 (`moonlight stream`), which a sandboxed app cannot do — the system drops the
-arguments of any app a sandboxed process launches. The Mac App Store edition
-(`--features app-store`, see `docs/app-store.md`) is the sandboxed one, and it
-streams with the built-in player instead.
+arguments of any app a sandboxed process launches. The Mac App Store edition (`--features app-store`, see `docs/platforms/app-store.md`)
+is the sandboxed one: it omits downloadable plugins, local runners and Quiky.
 
 `release.yml` signs and notarizes in the `Prepare macOS signing and
 notarization` step, from five repository secrets, and stops the macOS build if
@@ -358,11 +356,11 @@ No warning. The AppImage may need `chmod +x Orivo_*.AppImage`.
 ### Testing the Windows and Linux builds on a Mac
 
 You do not need a VM or GitHub Actions to sanity-check the other targets from an
-Apple Silicon Mac. Two Conductor run scripts wrap the whole flow:
+Apple Silicon Mac. Two helper scripts wrap the whole flow:
 
 ```sh
-./scripts/run-windows-wine.sh   # or Run → "windows-wine"
-./scripts/run-linux-docker.sh   # or Run → "linux-docker"
+./utils/scripts/run-windows-wine.sh
+./utils/scripts/run-linux-docker.sh
 ```
 
 - **Windows (`run-windows-wine.sh`)** cross-compiles the `x86_64-pc-windows-msvc`
@@ -379,7 +377,7 @@ Apple Silicon Mac. Two Conductor run scripts wrap the whole flow:
   run exercises the real Windows code paths below the UI, but treat the window
   as a smoke test, not the visual source of truth.
 - **Linux (`run-linux-docker.sh`)** builds the Linux arm64 binary in a Docker
-  container (`scripts/orivo-linux-test.Dockerfile`, including
+  container (`utils/scripts/orivo-linux-test.Dockerfile`, including
   `libwebkit2gtk-4.1`/`gtk3`) and displays it through **XQuartz**
   (`brew install --cask xquartz`). The first container build compiles the whole
   workspace and takes ~15–20 min; subsequent runs reuse the image so only the

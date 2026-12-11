@@ -57,8 +57,6 @@ const MAX_SIZE_SCAN_ENTRIES: usize = 200_000;
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct QuikyCatalog {
-    #[allow(dead_code)]
-    version: u32,
     #[serde(default)]
     provider: Option<QuikyProvider>,
     titles: Vec<QuikyCatalogTitle>,
@@ -687,16 +685,6 @@ pub async fn search_quiky(
 }
 
 #[tauri::command]
-pub fn get_quiky_progress(
-    slug: String,
-    service: State<'_, Arc<QuikyService>>,
-) -> Result<Option<QuikyProgressView>, String> {
-    Ok(service
-        .job(&slug)
-        .and_then(|job| job.progress.lock().ok().map(|progress| progress.clone())))
-}
-
-#[tauri::command]
 pub fn cancel_quiky_install(
     slug: String,
     service: State<'_, Arc<QuikyService>>,
@@ -871,79 +859,6 @@ fn append_log(service: &QuikyService, line: &str) {
     if let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(&path) {
         let _ = writeln!(file, "{seconds} {line}");
     }
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct QuikyDiagnosticsView {
-    pub plugin_available: bool,
-    pub plugin_message: String,
-    pub title_count: usize,
-    /// Whether a Wine installation Orivo recognises is present. The path
-    /// itself stays in the backend.
-    pub wine_ready: bool,
-    pub wine_message: String,
-    pub games_folder: String,
-    pub downloads_bytes: u64,
-    pub installed_bytes: u64,
-    pub free_disk_bytes: u64,
-    pub log_lines: Vec<String>,
-}
-
-/// The `config` and `validate` commands of the original tool, merged into one
-/// read-only snapshot: what is installed, what is missing, and what the last
-/// run did.
-#[tauri::command]
-pub async fn get_quiky_diagnostics(
-    service: State<'_, Arc<QuikyService>>,
-) -> Result<QuikyDiagnosticsView, String> {
-    let service = Arc::clone(&service);
-    tauri::async_runtime::spawn_blocking(move || {
-        let plugin = service.plugin();
-        let titles = plugin
-            .as_ref()
-            .filter(|plugin| plugin.state == PluginState::Ready)
-            .map(load_catalog)
-            .unwrap_or_default();
-        let wine = wine_runner::detect_wine_staging(&AtomicBool::new(false))
-            .ok()
-            .flatten();
-        QuikyDiagnosticsView {
-            plugin_available: plugin
-                .as_ref()
-                .is_some_and(|plugin| plugin.state == PluginState::Ready),
-            plugin_message: plugin
-                .as_ref()
-                .map(|plugin| plugin.message.clone())
-                .unwrap_or_else(|| "Aucun plugin installeur n'est installé.".into()),
-            title_count: titles.len(),
-            wine_ready: wine.is_some(),
-            wine_message: if wine.is_some() {
-                "Wine-Staging est détecté.".into()
-            } else {
-                "Installe Wine-Staging pour extraire les installeurs Windows.".into()
-            },
-            games_folder: service.games_root.to_string_lossy().into_owned(),
-            downloads_bytes: directory_bytes(&service.downloads_root),
-            installed_bytes: directory_bytes(&service.games_root),
-            free_disk_bytes: free_disk_bytes(&service.games_root),
-            log_lines: tail_log(&service, 60),
-        }
-    })
-    .await
-    .map_err(|_| "Le diagnostic n'a pas abouti.".to_string())
-}
-
-fn tail_log(service: &QuikyService, lines: usize) -> Vec<String> {
-    let Ok(contents) = fs::read_to_string(service.downloads_root.join(LOG_FILE)) else {
-        return Vec::new();
-    };
-    let collected = contents.lines().collect::<Vec<_>>();
-    collected
-        .iter()
-        .skip(collected.len().saturating_sub(lines))
-        .map(|line| (*line).to_string())
-        .collect()
 }
 
 /// Free space on the volume that holds the games folder. A repack that cannot
@@ -2167,6 +2082,17 @@ mod tests {
 
     #[test]
     fn the_log_keeps_the_most_recent_lines_for_a_post_mortem() {
+        let tail_log = |service: &QuikyService, lines: usize| -> Vec<String> {
+            let Ok(contents) = fs::read_to_string(service.downloads_root.join(LOG_FILE)) else {
+                return Vec::new();
+            };
+            let collected = contents.lines().collect::<Vec<_>>();
+            collected
+                .iter()
+                .skip(collected.len().saturating_sub(lines))
+                .map(|line| (*line).to_string())
+                .collect()
+        };
         let root = std::env::temp_dir().join(format!("orivo-quiky-log-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let service = QuikyService::new(

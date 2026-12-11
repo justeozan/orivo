@@ -779,7 +779,7 @@ fn usable_profile<'catalog>(
 /// Resolution used to walk every granted folder again for each candidate, so a
 /// page of fifty cost fifty directory reads of the same folder — measured at
 /// roughly five times the per-game catalogue write it was supposed to be
-/// dominated by (`docs/performance.md` § 7). A page now reads its folders once
+/// dominated by (`docs/perf/performance.md` § 7). A page now reads its folders once
 /// and answers from that.
 ///
 /// It holds names, not paths. Whether a name is really a regular file inside the

@@ -3,7 +3,7 @@
 //! Wasmtime recompiles a component every time `Component::new` is called, and
 //! O1 measured what that costs on the two surfaces that discover plugins:
 //! ~31 ms per installed component, 615 ms for twenty, paid again on every open
-//! (`docs/performance.md`, section 3). Wasmtime can serialise a compiled
+//! (`docs/perf/performance.md`, section 3). Wasmtime can serialise a compiled
 //! component and load it back, which is what this module does — section 3 bis of
 //! the same document is the before and after: ~32 ms per component becomes
 //! ~1.8 ms, and twenty components go from 646 ms to 36 ms.
@@ -1030,23 +1030,11 @@ fn open_shared(
     ))
 }
 
-/// Delete every artifact in the configured directory, and report how many.
-///
-/// The plugin plan's sixth promise: disabling or removing a plugin keeps the
-/// games, the preferences and the sessions, and only its regenerable caches may
-/// be deleted. This is that door, and it is always safe to open — a component
-/// whose artifact is gone is compiled again.
-pub fn purge() -> Result<usize, String> {
-    let Some(directory) = DIRECTORY.get() else {
-        return Ok(0);
-    };
-    purge_directory(directory)
-}
-
 /// A cache directory that is a link is not one Orivo made, and this function
 /// deletes files. Refusing by name is weaker than the descriptor check
 /// [`ComponentCache::prepare_directory`] does, and it is the strongest thing a
 /// free function without a descriptor can do.
+#[cfg(test)]
 fn is_plain_directory(directory: &Path) -> bool {
     fs::symlink_metadata(directory)
         .is_ok_and(|metadata| metadata.is_dir() && !metadata.file_type().is_symlink())
@@ -1055,6 +1043,7 @@ fn is_plain_directory(directory: &Path) -> bool {
 /// Only this module's own files, by name. The directory belongs to Orivo, but a
 /// purge that removed whatever it found there would be a purge that could be
 /// pointed at something else by a future mistake in [`configure`].
+#[cfg(test)]
 fn purge_directory(directory: &Path) -> Result<usize, String> {
     if directory.exists() && !is_plain_directory(directory) {
         return Err("Orivo's plugin cache is not a directory it wrote.".into());

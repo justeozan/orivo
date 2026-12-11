@@ -184,15 +184,6 @@ export function gameCountLabel(count: number): string {
   return count === 1 ? t("misc.source.games.one") : t("misc.source.games.other", { count });
 }
 
-/** How a connected source reads in the Sources menu and in Settings. */
-export function sourceStatusLine(status: SourceAccountStatus): string {
-  if (!status.connected) {
-    return status.style === "session" ? t("misc.source.ownWindow") : t("misc.source.notConnected");
-  }
-  const account = status.accountLabel.trim();
-  return account ? t("misc.source.connectedAs", { account }) : t("misc.source.connected");
-}
-
 function asRecord(value: unknown): Record<string, unknown> {
   return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {};
 }

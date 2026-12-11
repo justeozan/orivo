@@ -16,7 +16,7 @@ Voir `docs/RELEASING.md` › Highlights. Un correctif ou du CI n'en ajoute pas.
 - [ ] `minOrivoVersion` si nécessaire
 - [ ] Paquet signé Ed25519
 
-Voir `docs/plugin-registry.md`.
+Voir `docs/plugins/plugin-registry.md`.
 
 ## Tests
 

@@ -73,34 +73,6 @@ export type StorePageAction =
   | { type: "owned-games-loaded"; gameIds: string[] }
   | { type: "connectivity-changed"; online: boolean };
 
-/**
- * A provider is a shop, a platform is the machine. The host's browse command
- * still filters on shops, so the platform a request names is turned into the
- * shops that sell for it.
- */
-export const PROVIDER_PLATFORM: Readonly<Record<StoreProvider, StorePlatform>> = {
-  steam: "pc",
-  "instant-gaming": "pc",
-  epic: "pc",
-  gog: "pc",
-  humble: "pc",
-  fanatical: "pc",
-  "green-man-gaming": "pc",
-  ubisoft: "pc",
-  microsoft: "xbox",
-  playstation: "playstation",
-  nintendo: "switch",
-  apple: "pc",
-  "google-play": "pc",
-};
-
-export function providersForPlatforms(platforms: StorePlatform[]): StoreProvider[] {
-  const wanted = new Set(platforms);
-  return (Object.keys(PROVIDER_PLATFORM) as StoreProvider[]).filter((provider) =>
-    wanted.has(PROVIDER_PLATFORM[provider]),
-  );
-}
-
 const providerStatus = (
   provider: StoreProvider,
   label: string,
@@ -516,29 +488,4 @@ export function formatMinorPrice(priceMinor: number | null, currency: string | n
   } catch {
     return `${amount} ${currency}`;
   }
-}
-
-// ---------------------------------------------------------------------------
-// Presentation fallbacks. A game with no editorial copy still fills every slot
-// the card layout owns, from its own facts.
-// ---------------------------------------------------------------------------
-
-export function sessionLabel(game: GameSummary): string {
-  if (game.curation?.duration) return game.curation.duration;
-  const hours = Math.round(game.playTimeSeconds / 3_600);
-  return hours > 0 ? `${hours}h` : t("store.session.variable");
-}
-
-export function modeLabel(game: GameSummary): string {
-  if (game.curation?.mode) return game.curation.mode;
-  return game.tags.some((tag) => /co-?op|multi/i.test(tag)) ? t("store.mode.coop") : t("store.mode.solo");
-}
-
-export function genreLabel(game: GameSummary): string {
-  const genres = game.curation?.genres.length ? game.curation.genres : game.genres;
-  return genres.slice(0, 2).join(", ") || t("store.genre.unverified");
-}
-
-export function taglineLabel(game: GameSummary): string {
-  return game.curation?.tagline || game.shortDescription;
 }

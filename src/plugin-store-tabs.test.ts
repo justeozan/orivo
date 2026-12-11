@@ -7,7 +7,6 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: tauri.invoke }));
 
 import {
   PLUGIN_STORE_TABS_EVENT,
-  openPluginStoreGamePage,
   resetPluginStoreTabsForTests,
   syncPluginStoreTabs,
   watchPluginStoreTabs,
@@ -152,20 +151,8 @@ describe("syncPluginStoreTabs", () => {
   it("does nothing outside the desktop shell", async () => {
     delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
     await syncPluginStoreTabs();
-    await openPluginStoreGamePage(`${PLUGIN}:alpha`);
     expect(watchPluginStoreTabs(vi.fn())).toBeTypeOf("function");
     expect(tauri.invoke).not.toHaveBeenCalled();
-  });
-});
-
-describe("openPluginStoreGamePage", () => {
-  it("sends the host a game id, never an address, and passes its refusal on", async () => {
-    tauri.invoke.mockResolvedValueOnce(undefined);
-    await openPluginStoreGamePage(`${PLUGIN}:alpha`);
-    expect(tauri.invoke).toHaveBeenCalledWith("open_plugin_store_page", { gameId: `${PLUGIN}:alpha` });
-
-    tauri.invoke.mockRejectedValueOnce("This page is no longer available.");
-    await expect(openPluginStoreGamePage(`${PLUGIN}:gone`)).rejects.toBe("This page is no longer available.");
   });
 });
 

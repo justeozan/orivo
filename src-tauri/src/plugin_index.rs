@@ -70,7 +70,7 @@ use std::{
 /// this repository, served from `main`. It lived in a repository of its own
 /// until 0.4.4, and builds up to that one still read
 /// `justeozan/orivo-plugin-registry`, so an index published here is pushed
-/// there too until those builds are gone (`docs/plugin-registry.md`).
+/// there too until those builds are gone (`docs/plugins/plugin-registry.md`).
 pub const REGISTRY_INDEX_URL: &str =
     "https://raw.githubusercontent.com/justeozan/orivo/main/plugin-registry/index.v1.json";
 

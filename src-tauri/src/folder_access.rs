@@ -29,6 +29,7 @@ impl StoreFolder {
         }
     }
 
+    #[cfg(all(target_os = "macos", feature = "app-store"))]
     fn key(self) -> &'static str {
         match self {
             Self::Steam => "steam",
@@ -61,6 +62,7 @@ impl StoreFolder {
 
     /// The folder the player picked, or the store folder inside it, if it
     /// is one.
+    #[cfg(any(test, all(target_os = "macos", feature = "app-store")))]
     fn accept(self, picked: &Path) -> Option<PathBuf> {
         let candidates = [
             picked.to_path_buf(),

@@ -13,8 +13,8 @@ contradicts one of them will be sent back with a pointer to the paragraph:
   a panel fades at the bottom instead of being cut off.
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — the boundaries. What the WebView may
   know, what only Rust may do, and the performance budget.
-- [`docs/selector-contract.md`](docs/selector-contract.md) — what the selector
-  guarantees about focus, and what may never move under a player's thumb.
+- [`docs/frontend/selector-contract.md`](docs/frontend/selector-contract.md) — the local
+  catalog, launch target and source contract between the host and selector.
 
 For anything larger than a bug fix, open an issue first. It is cheaper to
 disagree about an approach in a paragraph than in a diff.
@@ -177,4 +177,4 @@ how to reproduce it, and give it a reasonable window before disclosing.
 
 ## Publishing a plugin
 
-A community plugin goes through a pull request on the registry: see [docs/plugin-registry.md](docs/plugin-registry.md) (written in French).
+A community plugin goes through a pull request on the registry: see [docs/plugins/plugin-registry.md](docs/plugins/plugin-registry.md) (written in French).

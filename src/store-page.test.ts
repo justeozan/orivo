@@ -6,17 +6,15 @@ import type { StoreBrowsePage, StoreBrowseRequest, StoreHomeView } from "./store
 import { EDITORIAL_GAMES, formatPrice, selectBestOffer } from "./store-model";
 import { takeOpenOrigin } from "./detail-origin";
 import { createStorePage, type StorePageClient } from "./store-page";
-import { registerStoreTab, resetStoreTabsForTests, unregisterPluginStoreTabs } from "./store-tabs";
+import { registerStoreTab, resetStoreTabsForTests, unregisterStoreTab } from "./store-tabs";
 
 // The bridge to the host is mocked at its edge: the page must ask it for the
-// plugins' stores, and open a plugin game's page through it.
+// plugins' stores.
 const pluginBridge = vi.hoisted(() => ({
   sync: vi.fn(async () => {}),
-  open: vi.fn(async (_gameId: string) => {}),
 }));
 vi.mock("./plugin-store-tabs", () => ({
   syncPluginStoreTabs: pluginBridge.sync,
-  openPluginStoreGamePage: pluginBridge.open,
 }));
 
 
@@ -334,7 +332,7 @@ describe("Store plugin tabs", () => {
     expect(pageRoot(mounted.container).dataset.store).toBe("plugin");
     expect(pageRoot(mounted.container).style.getPropertyValue("--store-accent")).toBe("#ff8800");
 
-    unregisterPluginStoreTabs("io.orivo.demo");
+    unregisterStoreTab("plugin:io.orivo.demo");
     expect(mounted.container.querySelectorAll(".store-card")).toHaveLength(0);
     expect(next(mounted.container).getAttribute("aria-label")).toBe("Next store: All");
   });
@@ -348,7 +346,6 @@ describe("Store plugin tabs", () => {
   });
 
   it("prints a plugin game's own price and opens the same game page a Store card opens", async () => {
-    pluginBridge.open.mockClear();
     registerStoreTab({
       pluginId: "io.orivo.demo",
       label: "Demo deals",
@@ -373,7 +370,6 @@ describe("Store plugin tabs", () => {
     // The host answers for a plugin's game too, so its card opens the game page.
     // The plugin's own page is the page's business, not the card's.
     expect(mounted.navigations.at(-1)).toEqual({ page: "game", gameId: "io.orivo.demo:deal", from: "store" });
-    expect(pluginBridge.open).not.toHaveBeenCalled();
   });
 
   it("never paints a plugin's colour that is not a plain hex colour", async () => {

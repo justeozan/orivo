@@ -48,9 +48,6 @@ export interface LibraryGame {
   /** Native platform support declared by Steam Store, not compatibility-layer support. */
   hostPlatform?: "windows" | "macos" | "linux" | "other";
   supportedPlatforms?: Array<"windows" | "macos" | "linux">;
-  compatibleWithHost?: boolean;
-  /** Existing local Windows `.exe` that can be deliberately associated with a Wine profile. */
-  wineAttachable?: boolean;
   /**
    * Whether the store's own client has this game on this machine. `unknown`
    * is not "not installed": a store with no local client cannot be asked.
@@ -213,13 +210,3 @@ export const fallbackLibrary: LibraryGame[] = [
     launchable: false,
   },
 ];
-
-export function formatPlayTime(seconds: number): string {
-  const hours = Math.floor(Math.max(0, seconds) / 3_600);
-  if (hours > 0) {
-    return `${hours}h played`;
-  }
-
-  const minutes = Math.floor(Math.max(0, seconds) / 60);
-  return minutes > 0 ? `${minutes}m played` : "Ready to play";
-}

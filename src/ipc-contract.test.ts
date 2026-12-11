@@ -30,33 +30,7 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
  * dead or reached some other way; either way the list is the record, and the
  * refactor that removes or wires one updates it in the same change.
  */
-const NOT_CALLED_BY_THE_FRONTEND = [
-  "associate_direct_game_with_wine_profile",
-  "begin_wine_profile_setup",
-  "cancel_plugin_update",
-  "cancel_wine_detection",
-  "cancel_wine_scan",
-  "choose_wine_game_directory",
-  "confirm_detected_wine_staging",
-  "create_wine_profile",
-  "get_quiky_diagnostics",
-  "get_quiky_progress",
-  "get_runner_plugins",
-  "get_wine_profile_setup",
-  "get_wine_runner_status",
-  "get_wine_scan_page",
-  "get_wine_scan_status",
-  "import_wine_games",
-  "open_auth_in_browser",
-  "purge_plugin_compile_cache",
-  "remove_wine_setup_directory",
-  "select_wine_staging",
-  "start_wine_profile_scan",
-  "submit_epic_mobile_auth",
-  "submit_gog_mobile_auth",
-  "submit_microsoft_mobile_auth",
-  "submit_steam_mobile_auth",
-];
+const NOT_CALLED_BY_THE_FRONTEND: string[] = [];
 
 const filesUnder = (dir: string, extension: string): string[] =>
   readdirSync(join(ROOT, dir), { recursive: true, encoding: "utf8" })

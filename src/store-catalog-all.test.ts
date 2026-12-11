@@ -47,7 +47,7 @@ describe("bundled Store games", () => {
   });
 
   it("are generated from the sourced list as it stands", () => {
-    const rows: SourceRow[] = readJson("scripts/store-exclusives.json").games;
+    const rows: SourceRow[] = readJson("utils/scripts/store-exclusives.json").games;
     expect(STORE_EXCLUSIVES.map((game) => game.id)).toEqual(
       rows.map((row) => (row.brand === "steam" ? `steam:${row.steamAppId}` : `store:${row.slug}`)),
     );

@@ -17,7 +17,7 @@
 //! platform only decides where the bytes come from.
 //!
 //! What Winlator's side of the contract actually is, and why the shapes below
-//! look the way they do, is recorded in `docs/winlator-runner.md`.
+//! look the way they do, is recorded in `docs/runners/winlator-runner.md`.
 
 pub use crate::catalog::WINLATOR_RUNNER_ID;
 use crate::catalog::{WinlatorDistribution, WinlatorProfile, WinlatorShortcutInventoryEntry};

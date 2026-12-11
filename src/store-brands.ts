@@ -9,7 +9,7 @@ import type { IconName } from "./icons";
  *
  * Logos and machines are the makers' own: product renders and logos taken from
  * each brand's site or press kit, stored under `public/media/store-brands/`
- * (sources in `docs/store-brand-assets.md`). Epic sells no hardware, so its
+ * (sources in `docs/frontend/store-brand-assets.md`). Epic sells no hardware, so its
  * store shows its logo alone.
  */
 
@@ -115,10 +115,4 @@ export const STORE_TAB_LOOKS: readonly StoreTabLook[] = [
 
 export function storeTabLook(id: StoreTabId): StoreTabLook | null {
   return STORE_TAB_LOOKS.find((look) => look.id === id) ?? null;
-}
-
-/** "Exclusivité PlayStation": the pill a game exclusive to a brand wears. */
-export function exclusiveLabel(brand: StoreBrand): string {
-  const look = storeTabLook(brand);
-  return t("store.detail.exclusive", { brand: look?.name ?? brand });
 }

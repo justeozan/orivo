@@ -27,7 +27,7 @@ mod moved_games;
 mod nxnative;
 mod nxnative_commands;
 // Ignored by default: `cargo test -- --ignored --nocapture perf_bench` prints the
-// numbers docs/performance.md records. It never runs in the default `cargo test`
+// numbers docs/perf/performance.md records. It never runs in the default `cargo test`
 // gate, so a busy CI runner can't turn a timing into a false failure.
 #[cfg(test)]
 mod perf_bench;
@@ -36,7 +36,7 @@ mod plugin_health;
 mod plugin_index;
 mod plugin_installer;
 mod plugin_official_releases;
-// `pub`, not `mod`: the developer SDK (`sdk/orivo-plugin-sdk`) links this crate
+// `pub`, not `mod`: the developer SDK (`plugins/orivo-plugin-sdk`) links this crate
 // as an rlib so its manifest validator and host simulator call the same
 // policy and invocation code Orivo runs, instead of a second copy that could
 // drift from it. Nothing else changes: every other item in both modules kept
@@ -106,8 +106,7 @@ use game_detail::{
     GameDetailError, GameDetailService, GameDetailView, WishlistMutationView, media_source_url,
 };
 use plugin_manifest::HostCompatibility;
-use plugin_registry::{PLUGINS_DIRECTORY, PluginRegistry, RunnerPluginView};
-use plugin_runtime::PluginRuntime;
+use plugin_registry::PLUGINS_DIRECTORY;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use tauri::{
@@ -153,8 +152,6 @@ const WINLATOR_ADOPTION_PAGE_SIZE: usize = 50;
 /// The background Wine auto-apply pass commits at most this many pending
 /// `.exe` games per catalog mutation lease, for the same reason.
 const WINE_AUTO_APPLY_PAGE_SIZE: usize = 50;
-const MAX_WINE_SETUP_SESSIONS: usize = 12;
-const MAX_WINE_SCAN_JOBS: usize = 12;
 const MAX_WINE_IMPORT_SELECTION: usize = 2_000;
 // Store copy improves a library entry, but must never make a large first sync
 // wait for every public app-details request. Missing entries are retried on a
@@ -314,9 +311,6 @@ struct AppState {
     /// The directory is only read when the user opens an extension surface.
     /// Startup never scans or compiles third-party plugin contents.
     plugin_root: PathBuf,
-    /// One bounded discovery worker is enough. Repeated UI clicks must not
-    /// compile the same third-party components concurrently.
-    plugin_discovery_in_flight: Arc<AtomicBool>,
     catalog: Arc<RwLock<Catalog>>,
     /// Serializes catalog mutations without forcing readers (launch and rail
     /// rendering) to wait for an atomic disk write.
@@ -328,9 +322,6 @@ struct AppState {
     /// namespace its window belongs to. It holds the outcome slot the command
     /// awaits, never a provider secret.
     source_logins: Mutex<BTreeMap<String, Arc<SourceLoginSession>>>,
-    /// Ephemeral setup grants hold native-picker selections until a profile is
-    /// explicitly created. The WebView sees only opaque ids and labels.
-    wine_setups: Arc<Mutex<BTreeMap<String, WineSetupSession>>>,
     /// Winlator adoption runs once per launch, in the background, and can be
     /// stopped. It is state rather than a fire-and-forget spawn because two
     /// passes walking the same folder would fight over one catalog write.
@@ -351,94 +342,6 @@ struct AppState {
     /// re-derives everything from the folder — plus a token, because two connects
     /// can overlap, and a flag, because hashing a folder is bounded but not fast.
     console_preview: console_commands::ConsoleImportState,
-    /// Long-running scans are owned by Rust and polled through safe, bounded
-    /// view models. Cancelling a job never touches the persistent library.
-    wine_scan_jobs: Mutex<BTreeMap<String, Arc<WineScanJob>>>,
-    wine_operation_sequence: AtomicU64,
-}
-
-/// Native-picker values that are intentionally short lived. Neither field is
-/// ever serialised for the WebView; a setup id is the only browser-visible
-/// handle until the user confirms profile creation.
-#[derive(Debug, Clone)]
-struct WineSetupSession {
-    /// Only a binary that has passed the explicit, user-confirmed probe is
-    /// eligible for profile creation.
-    wine_binary: Option<PathBuf>,
-    /// Discovery can identify a conventional candidate without running it.
-    /// It stays separate until the user asks the host to validate it.
-    detected_wine_binary: Option<PathBuf>,
-    game_directories: BTreeMap<String, PathBuf>,
-    detection: Arc<WineDetectionJob>,
-}
-
-impl WineSetupSession {
-    fn new() -> Self {
-        Self {
-            wine_binary: None,
-            detected_wine_binary: None,
-            game_directories: BTreeMap::new(),
-            detection: Arc::new(WineDetectionJob {
-                cancelled: Arc::new(AtomicBool::new(false)),
-                state: Mutex::new(WineDetectionState {
-                    phase: WineDetectionPhase::Detecting,
-                    message: "Looking for a Wine-Staging installation…".into(),
-                }),
-            }),
-        }
-    }
-}
-
-#[derive(Debug)]
-struct WineDetectionJob {
-    cancelled: Arc<AtomicBool>,
-    state: Mutex<WineDetectionState>,
-}
-
-#[derive(Debug, Clone)]
-struct WineDetectionState {
-    phase: WineDetectionPhase,
-    message: String,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum WineDetectionPhase {
-    Detecting,
-    Ready,
-    Unavailable,
-    Cancelled,
-    Failed,
-}
-
-#[derive(Debug)]
-struct WineScanJob {
-    profile_id: String,
-    cancelled: Arc<AtomicBool>,
-    state: Mutex<WineScanJobState>,
-}
-
-#[derive(Debug, Clone)]
-struct WineScanJobState {
-    phase: WineScanPhase,
-    scanned_files: usize,
-    candidates: Vec<wine_runner::ScannedWineGame>,
-    message: String,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum WineScanPhase {
-    Scanning,
-    Ready,
-    Cancelled,
-    Failed,
-}
-
-struct PluginDiscoveryLease(Arc<AtomicBool>);
-
-impl Drop for PluginDiscoveryLease {
-    fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
-    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -592,17 +495,6 @@ struct WineRunnerStatusView {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct WineSetupView {
-    setup_id: String,
-    wine_label: Option<String>,
-    detected_wine_label: Option<String>,
-    detection_state: &'static str,
-    detection_message: String,
-    directories: Vec<WineDirectoryView>,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
 struct WineDirectoryView {
     id: String,
     label: String,
@@ -627,52 +519,6 @@ struct WineProfileView {
 struct WineSettingsView {
     runner: WineRunnerStatusView,
     profiles: Vec<WineProfileView>,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct WineProfileCreatedView {
-    profile_id: String,
-    profile: WineProfileView,
-}
-
-/// The association creates a separate, opaque Runner card. Returning only
-/// that id lets the WebView retain its selection without ever deriving or
-/// receiving the executable path behind it.
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct WineAssociationView {
-    game_id: String,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct WineScanJobView {
-    job_id: String,
-    profile_id: String,
-    state: &'static str,
-    scanned_files: usize,
-    found_games: usize,
-    message: String,
-    complete: bool,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct WineScanPageView {
-    games: Vec<WineScanGameView>,
-    next_cursor: Option<String>,
-    complete: bool,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct WineScanGameView {
-    game_ref: String,
-    title: String,
-    directory_label: String,
-    already_imported: bool,
-    launchable: bool,
 }
 
 #[derive(Debug, Clone, Copy, Serialize)]
@@ -720,14 +566,6 @@ struct WinlatorImportResponse {
     message: String,
 }
 
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct WineImportResponse {
-    imported_ids: Vec<String>,
-    updated_ids: Vec<String>,
-    skipped_refs: Vec<String>,
-}
-
 impl AppState {
     fn load(app: &AppHandle) -> Result<Self, Box<dyn std::error::Error>> {
         let catalog_path = resolved_catalog_path(app)?;
@@ -769,19 +607,15 @@ impl AppState {
             catalog_path,
             wine_prefix_root,
             plugin_root,
-            plugin_discovery_in_flight: Arc::new(AtomicBool::new(false)),
             catalog: Arc::new(RwLock::new(catalog)),
             catalog_mutation: Arc::new(Mutex::new(())),
             steam_auth_settled: Mutex::new(None),
             source_logins: Mutex::new(BTreeMap::new()),
-            wine_setups: Arc::new(Mutex::new(BTreeMap::new())),
             winlator_adoption: Arc::new(WinlatorAdoption::default()),
             wine_auto_apply: Arc::new(WineAutoApply::default()),
             winlator_preview: Mutex::new(None),
             winlator_preview_token: AtomicU64::new(0),
             console_preview: console_commands::ConsoleImportState::default(),
-            wine_scan_jobs: Mutex::new(BTreeMap::new()),
-            wine_operation_sequence: AtomicU64::new(0),
         })
     }
 }
@@ -1232,36 +1066,14 @@ pub fn run() {
             connect_steam_with_api_key,
             sync_steam_account_library,
             disconnect_steam_account,
-            open_auth_in_browser,
-            submit_steam_mobile_auth,
-            submit_epic_mobile_auth,
-            submit_gog_mobile_auth,
-            submit_microsoft_mobile_auth,
             get_source_accounts,
             connect_source_account,
             cancel_source_login,
             sync_source_library,
             disconnect_source_account,
-            get_runner_plugins,
             gamestream::get_gamestream_settings,
             gamestream::update_gamestream_settings,
             gamestream::open_gamestream_link,
-            purge_plugin_compile_cache,
-            get_wine_runner_status,
-            begin_wine_profile_setup,
-            get_wine_profile_setup,
-            cancel_wine_detection,
-            confirm_detected_wine_staging,
-            select_wine_staging,
-            choose_wine_game_directory,
-            remove_wine_setup_directory,
-            create_wine_profile,
-            start_wine_profile_scan,
-            get_wine_scan_status,
-            get_wine_scan_page,
-            cancel_wine_scan,
-            import_wine_games,
-            associate_direct_game_with_wine_profile,
             install_dxvk_macos_for_profile,
             use_wine_3d_for_profile,
             retry_wine_game_in_compatibility,
@@ -1341,20 +1153,15 @@ pub fn run() {
             #[cfg(not(feature = "app-store"))]
             quiky_installer::search_quiky,
             #[cfg(not(feature = "app-store"))]
-            quiky_installer::get_quiky_progress,
-            #[cfg(not(feature = "app-store"))]
             quiky_installer::start_quiky_install,
             #[cfg(not(feature = "app-store"))]
             quiky_installer::cancel_quiky_install,
-            #[cfg(not(feature = "app-store"))]
-            quiky_installer::get_quiky_diagnostics,
             plugin_installer::get_plugin_catalog,
             plugin_installer::refresh_plugin_registry,
             plugin_installer::install_plugin_from_registry,
             plugin_installer::install_plugin_from_file,
             plugin_installer::update_plugin,
             plugin_installer::rollback_plugin,
-            plugin_installer::cancel_plugin_update,
             plugin_installer::get_plugin_update_policy,
             plugin_installer::set_plugin_update_policy,
             plugin_installer::uninstall_plugin,
@@ -1759,48 +1566,6 @@ fn game_media_response(
         .unwrap_or_else(|_| media_scheme_error(tauri::http::StatusCode::NOT_FOUND))
 }
 
-/// Plugins are discovered only after a user explicitly opens the emulator
-/// flow. Filesystem parsing and component hashing stay off the WebView/UI
-/// executor, and malformed components degrade into a per-plugin state.
-#[tauri::command]
-async fn get_runner_plugins(state: State<'_, AppState>) -> Result<Vec<RunnerPluginView>, String> {
-    let lease_flag = Arc::clone(&state.plugin_discovery_in_flight);
-    if lease_flag
-        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-        .is_err()
-    {
-        return Err("Plugin discovery is already in progress.".into());
-    }
-    let root = state.plugin_root.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let _lease = PluginDiscoveryLease(lease_flag);
-        // The "Add an emulator" flow is user-initiated, so the compile cache may
-        // open from here on — see `plugin_compile_cache::permit`.
-        plugin_compile_cache::permit();
-        let runtime = PluginRuntime::shared().map_err(|error| error.to_string())?;
-        Ok::<_, String>(
-            PluginRegistry::new(root, HostCompatibility::v1(env!("CARGO_PKG_VERSION")))
-                .runner_plugins(&runtime),
-        )
-    })
-    .await
-    .map_err(|error| format!("Plugin discovery did not finish: {error}"))?
-}
-
-/// Throw away every compiled component, and report how many were removed.
-///
-/// The sixth promise of the plugin plan: removing or disabling a plugin keeps
-/// the games, the preferences and the sessions, and only a plugin's regenerable
-/// caches may be deleted. This is the door for Settings › Plugins, and it is
-/// always safe to open — a component whose artifact is gone is compiled again on
-/// the next open.
-#[tauri::command]
-async fn purge_plugin_compile_cache() -> Result<usize, String> {
-    tauri::async_runtime::spawn_blocking(plugin_compile_cache::purge)
-        .await
-        .map_err(|error| format!("The plugin cache could not be purged: {error}"))?
-}
-
 fn wine_runner_status_view() -> WineRunnerStatusView {
     if cfg!(target_os = "macos") && !cfg!(feature = "app-store") {
         WineRunnerStatusView {
@@ -1880,23 +1645,6 @@ fn macos_is_apple_silicon() -> bool {
     false
 }
 
-fn next_wine_opaque_id(state: &AppState, kind: &str) -> String {
-    let sequence = state
-        .wine_operation_sequence
-        .fetch_add(1, Ordering::Relaxed);
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or_default();
-    let mut digest = Sha256::new();
-    digest.update(kind.as_bytes());
-    digest.update(nanos.to_le_bytes());
-    digest.update(sequence.to_le_bytes());
-    digest.update(std::process::id().to_le_bytes());
-    let hash = format!("{:x}", digest.finalize());
-    format!("{kind}-{}", &hash[..24])
-}
-
 fn valid_wine_opaque_id(value: &str) -> bool {
     value.len() <= 128
         && value
@@ -1923,56 +1671,6 @@ fn wine_directory_view_id(profile_or_setup: &str, directory: &Path) -> String {
     digest.update(directory.as_os_str().as_encoded_bytes());
     let hash = format!("{:x}", digest.finalize());
     format!("grant-{}", &hash[..24])
-}
-
-fn wine_detection_phase_name(phase: WineDetectionPhase) -> &'static str {
-    match phase {
-        WineDetectionPhase::Detecting => "detecting",
-        WineDetectionPhase::Ready => "ready",
-        WineDetectionPhase::Unavailable => "unavailable",
-        WineDetectionPhase::Cancelled => "cancelled",
-        WineDetectionPhase::Failed => "error",
-    }
-}
-
-fn wine_setup_view(setup_id: String, setup: &WineSetupSession) -> WineSetupView {
-    let (detection_state, detection_message) = setup
-        .detection
-        .state
-        .lock()
-        .map(|detection| {
-            (
-                wine_detection_phase_name(detection.phase),
-                detection.message.clone(),
-            )
-        })
-        .unwrap_or((
-            "error",
-            "Wine-Staging detection is temporarily unavailable.".into(),
-        ));
-    WineSetupView {
-        setup_id: setup_id.clone(),
-        wine_label: setup
-            .wine_binary
-            .as_deref()
-            .map(|path| safe_wine_label(path, "Wine-Staging")),
-        detected_wine_label: setup
-            .wine_binary
-            .is_none()
-            .then_some(())
-            .and_then(|_| setup.detected_wine_binary.as_deref())
-            .map(|path| safe_wine_label(path, "Wine-Staging")),
-        detection_state,
-        detection_message,
-        directories: setup
-            .game_directories
-            .iter()
-            .map(|(id, path)| WineDirectoryView {
-                id: id.clone(),
-                label: safe_wine_label(path, "Authorized game folder"),
-            })
-            .collect(),
-    }
 }
 
 fn wine_profile_view(catalog: &Catalog, profile: &WineProfile) -> WineProfileView {
@@ -2046,270 +1744,6 @@ fn wine_graphics_backend_label(backend: WineGraphicsBackend) -> &'static str {
 }
 
 #[tauri::command]
-fn get_wine_runner_status() -> WineRunnerStatusView {
-    wine_runner_status_view()
-}
-
-#[tauri::command]
-async fn begin_wine_profile_setup(state: State<'_, AppState>) -> Result<WineSetupView, String> {
-    require_wine_runner_platform()?;
-    let setup_id = next_wine_opaque_id(&state, "wine-setup");
-    let session = WineSetupSession::new();
-    let detection = Arc::clone(&session.detection);
-    {
-        let mut setups = state
-            .wine_setups
-            .lock()
-            .map_err(|_| "Wine setup is temporarily unavailable.".to_string())?;
-        while setups.len() >= MAX_WINE_SETUP_SESSIONS {
-            let Some(oldest) = setups.keys().next().cloned() else {
-                break;
-            };
-            if let Some(evicted) = setups.remove(&oldest) {
-                evicted.detection.cancelled.store(true, Ordering::Release);
-            }
-        }
-        setups.insert(setup_id.clone(), session);
-    }
-
-    // Discovery happens in a cancellable worker after the user opens this
-    // optional panel. It only identifies a conventional candidate; it never
-    // executes Wine until the user explicitly confirms it.
-    let worker_setups = Arc::clone(&state.wine_setups);
-    let worker_setup_id = setup_id.clone();
-    let worker_detection = Arc::clone(&detection);
-    tauri::async_runtime::spawn_blocking(move || {
-        let result = wine_runner::detect_wine_staging(&worker_detection.cancelled);
-        let (mut phase, mut message, detected) =
-            if worker_detection.cancelled.load(Ordering::Acquire) {
-                (
-                    WineDetectionPhase::Cancelled,
-                    "Wine-Staging detection was cancelled.".to_string(),
-                    None,
-                )
-            } else {
-                match result {
-                Ok(Some(binary)) => (
-                    WineDetectionPhase::Ready,
-                    "A Wine-Staging candidate was found. Confirm it before Orivo uses it.".into(),
-                    Some(binary),
-                ),
-                Ok(None) => (
-                    WineDetectionPhase::Unavailable,
-                    "Wine-Staging was not found automatically. Select its Wine binary to continue."
-                        .into(),
-                    None,
-                ),
-                Err(wine_runner::WineRunnerError::Cancelled) => (
-                    WineDetectionPhase::Cancelled,
-                    "Wine-Staging detection was cancelled.".into(),
-                    None,
-                ),
-                Err(error) => (WineDetectionPhase::Failed, error.to_string(), None),
-            }
-            };
-        if let Some(binary) = detected
-            && !worker_detection.cancelled.load(Ordering::Acquire)
-            && let Ok(mut setups) = worker_setups.lock()
-            && let Some(setup) = setups.get_mut(&worker_setup_id)
-            && Arc::ptr_eq(&setup.detection, &worker_detection)
-        {
-            setup.detected_wine_binary = Some(binary);
-        }
-        if worker_detection.cancelled.load(Ordering::Acquire) {
-            phase = WineDetectionPhase::Cancelled;
-            message = "Wine-Staging detection was cancelled.".into();
-        }
-        // Publish Ready only after the setup registry owns the candidate, so
-        // a poll can never observe a completed detection with no confirmation
-        // target to act on.
-        if let Ok(mut status) = worker_detection.state.lock() {
-            status.phase = phase;
-            status.message = message;
-        }
-    });
-
-    let setups = state
-        .wine_setups
-        .lock()
-        .map_err(|_| "Wine setup is temporarily unavailable.".to_string())?;
-    let setup = setups
-        .get(&setup_id)
-        .ok_or_else(|| "This Wine setup is no longer available. Start again.".to_string())?;
-    Ok(wine_setup_view(setup_id, setup))
-}
-
-#[tauri::command]
-fn get_wine_profile_setup(
-    setup_id: String,
-    state: State<'_, AppState>,
-) -> Result<WineSetupView, String> {
-    require_wine_runner_platform()?;
-    if !valid_wine_opaque_id(&setup_id) {
-        return Err("This Wine setup is no longer available. Start again.".into());
-    }
-    let setups = state
-        .wine_setups
-        .lock()
-        .map_err(|_| "Wine setup is temporarily unavailable.".to_string())?;
-    let setup = setups
-        .get(&setup_id)
-        .ok_or_else(|| "This Wine setup is no longer available. Start again.".to_string())?;
-    Ok(wine_setup_view(setup_id, setup))
-}
-
-#[tauri::command]
-fn cancel_wine_detection(
-    setup_id: String,
-    state: State<'_, AppState>,
-) -> Result<WineSetupView, String> {
-    require_wine_runner_platform()?;
-    if !valid_wine_opaque_id(&setup_id) {
-        return Err("This Wine setup is no longer available. Start again.".into());
-    }
-    let setups = state
-        .wine_setups
-        .lock()
-        .map_err(|_| "Wine setup is temporarily unavailable.".to_string())?;
-    let setup = setups
-        .get(&setup_id)
-        .ok_or_else(|| "This Wine setup is no longer available. Start again.".to_string())?;
-    setup.detection.cancelled.store(true, Ordering::Release);
-    if let Ok(mut detection) = setup.detection.state.lock() {
-        detection.phase = WineDetectionPhase::Cancelled;
-        detection.message =
-            "Wine-Staging detection was cancelled. You can select Wine manually.".into();
-    }
-    Ok(wine_setup_view(setup_id, setup))
-}
-
-#[tauri::command]
-async fn confirm_detected_wine_staging(
-    setup_id: String,
-    state: State<'_, AppState>,
-) -> Result<WineSetupView, String> {
-    require_wine_runner_platform()?;
-    if !valid_wine_opaque_id(&setup_id) {
-        return Err("This Wine setup is no longer available. Start again.".into());
-    }
-    let candidate = {
-        let setups = state
-            .wine_setups
-            .lock()
-            .map_err(|_| "Wine setup is temporarily unavailable.".to_string())?;
-        let setup = setups
-            .get(&setup_id)
-            .ok_or_else(|| "This Wine setup is no longer available. Start again.".to_string())?;
-        if setup.wine_binary.is_some() {
-            return Ok(wine_setup_view(setup_id, setup));
-        }
-        let candidate = setup.detected_wine_binary.clone().ok_or_else(|| {
-            "No Wine-Staging installation is ready to confirm. Select Wine manually instead."
-                .to_string()
-        })?;
-        setup.detection.cancelled.store(true, Ordering::Release);
-        candidate
-    };
-    let wine_binary = tauri::async_runtime::spawn_blocking(move || {
-        wine_runner::probe_wine_staging(&candidate, &AtomicBool::new(false))
-    })
-    .await
-    .map_err(|_| "Wine-Staging validation did not finish. Try again.".to_string())?
-    .map_err(|error| error.to_string())?;
-
-    let mut setups = state
-        .wine_setups
-        .lock()
-        .map_err(|_| "Wine setup is temporarily unavailable.".to_string())?;
-    let setup = setups
-        .get_mut(&setup_id)
-        .ok_or_else(|| "This Wine setup is no longer available. Start again.".to_string())?;
-    if setup.wine_binary.is_none() {
-        setup.wine_binary = Some(wine_binary);
-        setup.detected_wine_binary = None;
-    }
-    if let Ok(mut detection) = setup.detection.state.lock() {
-        detection.phase = WineDetectionPhase::Ready;
-        detection.message = "Wine-Staging was validated for this profile.".into();
-    }
-    Ok(wine_setup_view(setup_id, setup))
-}
-
-#[tauri::command]
-fn choose_wine_game_directory(
-    setup_id: String,
-    state: State<'_, AppState>,
-) -> Result<WineSetupView, String> {
-    #[cfg(mobile)]
-    return Err("Wine is not available on this device.".into());
-    #[cfg(desktop)]
-    {
-        require_wine_runner_platform()?;
-        if !valid_wine_opaque_id(&setup_id) {
-            return Err("This Wine setup is no longer available. Start again.".into());
-        }
-        let Some(selected) = rfd::FileDialog::new()
-            .set_title("Choose a Windows games folder for this Wine profile")
-            .pick_folder()
-        else {
-            let setups = state
-                .wine_setups
-                .lock()
-                .map_err(|_| "Wine setup is temporarily unavailable.".to_string())?;
-            let setup = setups.get(&setup_id).ok_or_else(|| {
-                "This Wine setup is no longer available. Start again.".to_string()
-            })?;
-            return Ok(wine_setup_view(setup_id, setup));
-        };
-
-        let directory = fs::canonicalize(selected).map_err(|_| {
-            "Orivo could not access that folder. Choose a readable games folder.".to_string()
-        })?;
-        if !directory.is_dir() {
-            return Err("Choose a folder containing your Windows games.".into());
-        }
-
-        let mut setups = state
-            .wine_setups
-            .lock()
-            .map_err(|_| "Wine setup is temporarily unavailable.".to_string())?;
-        let setup = setups
-            .get_mut(&setup_id)
-            .ok_or_else(|| "This Wine setup is no longer available. Start again.".to_string())?;
-        if !setup
-            .game_directories
-            .values()
-            .any(|existing| existing == &directory)
-        {
-            let directory_id = next_wine_opaque_id(&state, "wine-directory");
-            setup.game_directories.insert(directory_id, directory);
-        }
-        Ok(wine_setup_view(setup_id, setup))
-    }
-}
-
-#[tauri::command]
-fn remove_wine_setup_directory(
-    setup_id: String,
-    directory_id: String,
-    state: State<'_, AppState>,
-) -> Result<WineSetupView, String> {
-    require_wine_runner_platform()?;
-    if !valid_wine_opaque_id(&setup_id) || !valid_wine_opaque_id(&directory_id) {
-        return Err("This Wine setup is no longer available. Start again.".into());
-    }
-    let mut setups = state
-        .wine_setups
-        .lock()
-        .map_err(|_| "Wine setup is temporarily unavailable.".to_string())?;
-    let setup = setups
-        .get_mut(&setup_id)
-        .ok_or_else(|| "This Wine setup is no longer available. Start again.".to_string())?;
-    setup.game_directories.remove(&directory_id);
-    Ok(wine_setup_view(setup_id, setup))
-}
-
-#[tauri::command]
 fn get_wine_runner_settings(state: State<'_, AppState>) -> Result<WineSettingsView, String> {
     let catalog = state
         .catalog
@@ -2351,21 +1785,6 @@ fn set_wine_profile_enabled(
         .write()
         .map_err(|_| "Wine profiles are temporarily unavailable.".to_string())?;
     *catalog = next;
-    drop(catalog);
-    if !enabled {
-        if let Ok(jobs) = state.wine_scan_jobs.lock() {
-            for job in jobs.values() {
-                if job.profile_id == profile_id {
-                    job.cancelled.store(true, Ordering::Release);
-                    if let Ok(mut scan) = job.state.lock() {
-                        scan.phase = WineScanPhase::Cancelled;
-                        scan.message =
-                            "Wine import was cancelled because this profile was disabled.".into();
-                    }
-                }
-            }
-        }
-    }
     Ok(response)
 }
 
@@ -2401,436 +1820,7 @@ fn delete_wine_profile(
         .write()
         .map_err(|_| "Wine profiles are temporarily unavailable.".to_string())?;
     *catalog = next;
-    drop(catalog);
-
-    if let Ok(mut jobs) = state.wine_scan_jobs.lock() {
-        for job in jobs.values() {
-            if job.profile_id == profile_id {
-                job.cancelled.store(true, Ordering::Release);
-            }
-        }
-        jobs.retain(|_, job| job.profile_id != profile_id);
-    }
     Ok(response)
-}
-
-#[tauri::command]
-async fn select_wine_staging(
-    setup_id: String,
-    state: State<'_, AppState>,
-) -> Result<WineSetupView, String> {
-    #[cfg(mobile)]
-    return Err("Wine is not available on this device.".into());
-    #[cfg(desktop)]
-    {
-        require_wine_runner_platform()?;
-        if !valid_wine_opaque_id(&setup_id) {
-            return Err("This Wine setup is no longer available. Start again.".into());
-        }
-        // A manual picker supersedes discovery. This prevents a late background
-        // candidate from overwriting the binary the user explicitly chose.
-        {
-            let setups = state
-                .wine_setups
-                .lock()
-                .map_err(|_| "Wine setup is temporarily unavailable.".to_string())?;
-            let setup = setups.get(&setup_id).ok_or_else(|| {
-                "This Wine setup is no longer available. Start again.".to_string()
-            })?;
-            setup.detection.cancelled.store(true, Ordering::Release);
-            if let Ok(mut detection) = setup.detection.state.lock() {
-                detection.phase = WineDetectionPhase::Cancelled;
-                detection.message = "Automatic Wine-Staging detection was cancelled.".into();
-            }
-        }
-        let Some(selected) = rfd::FileDialog::new()
-            .set_title("Select the Wine-Staging wine binary")
-            .pick_file()
-        else {
-            let setups = state
-                .wine_setups
-                .lock()
-                .map_err(|_| "Wine setup is temporarily unavailable.".to_string())?;
-            let setup = setups.get(&setup_id).ok_or_else(|| {
-                "This Wine setup is no longer available. Start again.".to_string()
-            })?;
-            return Ok(wine_setup_view(setup_id, setup));
-        };
-
-        // Version probing can start a native binary, so it stays off the UI
-        // executor and only receives a fixed `--version` argument.
-        let wine_binary = tauri::async_runtime::spawn_blocking(move || {
-            wine_runner::probe_wine_staging(&selected, &AtomicBool::new(false))
-        })
-        .await
-        .map_err(|_| "Wine-Staging validation did not finish. Try again.".to_string())?
-        .map_err(|error| error.to_string())?;
-
-        let mut setups = state
-            .wine_setups
-            .lock()
-            .map_err(|_| "Wine setup is temporarily unavailable.".to_string())?;
-        let setup = setups
-            .get_mut(&setup_id)
-            .ok_or_else(|| "This Wine setup is no longer available. Start again.".to_string())?;
-        setup.wine_binary = Some(wine_binary);
-        setup.detected_wine_binary = None;
-        if let Ok(mut detection) = setup.detection.state.lock() {
-            detection.phase = WineDetectionPhase::Ready;
-            detection.message = "Wine-Staging was validated for this profile.".into();
-        }
-        Ok(wine_setup_view(setup_id, setup))
-    }
-}
-
-#[tauri::command]
-async fn create_wine_profile(
-    setup_id: String,
-    display_name: String,
-    state: State<'_, AppState>,
-) -> Result<WineProfileCreatedView, String> {
-    require_wine_runner_platform()?;
-    if !valid_wine_opaque_id(&setup_id) {
-        return Err("This Wine setup is no longer available. Start again.".into());
-    }
-    let setup = state
-        .wine_setups
-        .lock()
-        .map_err(|_| "Wine setup is temporarily unavailable.".to_string())?
-        .get(&setup_id)
-        .cloned()
-        .ok_or_else(|| "This Wine setup is no longer available. Start again.".to_string())?;
-    let wine_binary = setup.wine_binary.ok_or_else(|| {
-        "Select a valid Wine-Staging installation before creating a profile.".to_string()
-    })?;
-    let game_directories = setup.game_directories.into_values().collect::<Vec<_>>();
-    if game_directories.is_empty() {
-        return Err("Choose at least one Windows games folder for this profile.".into());
-    }
-
-    let profile_id = next_wine_opaque_id(&state, "wine-profile");
-    let prefix = state.wine_prefix_root.join(&profile_id);
-    let trimmed_name = display_name.trim().to_string();
-    let profile = WineProfile {
-        id: profile_id.clone(),
-        display_name: trimmed_name,
-        wine_binary,
-        prefix: prefix.clone(),
-        game_directories,
-        graphics: WineGraphicsOptions::default(),
-        dxmt_engine_supported: None,
-        macos_retina_mode_enabled: None,
-        enabled: true,
-        last_imported_at: None,
-    };
-
-    // Reprobe the selected binary and create only the generated, dedicated
-    // prefix directory through the runner host. Wine itself initialises it on
-    // first launch through the controlled WINEPREFIX environment; no external
-    // prefix is touched or adopted.
-    profile
-        .validate()
-        .map_err(|_| "Give this Wine profile a valid name and games folder.".to_string())?;
-    let (validated_binary, managed_prefix, dxmt_engine_supported) =
-        tauri::async_runtime::spawn_blocking({
-            let wine_binary = profile.wine_binary.clone();
-            let profile_id = profile_id.clone();
-            let prefix_root = state.wine_prefix_root.clone();
-            move || -> Result<(PathBuf, PathBuf, bool), wine_runner::WineRunnerError> {
-                let wine = wine_runner::probe_wine_staging(&wine_binary, &AtomicBool::new(false))?;
-                let dxmt_engine_supported = matches!(
-                    wine_runner::probe_dxmt_wine_engine_for_validated_binary(
-                        &wine,
-                        &AtomicBool::new(false),
-                    )?,
-                    wine_runner::DxmtWineEngineSupport::Supported
-                );
-                let prefix = wine_runner::create_managed_prefix(&prefix_root, &profile_id)?;
-                Ok((wine, prefix, dxmt_engine_supported))
-            }
-        })
-        .await
-        .map_err(|_| "Wine profile validation did not finish. Try again.".to_string())?
-        .map_err(|error| error.to_string())?;
-    let mut profile = profile;
-    profile.wine_binary = validated_binary;
-    profile.prefix = managed_prefix;
-    profile.dxmt_engine_supported = Some(dxmt_engine_supported);
-    profile
-        .validate()
-        .map_err(|_| "Give this Wine profile a valid name and games folder.".to_string())?;
-
-    let _mutation = state
-        .catalog_mutation
-        .lock()
-        .map_err(|_| "Wine profiles are temporarily unavailable.".to_string())?;
-    let mut next = state
-        .catalog
-        .read()
-        .map_err(|_| "Wine profiles are temporarily unavailable.".to_string())?
-        .clone();
-    next.upsert_wine_profile(profile.clone())
-        .map_err(|_| "This Wine profile could not be created.".to_string())?;
-    persist_catalog(&next, &state.catalog_path)
-        .map_err(|_| "Orivo could not save this Wine profile. Try again.".to_string())?;
-    let profile_view = wine_profile_view(&next, &profile);
-    {
-        let mut catalog = state
-            .catalog
-            .write()
-            .map_err(|_| "Wine profiles are temporarily unavailable.".to_string())?;
-        *catalog = next;
-    }
-    if let Ok(mut setups) = state.wine_setups.lock() {
-        setups.remove(&setup_id);
-    }
-    Ok(WineProfileCreatedView {
-        profile_id,
-        profile: profile_view,
-    })
-}
-
-fn wine_scan_phase_name(phase: WineScanPhase) -> &'static str {
-    match phase {
-        WineScanPhase::Scanning => "scanning",
-        WineScanPhase::Ready => "ready",
-        WineScanPhase::Cancelled => "cancelled",
-        WineScanPhase::Failed => "error",
-    }
-}
-
-fn wine_scan_job_view(job_id: &str, job: &WineScanJob) -> Result<WineScanJobView, String> {
-    let scan = job
-        .state
-        .lock()
-        .map_err(|_| "Wine import status is temporarily unavailable.".to_string())?;
-    Ok(WineScanJobView {
-        job_id: job_id.into(),
-        profile_id: job.profile_id.clone(),
-        state: wine_scan_phase_name(scan.phase),
-        scanned_files: scan.scanned_files,
-        found_games: scan.candidates.len(),
-        message: scan.message.clone(),
-        complete: scan.phase != WineScanPhase::Scanning,
-    })
-}
-
-fn wine_scan_cursor(job_id: &str, offset: usize) -> String {
-    format!("wine-page:{job_id}:{offset}")
-}
-
-fn wine_scan_cursor_offset(job_id: &str, cursor: Option<String>) -> Result<usize, String> {
-    let Some(cursor) = cursor else {
-        return Ok(0);
-    };
-    let Some(offset) = cursor
-        .strip_prefix(&format!("wine-page:{job_id}:"))
-        .and_then(|value| value.parse::<usize>().ok())
-    else {
-        return Err("This Wine import page is no longer available. Refresh the scan.".into());
-    };
-    Ok(offset)
-}
-
-#[tauri::command]
-fn start_wine_profile_scan(
-    profile_id: String,
-    state: State<'_, AppState>,
-) -> Result<WineScanJobView, String> {
-    require_wine_runner_platform()?;
-    if !valid_wine_opaque_id(&profile_id) {
-        return Err("This Wine profile is no longer available.".into());
-    }
-    let profile = state
-        .catalog
-        .read()
-        .map_err(|_| "Wine profiles are temporarily unavailable.".to_string())?
-        .wine_profile(&profile_id)
-        .cloned()
-        .ok_or_else(|| "This Wine profile is no longer available.".to_string())?;
-    if !profile.enabled {
-        return Err("This Wine profile is disabled. Enable it before importing games.".into());
-    }
-
-    let job_id = next_wine_opaque_id(&state, "wine-scan");
-    let job = Arc::new(WineScanJob {
-        profile_id: profile_id.clone(),
-        cancelled: Arc::new(AtomicBool::new(false)),
-        state: Mutex::new(WineScanJobState {
-            phase: WineScanPhase::Scanning,
-            scanned_files: 0,
-            candidates: Vec::new(),
-            message: "Scanning the folders allowed for this Wine profile…".into(),
-        }),
-    });
-    {
-        let mut jobs = state
-            .wine_scan_jobs
-            .lock()
-            .map_err(|_| "Wine import is temporarily unavailable.".to_string())?;
-        while jobs.len() >= MAX_WINE_SCAN_JOBS {
-            let Some(oldest) = jobs.keys().next().cloned() else {
-                break;
-            };
-            if let Some(evicted) = jobs.remove(&oldest) {
-                evicted.cancelled.store(true, Ordering::Release);
-                if let Ok(mut scan) = evicted.state.lock() {
-                    scan.phase = WineScanPhase::Cancelled;
-                    scan.message = "Wine import was cancelled because its preview expired.".into();
-                }
-            }
-        }
-        jobs.insert(job_id.clone(), Arc::clone(&job));
-    }
-
-    let worker_job = Arc::clone(&job);
-    tauri::async_runtime::spawn_blocking(move || {
-        let cancellation = Arc::clone(&worker_job.cancelled);
-        let result = wine_runner::scan_wine_games(
-            &profile,
-            &cancellation,
-            wine_runner::ScanLimits::default(),
-            |scanned_files| {
-                if let Ok(mut scan) = worker_job.state.lock() {
-                    if scan.phase == WineScanPhase::Scanning {
-                        scan.scanned_files = scanned_files;
-                    }
-                }
-            },
-        );
-        let Ok(mut scan) = worker_job.state.lock() else {
-            return;
-        };
-        if worker_job.cancelled.load(Ordering::Acquire) {
-            scan.phase = WineScanPhase::Cancelled;
-            scan.message = "Wine import was cancelled.".into();
-            return;
-        }
-        match result {
-            Ok(result) => {
-                scan.phase = WineScanPhase::Ready;
-                scan.scanned_files = result.scanned_files;
-                scan.candidates = result.games;
-                scan.message = if scan.candidates.is_empty() {
-                    "No Windows executables were found in the allowed folders.".into()
-                } else {
-                    "Wine game scan is ready to import.".into()
-                };
-            }
-            Err(wine_runner::WineRunnerError::Cancelled) => {
-                scan.phase = WineScanPhase::Cancelled;
-                scan.message = "Wine import was cancelled.".into();
-            }
-            Err(error) => {
-                scan.phase = WineScanPhase::Failed;
-                scan.message = error.to_string();
-            }
-        }
-    });
-    wine_scan_job_view(&job_id, &job)
-}
-
-#[tauri::command]
-fn get_wine_scan_status(
-    job_id: String,
-    state: State<'_, AppState>,
-) -> Result<WineScanJobView, String> {
-    if !valid_wine_opaque_id(&job_id) {
-        return Err("This Wine import is no longer available. Start it again.".into());
-    }
-    let jobs = state
-        .wine_scan_jobs
-        .lock()
-        .map_err(|_| "Wine import status is temporarily unavailable.".to_string())?;
-    let job = jobs
-        .get(&job_id)
-        .ok_or_else(|| "This Wine import is no longer available. Start it again.".to_string())?;
-    wine_scan_job_view(&job_id, job)
-}
-
-#[tauri::command]
-fn get_wine_scan_page(
-    job_id: String,
-    cursor: Option<String>,
-    limit: u32,
-    state: State<'_, AppState>,
-) -> Result<WineScanPageView, String> {
-    if !valid_wine_opaque_id(&job_id) {
-        return Err("This Wine import is no longer available. Start it again.".into());
-    }
-    let offset = wine_scan_cursor_offset(&job_id, cursor)?;
-    let (profile_id, phase, candidates) = {
-        let jobs = state
-            .wine_scan_jobs
-            .lock()
-            .map_err(|_| "Wine import status is temporarily unavailable.".to_string())?;
-        let job = jobs.get(&job_id).ok_or_else(|| {
-            "This Wine import is no longer available. Start it again.".to_string()
-        })?;
-        let scan = job
-            .state
-            .lock()
-            .map_err(|_| "Wine import status is temporarily unavailable.".to_string())?;
-        (job.profile_id.clone(), scan.phase, scan.candidates.clone())
-    };
-    if phase == WineScanPhase::Scanning {
-        return Ok(WineScanPageView {
-            games: Vec::new(),
-            next_cursor: None,
-            complete: false,
-        });
-    }
-    if phase != WineScanPhase::Ready {
-        return Err("This Wine import did not complete. Retry the scan.".into());
-    }
-    let requested_limit = usize::try_from(limit).unwrap_or(usize::MAX);
-    let (page, next) = wine_runner::page_wine_inventory(&candidates, offset, requested_limit)
-        .map_err(|_| {
-            "This Wine import page is no longer available. Refresh the scan.".to_string()
-        })?;
-    let catalog = state
-        .catalog
-        .read()
-        .map_err(|_| "Wine profiles are temporarily unavailable.".to_string())?;
-    let profile_enabled = catalog
-        .wine_profile(&profile_id)
-        .is_some_and(|profile| profile.enabled);
-    Ok(WineScanPageView {
-        games: page
-            .into_iter()
-            .map(|game| WineScanGameView {
-                already_imported: catalog
-                    .wine_inventory_entry(&profile_id, &game.game_ref)
-                    .is_some(),
-                game_ref: game.game_ref,
-                title: game.title,
-                directory_label: game.directory_label,
-                launchable: profile_enabled,
-            })
-            .collect(),
-        next_cursor: next.map(|next| wine_scan_cursor(&job_id, next)),
-        complete: next.is_none(),
-    })
-}
-
-#[tauri::command]
-fn cancel_wine_scan(job_id: String, state: State<'_, AppState>) -> Result<WineScanJobView, String> {
-    if !valid_wine_opaque_id(&job_id) {
-        return Err("This Wine import is no longer available. Start it again.".into());
-    }
-    let jobs = state
-        .wine_scan_jobs
-        .lock()
-        .map_err(|_| "Wine import is temporarily unavailable.".to_string())?;
-    let job = jobs
-        .get(&job_id)
-        .ok_or_else(|| "This Wine import is no longer available. Start it again.".to_string())?;
-    job.cancelled.store(true, Ordering::Release);
-    if let Ok(mut scan) = job.state.lock() {
-        scan.phase = WineScanPhase::Cancelled;
-        scan.message = "Wine import was cancelled.".into();
-    }
-    wine_scan_job_view(&job_id, job)
 }
 
 fn wine_game_id(profile_id: &str, game_ref: &str) -> String {
@@ -2914,117 +1904,6 @@ fn is_local_direct_windows_game(game: &Game) -> bool {
             .and_then(|path| path.extension())
             .and_then(|extension| extension.to_str())
             .is_some_and(|extension| extension.eq_ignore_ascii_case("exe"))
-}
-
-/// Associate a local Windows executable already known to the catalog with a
-/// profile. IPC carries only an existing catalog id and a profile id; the
-/// host resolves, canonicalises, hashes and scopes the executable itself.
-#[tauri::command]
-async fn associate_direct_game_with_wine_profile(
-    game_id: String,
-    profile_id: String,
-    state: State<'_, AppState>,
-) -> Result<WineAssociationView, String> {
-    require_wine_runner_platform()?;
-    if !valid_catalog_game_lookup_id(&game_id) || !valid_wine_opaque_id(&profile_id) {
-        return Err("This Windows game or Wine profile is no longer available.".into());
-    }
-    let (direct_game, profile, executable) = {
-        let catalog = state
-            .catalog
-            .read()
-            .map_err(|_| "The game catalog is temporarily unavailable.".to_string())?;
-        let direct_game = catalog
-            .games
-            .iter()
-            .find(|game| game.id == game_id)
-            .cloned()
-            .filter(is_local_direct_windows_game)
-            .ok_or_else(|| {
-                "Choose a local Windows .exe that is already in your library.".to_string()
-            })?;
-        let profile = catalog
-            .wine_profile(&profile_id)
-            .cloned()
-            .filter(|profile| profile.enabled)
-            .ok_or_else(|| "This Wine profile is disabled or no longer available.".to_string())?;
-        let executable = direct_game.executable_path.clone().ok_or_else(|| {
-            "This local Windows game needs to be imported again before Wine can use it.".to_string()
-        })?;
-        (direct_game, profile, executable)
-    };
-
-    let candidate = tauri::async_runtime::spawn_blocking({
-        let profile = profile.clone();
-        move || wine_runner::validate_wine_game_for_profile(&profile, &executable, &AtomicBool::new(false))
-    })
-    .await
-    .map_err(|_| "Wine could not validate this Windows game. Try again.".to_string())?
-    .map_err(|error| match error {
-        wine_runner::WineRunnerError::GameOutsideScope => {
-            "This Windows game is outside the folders allowed for that Wine profile. Choose a profile that authorizes its games folder.".to_string()
-        }
-        wine_runner::WineRunnerError::GameMissing => {
-            "This Windows game is no longer available. Import it again and retry.".to_string()
-        }
-        error => error.to_string(),
-    })?;
-
-    let _mutation = state
-        .catalog_mutation
-        .lock()
-        .map_err(|_| "Wine profiles are temporarily unavailable.".to_string())?;
-    let mut next = state
-        .catalog
-        .read()
-        .map_err(|_| "The game catalog is temporarily unavailable.".to_string())?
-        .clone();
-    if next.wine_profile(&profile_id) != Some(&profile) {
-        return Err(
-            "This Wine profile changed while the game was being validated. Try again.".into(),
-        );
-    }
-    if next.games.iter().find(|game| game.id == game_id) != Some(&direct_game) {
-        return Err("This local game changed while Wine was being prepared. Try again.".into());
-    }
-    let imported_at = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_millis() as u64)
-        .unwrap_or_default();
-    let inventory = WineGameInventoryEntry {
-        profile_id: profile_id.clone(),
-        game_ref: candidate.game_ref.clone(),
-        title: candidate.title.clone(),
-        executable_path: candidate.executable_path.clone(),
-        fingerprint: candidate.fingerprint.clone(),
-        imported_at: Some(imported_at),
-        compatibility: WineGameCompatibility::automatic(),
-        origin_direct_game_id: Some(game_id.clone()),
-    };
-    let runner_game = wine_catalog_game_from_direct(&profile_id, &candidate, &direct_game);
-    let runner_game_id = runner_game.id.clone();
-    next.associate_direct_game_with_wine_profile(&game_id, inventory, runner_game)
-        .map_err(|_| {
-            "This Windows game could not be associated with the Wine profile safely.".to_string()
-        })?;
-    if let Some(profile) = next
-        .wine_profiles
-        .iter_mut()
-        .find(|profile| profile.id == profile_id)
-    {
-        profile.last_imported_at = Some(imported_at);
-    }
-    persist_catalog(&next, &state.catalog_path).map_err(|_| {
-        "Orivo could not save this Wine association. Your library was left unchanged.".to_string()
-    })?;
-    let mut catalog = state
-        .catalog
-        .write()
-        .map_err(|_| "The game catalog is temporarily unavailable.".to_string())?;
-    *catalog = next;
-    Ok(WineAssociationView {
-        game_id: runner_game_id,
-    })
 }
 
 /// Every pending local Direct Windows `.exe` the auto-apply pass has not
@@ -3149,7 +2028,6 @@ fn apply_wine_auto_apply_to_candidates(
                     virtual_desktop: None,
                     metal_hud: false,
                 },
-                dxmt_engine_supported: None,
                 macos_retina_mode_enabled: None,
                 enabled: true,
                 last_imported_at: None,
@@ -4577,229 +3455,6 @@ async fn retry_wine_game_in_compatibility(
     })
     .await
     .map_err(|_| "Wine compatibility retry did not finish. Try again.".to_string())?
-}
-
-#[tauri::command]
-async fn import_wine_games(
-    profile_id: String,
-    job_id: String,
-    game_refs: Vec<String>,
-    state: State<'_, AppState>,
-) -> Result<WineImportResponse, String> {
-    require_wine_runner_platform()?;
-    if !valid_wine_opaque_id(&profile_id)
-        || !valid_wine_opaque_id(&job_id)
-        || game_refs.is_empty()
-        || game_refs.len() > MAX_WINE_IMPORT_SELECTION
-        || game_refs
-            .iter()
-            .any(|game_ref| !valid_wine_opaque_id(game_ref))
-    {
-        return Err("Choose valid Windows games from this Wine import preview.".into());
-    }
-    let requested = game_refs.into_iter().collect::<BTreeSet<_>>();
-    let (candidates, job) = {
-        let jobs = state
-            .wine_scan_jobs
-            .lock()
-            .map_err(|_| "Wine import is temporarily unavailable.".to_string())?;
-        let job = jobs.get(&job_id).ok_or_else(|| {
-            "This Wine import is no longer available. Start it again.".to_string()
-        })?;
-        if job.profile_id != profile_id {
-            return Err("This Wine import does not belong to that profile.".into());
-        }
-        let scan = job
-            .state
-            .lock()
-            .map_err(|_| "Wine import is temporarily unavailable.".to_string())?;
-        if scan.phase != WineScanPhase::Ready {
-            return Err("Wait for the Wine scan to finish before importing games.".into());
-        }
-        (scan.candidates.clone(), Arc::clone(job))
-    };
-    let candidates_by_ref = candidates
-        .into_iter()
-        .map(|candidate| (candidate.game_ref.clone(), candidate))
-        .collect::<BTreeMap<_, _>>();
-    let mut selected = Vec::new();
-    let mut skipped_refs = Vec::new();
-    for game_ref in requested {
-        match candidates_by_ref.get(&game_ref) {
-            Some(candidate) => selected.push(candidate.clone()),
-            None => skipped_refs.push(game_ref),
-        }
-    }
-
-    let (profile, direct_games) = {
-        let catalog = state
-            .catalog
-            .read()
-            .map_err(|_| "Wine profiles are temporarily unavailable.".to_string())?;
-        let profile = catalog
-            .wine_profile(&profile_id)
-            .cloned()
-            .filter(|profile| profile.enabled)
-            .ok_or_else(|| "This Wine profile is disabled or no longer available.".to_string())?;
-        let direct_games = catalog
-            .games
-            .iter()
-            .filter(|game| is_local_direct_windows_game(game))
-            .filter_map(|game| {
-                game.executable_path
-                    .as_ref()
-                    .map(|path| (game.id.clone(), path.clone()))
-            })
-            .collect::<Vec<_>>();
-        (profile, direct_games)
-    };
-    // A preview is not an authorization grant. Hashing and canonical scope
-    // checks happen in a worker before anything is persisted, so a moved or
-    // swapped executable cannot become a durable but dead library card.
-    let revalidation_profile = profile.clone();
-    let revalidation_cancelled = Arc::clone(&job.cancelled);
-    let selected = tauri::async_runtime::spawn_blocking(move || {
-        // A Direct import is a host-owned prior grant, not a new path coming
-        // from the WebView. Resolve it in the same worker as the selected
-        // scan candidates so matching it never blocks navigation or expands
-        // the selected profile's scopes.
-        let mut canonical_direct_games = BTreeMap::new();
-        for (game_id, executable) in direct_games {
-            if let Ok(executable) = fs::canonicalize(executable) {
-                canonical_direct_games.entry(executable).or_insert(game_id);
-            }
-        }
-        selected
-            .into_iter()
-            .map(|candidate| {
-                let candidate = wine_runner::revalidate_wine_import_candidate(
-                    &revalidation_profile,
-                    &candidate,
-                    &revalidation_cancelled,
-                )?;
-                let origin_direct_game_id = canonical_direct_games
-                    .get(&candidate.executable_path)
-                    .cloned();
-                Ok((candidate, origin_direct_game_id))
-            })
-            .collect::<Result<Vec<_>, _>>()
-    })
-    .await
-    .map_err(|_| "Wine import validation did not finish. Try the scan again.".to_string())?
-    .map_err(|error| match error {
-        wine_runner::WineRunnerError::GameOutsideScope => {
-            "A selected Windows game is outside this profile's allowed folders. Scan again."
-                .to_string()
-        }
-        wine_runner::WineRunnerError::GameMissing => {
-            "A selected Windows game is no longer available. Scan again.".to_string()
-        }
-        wine_runner::WineRunnerError::GameNotLaunchable => {
-            "A selected Windows game changed after the preview. Scan again.".to_string()
-        }
-        error => error.to_string(),
-    })?;
-
-    let _mutation = state
-        .catalog_mutation
-        .lock()
-        .map_err(|_| "Wine profiles are temporarily unavailable.".to_string())?;
-    let mut next = state
-        .catalog
-        .read()
-        .map_err(|_| "Wine profiles are temporarily unavailable.".to_string())?
-        .clone();
-    if next.wine_profile(&profile_id) != Some(&profile) {
-        return Err(
-            "This Wine profile changed while games were being validated. Scan again.".into(),
-        );
-    }
-    let scan_is_ready = job
-        .state
-        .lock()
-        .map_err(|_| "Wine import is temporarily unavailable.".to_string())?
-        .phase
-        == WineScanPhase::Ready;
-    if !scan_is_ready {
-        return Err("This Wine import was cancelled. Scan again before importing games.".into());
-    }
-    let imported_at = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_millis() as u64)
-        .unwrap_or_default();
-    let mut imported_ids = Vec::new();
-    let mut updated_ids = Vec::new();
-    for (candidate, suggested_direct_game_id) in selected {
-        let direct_game = suggested_direct_game_id.as_deref().and_then(|game_id| {
-            next.games
-                .iter()
-                .find(|game| game.id == game_id)
-                .filter(|game| is_local_direct_windows_game(game))
-                .cloned()
-        });
-        let can_associate_direct = direct_game.as_ref().is_some_and(|direct_game| {
-            !next.wine_inventory.iter().any(|entry| {
-                entry.origin_direct_game_id.as_deref() == Some(direct_game.id.as_str())
-                    && (entry.profile_id != profile_id || entry.game_ref != candidate.game_ref)
-            })
-        });
-        let inventory = WineGameInventoryEntry {
-            profile_id: profile_id.clone(),
-            game_ref: candidate.game_ref.clone(),
-            title: candidate.title.clone(),
-            executable_path: candidate.executable_path.clone(),
-            fingerprint: candidate.fingerprint.clone(),
-            imported_at: Some(imported_at),
-            compatibility: WineGameCompatibility::automatic(),
-            origin_direct_game_id: can_associate_direct
-                .then(|| direct_game.as_ref().map(|game| game.id.clone()))
-                .flatten(),
-        };
-        let game = direct_game
-            .as_ref()
-            .filter(|_| can_associate_direct)
-            .map(|game| wine_catalog_game_from_direct(&profile_id, &candidate, game))
-            .unwrap_or_else(|| wine_catalog_game(&profile_id, &candidate));
-        let game_id = game.id.clone();
-        let inserted = if let Some(direct_game) = direct_game.filter(|_| can_associate_direct) {
-            next.associate_direct_game_with_wine_profile(&direct_game.id, inventory, game)
-                .map_err(|_| "A selected Windows game could not be imported safely.".to_string())?
-        } else {
-            next.upsert_wine_inventory(inventory).map_err(|_| {
-                "A selected Windows game is no longer inside this profile's allowed folders."
-                    .to_string()
-            })?;
-            next.upsert_runner(game)
-                .map_err(|_| "A selected Windows game could not be imported safely.".to_string())?
-        };
-        if inserted {
-            imported_ids.push(game_id);
-        } else {
-            updated_ids.push(game_id);
-        }
-    }
-    if !imported_ids.is_empty() || !updated_ids.is_empty() {
-        if let Some(profile) = next
-            .wine_profiles
-            .iter_mut()
-            .find(|profile| profile.id == profile_id)
-        {
-            profile.last_imported_at = Some(imported_at);
-        }
-    }
-    persist_catalog(&next, &state.catalog_path).map_err(|_| {
-        "Orivo could not save these Wine games. Your library was left unchanged.".to_string()
-    })?;
-    let mut catalog = state
-        .catalog
-        .write()
-        .map_err(|_| "Wine profiles are temporarily unavailable.".to_string())?;
-    *catalog = next;
-    Ok(WineImportResponse {
-        imported_ids,
-        updated_ids,
-        skipped_refs,
-    })
 }
 
 // `(async)` rather than a plain command: the body walks the Epic install
@@ -6944,110 +5599,6 @@ async fn connect_steam_with_api_key(
     steam_account::connect_api_key(steam_id, api_key)
         .await
         .map_err(|error| error.to_string())
-}
-
-/// Open the provider's auth URL in the system browser (Chrome on mobile).
-/// Used on mobile where the WebView flow doesn't work reliably.
-#[tauri::command]
-fn open_auth_in_browser(provider: String) -> Result<(), String> {
-    use store::UrlOpener;
-    let url = match provider.as_str() {
-        "steam" => "https://steamcommunity.com/dev/apikey".to_string(),
-        "epic" => source_epic::login_url(),
-        "gog" => source_gog::login_url(),
-        "xbox" | "microsoft" | "microsoft-store" => source_microsoft::login_url(),
-        _ => return Err("Unsupported provider".to_string()),
-    };
-    store::SystemUrlOpener.open(&url)
-}
-
-/// Accept a Steam ID + API key pasted by the user from Chrome (mobile flow).
-#[tauri::command]
-async fn submit_steam_mobile_auth(
-    app: AppHandle,
-    _state: State<'_, AppState>,
-    steam_id: String,
-    api_key: String,
-) -> Result<steam_account::SteamAccountStatus, String> {
-    let status = steam_account::connect_api_key(steam_id, api_key)
-        .await
-        .map_err(|error| error.to_string())?;
-    let _ = app.emit_to(MAIN_WINDOW_LABEL, STEAM_ACCOUNT_CONNECTED_EVENT, ());
-    Ok(status)
-}
-
-/// Accept an Epic authorization code pasted by the user from Chrome (mobile flow).
-#[tauri::command]
-async fn submit_epic_mobile_auth(
-    app: AppHandle,
-    code: String,
-) -> Result<sources::SourceAccountStatus, String> {
-    let credential = source_epic::connect(code)
-        .await
-        .map_err(|error| error.to_string())?;
-    let account_label = credential.account_label().to_string();
-    let _ = app.emit_to(
-        MAIN_WINDOW_LABEL,
-        SOURCE_ACCOUNT_CONNECTED_EVENT,
-        sources::SourceAccountEvent {
-            provider: "epic".to_string(),
-            account_label,
-        },
-    );
-    let provider = sources::SourceProvider::Epic;
-    sources::status(provider).map_err(|error| error.to_string())
-}
-
-/// Accept a GOG auth code pasted by the user from Chrome (mobile flow).
-#[tauri::command]
-async fn submit_gog_mobile_auth(
-    app: AppHandle,
-    code: String,
-) -> Result<sources::SourceAccountStatus, String> {
-    let credential = source_gog::connect(code)
-        .await
-        .map_err(|error| error.to_string())?;
-    let account_label = credential.account_label().to_string();
-    let _ = app.emit_to(
-        MAIN_WINDOW_LABEL,
-        SOURCE_ACCOUNT_CONNECTED_EVENT,
-        sources::SourceAccountEvent {
-            provider: "gog".to_string(),
-            account_label,
-        },
-    );
-    let provider = sources::SourceProvider::Gog;
-    sources::status(provider).map_err(|error| error.to_string())
-}
-
-/// Accept a Microsoft redirect URL pasted by the user from Chrome (mobile flow).
-/// The URL fragment contains access_token, refresh_token, and expires_in.
-#[tauri::command]
-async fn submit_microsoft_mobile_auth(
-    app: AppHandle,
-    url: String,
-    provider: String,
-) -> Result<sources::SourceAccountStatus, String> {
-    let token = source_microsoft::token_from_pasted_url(&url)
-        .ok_or_else(|| "Could not parse tokens from the pasted URL.".to_string())?;
-    let source_provider = match provider.as_str() {
-        "xbox" => sources::SourceProvider::Xbox,
-        "microsoft" | "microsoft-store" => sources::SourceProvider::MicrosoftStore,
-        _ => return Err("Invalid Microsoft provider".to_string()),
-    };
-    let credential = source_microsoft::connect(token)
-        .await
-        .map_err(|error| error.to_string())?;
-    let account_label = credential.account_label().to_string();
-    let _ = app.emit_to(
-        MAIN_WINDOW_LABEL,
-        SOURCE_ACCOUNT_CONNECTED_EVENT,
-        sources::SourceAccountEvent {
-            provider: source_provider.token().to_string(),
-            account_label,
-        },
-    );
-    sources::status(source_provider).map_err(|error| error.to_string())
 }
 
 /// Pull all owned games directly from Steam, then join their AppIDs with the
@@ -12302,7 +10853,6 @@ pub(crate) mod tests {
             prefix: home.join("wine-prefixes").join(AUTO_WINE_PROFILE_ID),
             game_directories: Vec::new(),
             graphics: WineGraphicsOptions::default(),
-            dxmt_engine_supported: None,
             macos_retina_mode_enabled: None,
             enabled: true,
             last_imported_at: None,
@@ -12590,19 +11140,15 @@ pub(crate) mod tests {
             catalog_path: directory.join("catalog.json"),
             wine_prefix_root: directory.join("wine-prefixes"),
             plugin_root: directory.join("plugins"),
-            plugin_discovery_in_flight: Arc::new(AtomicBool::new(false)),
             catalog: Arc::new(RwLock::new(Catalog::default())),
             catalog_mutation: Arc::new(Mutex::new(())),
             steam_auth_settled: Mutex::new(None),
             source_logins: Mutex::new(BTreeMap::new()),
-            wine_setups: Arc::new(Mutex::new(BTreeMap::new())),
             winlator_adoption: Arc::new(WinlatorAdoption::default()),
             wine_auto_apply: Arc::new(WineAutoApply::default()),
             winlator_preview: Mutex::new(None),
             winlator_preview_token: AtomicU64::new(0),
             console_preview: console_commands::ConsoleImportState::default(),
-            wine_scan_jobs: Mutex::new(BTreeMap::new()),
-            wine_operation_sequence: AtomicU64::new(0),
         }
     }
 

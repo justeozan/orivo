@@ -27,7 +27,7 @@ Signing in to Steam, Epic Games, GOG, Ubisoft Connect, Xbox, the Microsoft
 Store or Instant Gaming happens on that store's own pages. Orivo then asks the
 store for the list of games you own, directly from your device. What the store
 does with your account is covered by its own privacy policy. You can
-disconnect a store at any time in Settings › Libraries, which deletes the
+disconnect a store at any time in Settings › Accounts, which deletes the
 stored sign-in.
 
 ## Information Orivo downloads

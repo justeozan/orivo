@@ -21,7 +21,6 @@
      1536px viewport. */
   --gd-mg-left: clamp(20px, 3vw, 60px);
   --gd-mg-right: clamp(16px, 4.3vw, 66px);
-  --gd-r-xs: 10px;
   --gd-r-sm: 14px;
   --gd-r-md: 18px;
   --gd-r-lg: 22px;
@@ -614,31 +613,6 @@ html[data-form-factor="compact"] .gd-hero__logo { --gd-logo-box: clamp(56px, 12s
   fill: currentcolor;
 }
 
-/* The source logo + meta facts share one line under the title. */
-.gd-hero__subline {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px 16px;
-  margin-top: -6px;
-  min-width: 0;
-}
-
-/* The store mark that opens the row: each connected store's own logo, sized
-   above the 18px the global `.icon` rule would otherwise give it, because it
-   reads as a logo here rather than as one more glyph in the fact list. */
-.gd-source {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  color: #e8e5ec;
-}
-
-.gd-source .icon {
-  width: 26px;
-  height: 26px;
-}
-
 /* The primary action doubles as the download bar: the fill sits under the label
    (styles.css `.play-button__fill`), so the button keeps its size and place
    instead of being replaced by a separate progress control that then has to be
@@ -661,135 +635,31 @@ html[data-form-factor="compact"] .gd-hero__logo { --gd-logo-box: clamp(56px, 12s
   color: #fff;
 }
 
-/* ---------------------------------------------------------- status chips */
-
-/* Its own block, not `gd-status`: that name already belongs to the floating
-   status toast above, and sharing it handed this in-flow row the toast's
-   `position: absolute`, pinning the chips to the hero's top-right corner.
-
-   "Not installed" and "Windows only" are the two things the Play button cannot
-   say. They sit on their own row above the actions so a player reads them
-   before reaching for the button, not after. */
-.gd-chiprow {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  margin-top: 12px;
-}
-
-.gd-chiprow__chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  padding: 5px 12px 5px 10px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  border-radius: 999px;
-  background: rgba(18, 16, 24, 0.55);
-  backdrop-filter: blur(12px);
-  color: #e8e5ec;
-  font-size: 14px;
-  font-weight: 550;
-  letter-spacing: 0.01em;
-  white-space: nowrap;
-}
-
-.gd-chiprow__chip .icon {
-  width: 15px;
-  height: 15px;
-  flex: none;
-}
-
-/* Ready is the only state that earns colour; the rest stay quiet so the row
-   never competes with the primary action beside it. */
-.gd-chiprow__chip[data-tone="ready"] {
-  border-color: rgba(150, 240, 190, 0.34);
-  color: #9df3c4;
-}
-
-.gd-chiprow__chip[data-tone="pending"] {
-  color: var(--gd-muted);
-}
-
-.gd-chiprow__chip[data-tone="progress"] {
-  border-color: rgba(198, 186, 255, 0.42);
-  color: #cdbcff;
-}
-
-.gd-chiprow__chip[data-tone="warn"] {
-  border-color: rgba(255, 214, 153, 0.3);
-  color: #f2ce9a;
-}
-
 /* ------------------------------------------------------------ fact lists */
 
-.gd-meta,
 .gd-stats {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px 12px;
+  gap: 10px 48px;
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
-.gd-meta {
-  margin-top: -6px;
-  min-width: 0;
-}
-
-/* The subline already owns the negative offset; the list sits flush inside. */
-.gd-hero__subline .gd-meta {
-  margin-top: 0;
-}
-
-.gd-meta__item,
 .gd-stats__item {
   display: inline-flex;
   align-items: center;
   gap: 8px;
   min-width: 0;
-  color: var(--gd-muted);
-  font-size: 16.5px;
+  color: #cbc6d3;
+  font-size: 15.5px;
 }
 
-.gd-meta__item .icon {
-  width: 17px;
-  height: 17px;
-  color: var(--gd-muted);
-}
-
-/* Dot separators between meta facts. */
-.gd-meta__item + .gd-meta__item::before {
-  margin-right: 8px;
-  color: var(--gd-dim);
-  content: "·";
-}
-
-.gd-meta__item[data-tone="accent"] .icon {
-  color: var(--gd-accent);
-}
-
-.gd-meta__item[data-fact-id="review"] .gd-meta__text {
-  color: var(--gd-accent);
-  font-weight: 560;
-}
-
-.gd-meta__text,
 .gd-stats__text {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.gd-stats {
-  gap: 10px 48px;
-}
-
-.gd-stats__item {
-  color: #cbc6d3;
-  font-size: 15.5px;
 }
 
 .gd-stats__item .icon {
@@ -848,41 +718,6 @@ html[data-form-factor="compact"] .gd-hero__logo { --gd-logo-box: clamp(56px, 12s
 
 .gd-button--primary .gd-button__label {
   color: #1a1531;
-}
-
-/* Split "Play ▾": one pill, a hairline between the label and the chevron. */
-.gd-play-split {
-  display: inline-flex;
-  align-items: stretch;
-  border-radius: var(--gd-r-pill);
-  box-shadow: 0 14px 30px rgba(84, 66, 160, 0.34);
-}
-
-.gd-play-split__main {
-  box-shadow: none;
-  border-top-right-radius: 0;
-  border-bottom-right-radius: 0;
-  padding-right: 18px;
-}
-
-.gd-play-split__more {
-  min-height: 46px;
-  min-width: 38px;
-  padding: 0 11px;
-  box-shadow: none;
-  border-top-left-radius: 0;
-  border-bottom-left-radius: 0;
-  border-left: 1px solid rgba(26, 21, 49, 0.28);
-  background: linear-gradient(100deg, #b3a7e9 0%, #9a8bd6 100%);
-}
-
-.gd-play-split__more .icon {
-  width: 18px;
-  height: 18px;
-}
-
-.gd-play-split:not(:hover) .gd-play-split__more:not(:hover) {
-  background: linear-gradient(100deg, #b0a4e6 0%, #978ad3 100%);
 }
 
 /* Near-black ghost, tuned to the reference's Wishlist / more buttons. */
@@ -1063,8 +898,8 @@ html[data-form-factor="compact"] .gd-hero__logo { --gd-logo-box: clamp(56px, 12s
   display: none;
 }
 
-.gd-gallery__tile:not(.gd-gallery__tile--empty):hover,
-.gd-gallery__tile:not(.gd-gallery__tile--empty)[data-nav-focus] {
+.gd-gallery__tile:hover,
+.gd-gallery__tile[data-nav-focus] {
   border-color: rgba(185, 174, 242, 0.6);
   transform: translateY(-1px);
 }
@@ -1072,11 +907,6 @@ html[data-form-factor="compact"] .gd-hero__logo { --gd-logo-box: clamp(56px, 12s
 .gd-gallery__tile--selected {
   border-color: var(--gd-accent);
   box-shadow: 0 0 0 1.5px rgba(185, 174, 242, 0.6), 0 8px 22px rgba(120, 96, 210, 0.34);
-}
-
-.gd-gallery__tile--empty {
-  cursor: default;
-  background: rgba(10, 11, 15, 0.72);
 }
 
 /* Taken out of the flow so it cannot report an intrinsic height back to the
@@ -1141,54 +971,6 @@ html[data-form-factor="compact"] .gd-hero__logo { --gd-logo-box: clamp(56px, 12s
   flex: none;
 }
 
-/*
- * "Add wallpaper" heads the rail as a horizontal button, in place of the old
- * "‹ Wallpaper ›" title row.
- */
-.gd-gallery__add {
-  display: flex;
-  flex: none;
-  width: 100%;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  padding: 9px 12px;
-  border: 1.5px dashed rgba(185, 174, 242, 0.5);
-  border-radius: var(--gd-r-pill);
-  color: var(--gd-muted);
-  background: rgba(10, 11, 15, 0.5);
-  cursor: pointer;
-  text-align: center;
-  transition: border-color 140ms ease, color 140ms ease, background 140ms ease;
-}
-
-.gd-gallery__add:hover,
-.gd-gallery__add[data-nav-focus] {
-  border-color: var(--gd-accent);
-  color: var(--gd-text);
-  background: rgba(20, 21, 27, 0.6);
-}
-
-.gd-gallery__add .icon {
-  width: 17px;
-  height: 17px;
-}
-
-.gd-gallery__add-label {
-  font-size: 13px;
-  font-weight: 600;
-}
-
-/* A rail with no media yet: just the "add wallpaper" tile, no dark frame. */
-.gd-gallery--empty {
-  padding: 0;
-  border-color: transparent;
-  background: transparent;
-  box-shadow: none;
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
-}
-
 /* --------------------------------------------------------- wallpaper dialog */
 
 .gd-modal {
@@ -1224,21 +1006,6 @@ html[data-form-factor="compact"] .gd-hero__logo { --gd-logo-box: clamp(56px, 12s
   -webkit-backdrop-filter: blur(20px) saturate(1.25);
 }
 
-.gd-modal__header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.gd-modal__title {
-  margin: 0;
-  color: var(--gd-text);
-  font-size: 16px;
-  font-weight: 620;
-  letter-spacing: -0.008em;
-}
-
 .gd-modal__close {
   display: inline-grid;
   place-items: center;
@@ -1256,93 +1023,6 @@ html[data-form-factor="compact"] .gd-hero__logo { --gd-logo-box: clamp(56px, 12s
 .gd-modal__close[data-nav-focus] {
   border-color: rgba(185, 174, 242, 0.5);
   color: var(--gd-text);
-}
-
-.gd-modal__stage {
-  position: relative;
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 12px;
-  margin-top: 16px;
-}
-
-.gd-slide__nav {
-  display: grid;
-  place-items: center;
-  width: 38px;
-  height: 38px;
-  border: 1px solid var(--gd-line);
-  border-radius: 50%;
-  color: var(--gd-text);
-  background: rgba(16, 18, 26, 0.8);
-  cursor: pointer;
-  transition: border-color 140ms ease, color 140ms ease;
-}
-
-.gd-slide__nav:hover:not(:disabled),
-.gd-slide__nav[data-nav-focus]:not(:disabled) {
-  border-color: rgba(185, 174, 242, 0.5);
-}
-
-.gd-slide__nav:disabled {
-  cursor: not-allowed;
-  opacity: 0.35;
-}
-
-.gd-slide {
-  position: relative;
-  display: grid;
-  place-items: center;
-  overflow: hidden;
-  aspect-ratio: 16 / 9;
-  margin: 0;
-  border: 1px solid rgba(255, 255, 255, 0.13);
-  border-radius: var(--gd-r-md);
-  background:
-    repeating-linear-gradient(
-      45deg,
-      rgba(255, 255, 255, 0.04) 0 6px,
-      rgba(255, 255, 255, 0) 6px 12px
-    ),
-    rgba(14, 16, 24, 0.9);
-}
-
-.gd-slide--missing .gd-slide__image {
-  opacity: 0;
-}
-
-.gd-slide__image {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-}
-
-.gd-slide__title {
-  position: absolute;
-  right: 0;
-  bottom: 0;
-  left: 0;
-  padding: 26px 12px 10px;
-  color: var(--gd-text);
-  background: linear-gradient(to top, rgba(6, 8, 12, 0.82), transparent);
-  font-size: 13px;
-  font-weight: 560;
-  text-align: center;
-}
-
-.gd-slide__empty {
-  padding: 40px 20px;
-  color: var(--gd-dim);
-  font-size: 13.5px;
-  text-align: center;
-}
-
-.gd-modal__counter {
-  margin: 10px 0 0;
-  color: var(--gd-dim);
-  font-size: 12.5px;
-  text-align: center;
 }
 
 .gd-modal__actions {
@@ -1880,46 +1560,6 @@ html[data-form-factor="compact"] .gd-hero__logo { --gd-logo-box: clamp(56px, 12s
   gap: 10px;
 }
 
-/* Role picker shown when exactly one wallpaper is ticked. */
-.gd-roles {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  margin-top: 16px;
-}
-
-.gd-roles__label {
-  margin-right: 2px;
-  color: var(--gd-dim);
-  font-size: 12.5px;
-}
-
-.gd-roles__button {
-  padding: 7px 14px;
-  border: 1px solid var(--gd-line-strong);
-  border-radius: var(--gd-r-pill);
-  color: var(--gd-muted);
-  background: rgba(255, 255, 255, 0.04);
-  font-size: 12.5px;
-  font-weight: 560;
-  cursor: pointer;
-  transition: color 140ms ease, border-color 140ms ease, background 140ms ease;
-}
-
-.gd-roles__button:hover,
-.gd-roles__button[data-nav-focus] {
-  border-color: rgba(255, 255, 255, 0.24);
-  color: var(--gd-text);
-}
-
-.gd-roles__button--active {
-  border-color: transparent;
-  color: #1a1531;
-  background: linear-gradient(100deg, #c3b9f2 0%, #a99bdf 100%);
-}
-
 /* ----------------------------------------------------------------- panels */
 
 /* The content band rides up into the hero's fading art, as designed — no
@@ -2071,10 +1711,6 @@ html[data-form-factor="compact"] .gd-hero__logo { --gd-logo-box: clamp(56px, 12s
   color: rgba(255, 255, 255, 0.42);
   font-size: 13px;
   line-height: 1.4;
-}
-
-.gd-info__value--unknown {
-  color: var(--gd-muted, rgba(255, 255, 255, 0.38));
 }
 
 .gd-info {
@@ -2691,7 +2327,6 @@ html[data-form-factor="compact"] .gd-hero__actions .gd-more {
   min-height: 36px;
   padding: 0;
 }
-html[data-form-factor="compact"] .gd-play-split__more { min-height: 36px; min-width: 36px; padding: 0 8px; }
 html[data-form-factor="compact"] .gd-body {
   grid-template-columns: minmax(0, 1fr);
   grid-auto-rows: auto;

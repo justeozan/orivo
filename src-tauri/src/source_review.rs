@@ -50,7 +50,7 @@ pub enum SourceTitleCollision {
 /// refuses — and it would still not catch a homoglyph, which is the same attack
 /// with none of the machinery: a Cyrillic `С` is simply a different letter, and
 /// no amount of normalising makes it equal to `C`. Both are stated in
-/// `docs/console-emulators.md` rather than implied away. The user still sees the
+/// `docs/runners/console-emulators.md` rather than implied away. The user still sees the
 /// file name and the folder on every row, which is the part that does not lie.
 pub fn folded_title(title: &str) -> String {
     title

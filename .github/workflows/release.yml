@@ -65,7 +65,7 @@ jobs:
           fi
           # The PR list is written again just before publishing, so a title
           # edited meanwhile still reads right.
-          scripts/release-notes.sh "$tag" > "$RUNNER_TEMP/notes.md"
+          utils/scripts/release-notes.sh "$tag" > "$RUNNER_TEMP/notes.md"
           gh release create "$tag" --draft --title "Orivo ${tag#v}" --notes-file "$RUNNER_TEMP/notes.md"
 
   release:
@@ -288,7 +288,7 @@ jobs:
     # failure mode, a platform silently dropping out of a published release.
     # `verify-updater-manifest` therefore also counts the .apk asset itself.
     #
-    # Google Play signs Orivo with a key only Play holds (docs/google-play.md).
+    # Google Play signs Orivo with a key only Play holds (docs/platforms/google-play.md).
     # The bundle built here is signed with the upload key, which Play checks
     # and replaces; the APK this release offers is the one Play generates from
     # that bundle and signs, so a sideloaded install and a Play install are the
@@ -492,7 +492,7 @@ jobs:
           set -euo pipefail
           # Match the desktop assets, which carry the product name and version.
           apk="$RUNNER_TEMP/Orivo_${VERSION}_android.apk"
-          node scripts/google-play-release.mjs "$AAB" "$VERSION" "$apk"
+          node utils/scripts/google-play-release.mjs "$AAB" "$VERSION" "$apk"
           gh release upload "$TAG" "$apk" "$AAB" --clobber
 
   ios-sideload:
@@ -501,7 +501,7 @@ jobs:
     needs: prepare-draft
     # The App Store app under another identifier, unsigned, for AltStore,
     # SideStore and Sideloadly to sign with the player's own Apple ID; see
-    # docs/ios-sideload.md. orivo.evey.run builds its AltStore source from the
+    # docs/platforms/ios-sideload.md. orivo.evey.run builds its AltStore source from the
     # `.ipa` and the `.json` this job attaches.
     #
     # Not a release gate yet, for the reason the Android job once was not
@@ -548,7 +548,7 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       # llvm-tools carries the llvm-objcopy that build-ios-sideload.sh needs
-      # under Xcode 27 (see "Xcode 27 and swift-rs" in docs/app-store.md).
+      # under Xcode 27 (see "Xcode 27 and swift-rs" in docs/platforms/app-store.md).
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -570,7 +570,7 @@ jobs:
       # No VITE_SENTRY_DSN, unlike the desktop builds: this is the App Store
       # app, and the App Store build is answered "Data Not Collected".
       - name: Build the sideload edition
-        run: scripts/build-ios-sideload.sh "$RUNNER_TEMP/ios-sideload"
+        run: utils/scripts/build-ios-sideload.sh "$RUNNER_TEMP/ios-sideload"
 
       - name: Upload to release
         env:
@@ -766,7 +766,7 @@ jobs:
             exit 1
           fi
 
-          scripts/release-notes.sh "$tag" > "$RUNNER_TEMP/notes.md"
+          utils/scripts/release-notes.sh "$tag" > "$RUNNER_TEMP/notes.md"
           gh release edit "$tag" --notes-file "$RUNNER_TEMP/notes.md"
 
           if [ "$(gh release view "$tag" --json isPrerelease --jq '.isPrerelease')" = "true" ]; then

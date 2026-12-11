@@ -11,7 +11,6 @@ use crate::catalog::{
     WineProfile, WineVirtualDesktop,
 };
 use flate2::read::GzDecoder;
-use object::{Object, ObjectSymbol};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -40,11 +39,7 @@ use std::{
     },
 };
 
-pub const DEFAULT_MAX_SCAN_FILES: usize = 20_000;
-pub const DEFAULT_MAX_SCAN_DEPTH: usize = 16;
-pub const MAX_PAGE_SIZE: usize = 100;
 const WINE_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
-const MAX_DXMT_ENGINE_COMPONENT_BYTES: u64 = 256 * 1024 * 1024;
 const WINE_PREFIX_INITIALIZATION_TIMEOUT: Duration = Duration::from_secs(45);
 const WINE_PREFIX_CONFIGURATION_TIMEOUT: Duration = Duration::from_secs(10);
 const FINGERPRINT_BUFFER_BYTES: usize = 64 * 1024;
@@ -66,15 +61,6 @@ const DXVK_MACOS_FILES: [&str; 4] = [
 ];
 static WINE_PROBE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 static DXVK_INSTALL_SEQUENCE: AtomicU64 = AtomicU64::new(0);
-
-/// A closed capability result for DXMT's presentation ABI. `Unsupported` is
-/// not an error on its own: automatic launch selection can use DXVK or Wine
-/// 3D without exposing a binary path or low-level symbol to the WebView.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DxmtWineEngineSupport {
-    Supported,
-    Unsupported,
-}
 
 /// The host-only equivalent of WIT's `launch-intent`. Its closed enum means
 /// the WIT `mode` string can never become a process argument.
@@ -150,10 +136,8 @@ pub enum WineRunnerError {
     GameOutsideScope,
     GameNotLaunchable,
     AccessDenied,
-    TooManyFiles,
     FingerprintTooLarge,
     InvalidIntent,
-    InvalidPage,
     InvalidDxvkPackage,
     DxvkDownload,
     DxvkRuntimeUnavailable,
@@ -192,14 +176,10 @@ impl std::fmt::Display for WineRunnerError {
             Self::AccessDenied => {
                 "Orivo could not read one of the folders allowed for this Wine profile."
             }
-            Self::TooManyFiles => {
-                "This folder contains too many files to scan at once. Choose a narrower games folder."
-            }
             Self::FingerprintTooLarge => {
                 "This Windows executable is too large to validate safely. Choose a narrower games folder."
             }
             Self::InvalidIntent => "This Wine launch request is invalid.",
-            Self::InvalidPage => "This Wine import page is no longer available.",
             Self::InvalidDxvkPackage => {
                 "The selected DXVK-macOS package is incomplete or not the supported official release."
             }
@@ -237,21 +217,6 @@ impl std::fmt::Display for WineRunnerError {
 
 impl std::error::Error for WineRunnerError {}
 
-#[derive(Debug, Clone, Copy)]
-pub struct ScanLimits {
-    pub max_files: usize,
-    pub max_depth: usize,
-}
-
-impl Default for ScanLimits {
-    fn default() -> Self {
-        Self {
-            max_files: DEFAULT_MAX_SCAN_FILES,
-            max_depth: DEFAULT_MAX_SCAN_DEPTH,
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScannedWineGame {
     pub game_ref: String,
@@ -259,12 +224,6 @@ pub struct ScannedWineGame {
     pub directory_label: String,
     pub executable_path: PathBuf,
     pub fingerprint: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WineScanResult {
-    pub scanned_files: usize,
-    pub games: Vec<ScannedWineGame>,
 }
 
 /// Validate a binary selected by the native picker. `--version` is executed
@@ -404,89 +363,6 @@ pub fn probe_whisky_wine(
     Ok(wine_binary)
 }
 
-/// Check whether a Wine-Staging engine exposes the macOS driver ABI required
-/// by DXMT to attach a Metal view. A successful `dlopen` of DXMT is
-/// deliberately insufficient: without these exports DXMT can load but cannot
-/// present a game window.
-///
-/// It reads only the component derived from an already-validated Wine binary;
-/// it does not run a shell, load a dylib, search `PATH`, or inspect a
-/// user-provided component path. Callers reach it after their own
-/// `probe_wine_staging`, which is what keeps a profile from paying for a
-/// second `wine --version` process just to ask this question.
-pub(crate) fn probe_dxmt_wine_engine_for_validated_binary(
-    wine_binary: &Path,
-    cancelled: &AtomicBool,
-) -> Result<DxmtWineEngineSupport, WineRunnerError> {
-    cancelled_or(cancelled)?;
-    let Some(binary_directory) = wine_binary.parent() else {
-        return Ok(DxmtWineEngineSupport::Unsupported);
-    };
-    let Some(runtime_root) = binary_directory.parent() else {
-        return Ok(DxmtWineEngineSupport::Unsupported);
-    };
-    let runtime_root = fs::canonicalize(runtime_root).map_err(wine_probe_path_error)?;
-    let expected_binary = runtime_root.join("bin").join(
-        wine_binary
-            .file_name()
-            .ok_or(WineRunnerError::InvalidWine)?,
-    );
-    if expected_binary != wine_binary {
-        return Ok(DxmtWineEngineSupport::Unsupported);
-    }
-    let component = runtime_root.join("lib/wine/x86_64-unix/winemac.so");
-    let metadata = match fs::symlink_metadata(&component) {
-        Ok(metadata) if !metadata.file_type().is_symlink() && metadata.is_file() => metadata,
-        Ok(_) | Err(_) => return Ok(DxmtWineEngineSupport::Unsupported),
-    };
-    if metadata.len() == 0 || metadata.len() > MAX_DXMT_ENGINE_COMPONENT_BYTES {
-        return Ok(DxmtWineEngineSupport::Unsupported);
-    }
-    let component = match fs::canonicalize(component) {
-        Ok(component) if component.starts_with(&runtime_root) => component,
-        Ok(_) | Err(_) => return Ok(DxmtWineEngineSupport::Unsupported),
-    };
-    cancelled_or(cancelled)?;
-    let bytes = match fs::read(component) {
-        Ok(bytes) => bytes,
-        Err(_) => return Ok(DxmtWineEngineSupport::Unsupported),
-    };
-    cancelled_or(cancelled)?;
-    let object = match object::File::parse(&*bytes) {
-        Ok(object) => object,
-        Err(_) => return Ok(DxmtWineEngineSupport::Unsupported),
-    };
-    let symbols = object
-        .dynamic_symbols()
-        .filter_map(|symbol| symbol.name().ok())
-        .map(normalise_mach_o_export_name);
-    Ok(if dxmt_support_from_exported_symbols(symbols) {
-        DxmtWineEngineSupport::Supported
-    } else {
-        DxmtWineEngineSupport::Unsupported
-    })
-}
-
-fn normalise_mach_o_export_name(name: &str) -> &str {
-    name.strip_prefix('_').unwrap_or(name)
-}
-
-fn dxmt_support_from_exported_symbols<'a>(symbols: impl IntoIterator<Item = &'a str>) -> bool {
-    let exports = symbols.into_iter().collect::<BTreeSet<_>>();
-    if exports.contains("macdrv_functions") {
-        return true;
-    }
-    [
-        "get_win_data",
-        "release_win_data",
-        "macdrv_view_create_metal_view",
-        "macdrv_view_get_metal_layer",
-        "macdrv_view_release_metal_view",
-    ]
-    .into_iter()
-    .all(|symbol| exports.contains(symbol))
-}
-
 /// Probe a deliberately small allowlist of conventional macOS Wine-Staging
 /// locations without executing any candidate. This is convenience discovery
 /// only: no PATH lookup, shell, recursive application scan, or automatic
@@ -530,51 +406,6 @@ fn default_wine_staging_locations() -> Vec<PathBuf> {
     .collect()
 }
 
-/// Relative location where Whisky installs its Wine + D3DMetal runtime under
-/// the user's Library folder. Orivo never bundles, downloads, or redistributes
-/// Whisky or Apple's Game Porting Toolkit; it only detects a runtime the user
-/// already installed.
-#[allow(dead_code)]
-const WHISKY_WINE_RELATIVE_PATH: &str =
-    "Library/Application Support/com.isaacmarovitz.Whisky/Libraries/Wine/bin/wine64";
-
-/// Probe the fixed conventional macOS location of a user-installed Whisky Wine
-/// binary without executing it. Never inspects `$PATH`, `~/.wine`, or any
-/// inherited `WINEPREFIX`, and is disabled in the Mac App Store edition.
-#[allow(dead_code)]
-pub fn detect_whisky_wine(cancelled: &AtomicBool) -> Result<Option<PathBuf>, WineRunnerError> {
-    if cfg!(not(target_os = "macos")) || cfg!(feature = "app-store") {
-        return Ok(None);
-    }
-    detect_whisky_wine_in(&default_whisky_wine_locations(), cancelled)
-}
-
-#[allow(dead_code)]
-fn default_whisky_wine_locations() -> Vec<PathBuf> {
-    let Some(home) = std::env::var_os("HOME") else {
-        return Vec::new();
-    };
-    let home = PathBuf::from(home);
-    if !home.is_absolute() {
-        return Vec::new();
-    }
-    vec![home.join(WHISKY_WINE_RELATIVE_PATH)]
-}
-
-#[allow(dead_code)]
-fn detect_whisky_wine_in(
-    candidates: &[PathBuf],
-    cancelled: &AtomicBool,
-) -> Result<Option<PathBuf>, WineRunnerError> {
-    for candidate in candidates {
-        cancelled_or(cancelled)?;
-        if let Ok(validated) = validate_whisky_wine_candidate(candidate, true) {
-            return Ok(Some(validated));
-        }
-    }
-    Ok(None)
-}
-
 fn whisky_probe_error(error: WineRunnerError) -> WineRunnerError {
     match error {
         WineRunnerError::WineMissing => WineRunnerError::WhiskyMissing,
@@ -601,67 +432,6 @@ fn validate_whisky_wine_candidate(
         return Err(WineRunnerError::InvalidWine);
     }
     Ok(canonical)
-}
-
-/// The scan intentionally knows only profile-scoped folders. Directory
-/// symlinks are never followed, and every candidate is canonicalised again
-/// before it receives an opaque reference.
-pub fn scan_wine_games(
-    profile: &WineProfile,
-    cancelled: &AtomicBool,
-    limits: ScanLimits,
-    mut progress: impl FnMut(usize),
-) -> Result<WineScanResult, WineRunnerError> {
-    if !profile.enabled {
-        return Err(WineRunnerError::ProfileDisabled);
-    }
-    profile
-        .validate()
-        .map_err(|_| WineRunnerError::InvalidProfile)?;
-    if limits.max_files == 0 || limits.max_depth == 0 {
-        return Err(WineRunnerError::InvalidPage);
-    }
-
-    let mut candidates = BTreeMap::new();
-    let mut scanned_files = 0;
-    for directory in &profile.game_directories {
-        cancelled_or(cancelled)?;
-        let root = fs::canonicalize(directory).map_err(|_| WineRunnerError::AccessDenied)?;
-        if !root.is_dir() {
-            return Err(WineRunnerError::AccessDenied);
-        }
-        let label = safe_label(&root, "Authorized game folder");
-        scan_directory(
-            &root,
-            &root,
-            &label,
-            0,
-            limits,
-            cancelled,
-            &mut scanned_files,
-            &mut candidates,
-            &mut progress,
-        )?;
-    }
-
-    Ok(WineScanResult {
-        scanned_files,
-        games: candidates.into_values().collect(),
-    })
-}
-
-/// Return a stable bounded page from an already-completed scan snapshot.
-pub fn page_wine_inventory(
-    games: &[ScannedWineGame],
-    offset: usize,
-    limit: usize,
-) -> Result<(Vec<ScannedWineGame>, Option<usize>), WineRunnerError> {
-    if limit == 0 || limit > MAX_PAGE_SIZE || offset > games.len() {
-        return Err(WineRunnerError::InvalidPage);
-    }
-    let end = offset.saturating_add(limit).min(games.len());
-    let next = (end < games.len()).then_some(end);
-    Ok((games[offset..end].to_vec(), next))
 }
 
 /// Resolve a typed intent into a private process specification. The profile
@@ -1921,81 +1691,6 @@ fn rollback_dxvk_files(staged: &mut [StagedDxvkFile]) {
     }
 }
 
-fn scan_directory(
-    root: &Path,
-    directory: &Path,
-    label: &str,
-    depth: usize,
-    limits: ScanLimits,
-    cancelled: &AtomicBool,
-    scanned_files: &mut usize,
-    candidates: &mut BTreeMap<String, ScannedWineGame>,
-    progress: &mut impl FnMut(usize),
-) -> Result<(), WineRunnerError> {
-    cancelled_or(cancelled)?;
-    let entries = fs::read_dir(directory).map_err(|_| WineRunnerError::AccessDenied)?;
-    let mut entries = entries
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|_| WineRunnerError::AccessDenied)?;
-    entries.sort_by_key(|entry| entry.file_name());
-
-    for entry in entries {
-        cancelled_or(cancelled)?;
-        *scanned_files = scanned_files.saturating_add(1);
-        if *scanned_files > limits.max_files {
-            return Err(WineRunnerError::TooManyFiles);
-        }
-        if *scanned_files % 32 == 0 {
-            progress(*scanned_files);
-        }
-        let file_type = entry
-            .file_type()
-            .map_err(|_| WineRunnerError::AccessDenied)?;
-        // Never traverse a symlink: canonicalisation below is a second line
-        // of defence for files and overlapping granted roots.
-        if file_type.is_symlink() {
-            continue;
-        }
-        let path = entry.path();
-        if file_type.is_dir() {
-            if depth < limits.max_depth {
-                scan_directory(
-                    root,
-                    &path,
-                    label,
-                    depth + 1,
-                    limits,
-                    cancelled,
-                    scanned_files,
-                    candidates,
-                    progress,
-                )?;
-            }
-            continue;
-        }
-        if !file_type.is_file() || !is_windows_executable(&path) {
-            continue;
-        }
-        let executable = fs::canonicalize(path).map_err(|_| WineRunnerError::AccessDenied)?;
-        if executable == root || !executable.starts_with(root) || !executable.is_file() {
-            continue;
-        }
-        let fingerprint = content_fingerprint_for(&executable, cancelled)?;
-        let game_ref = game_reference_for(&executable);
-        candidates
-            .entry(game_ref.clone())
-            .or_insert_with(|| ScannedWineGame {
-                game_ref,
-                title: game_title(&executable),
-                directory_label: label.into(),
-                executable_path: executable,
-                fingerprint,
-            });
-    }
-    progress(*scanned_files);
-    Ok(())
-}
-
 /// Recheck a scan snapshot at the exact moment it crosses into persistence.
 /// A scan is only a preview: the game may have moved, been replaced, or had a
 /// symlink inserted before the user presses Import.
@@ -2061,42 +1756,11 @@ pub fn validate_wine_game_for_profile(
     })
 }
 
-/// Create a one-profile-only prefix beneath the host-managed root. This is
-/// deliberately a host helper: no plugin or WebView value ever contributes a
-/// prefix component.
-pub fn create_managed_prefix(
-    prefix_root: &Path,
-    profile_id: &str,
-) -> Result<PathBuf, WineRunnerError> {
-    if !valid_opaque_id(profile_id) {
-        return Err(WineRunnerError::InvalidProfile);
-    }
-    let root = managed_prefix_root(prefix_root)?;
-    let prefix = root.join(profile_id);
-    match fs::symlink_metadata(&prefix) {
-        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
-            return Err(WineRunnerError::InvalidProfile);
-        }
-        // A new profile id must never reuse an existing directory. This
-        // avoids accidentally adopting an old or externally-created prefix.
-        Ok(_) => return Err(WineRunnerError::InvalidProfile),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(_) => return Err(WineRunnerError::InvalidProfile),
-    }
-    fs::create_dir(&prefix).map_err(|_| WineRunnerError::InvalidProfile)?;
-    let canonical = fs::canonicalize(&prefix).map_err(|_| WineRunnerError::InvalidProfile)?;
-    if canonical != prefix {
-        return Err(WineRunnerError::InvalidProfile);
-    }
-    Ok(canonical)
-}
-
 /// Create the one-profile prefix beneath the host-managed root, reusing it if
-/// Orivo already created it. Unlike `create_managed_prefix`, this is safe to
-/// call repeatedly for a persistent managed profile (such as the automatic
-/// Windows-games default that Orivo provisions without a setup wizard): a
-/// concurrent symlink swap still fails closed. No plugin or WebView value ever
-/// contributes a prefix component.
+/// Orivo already created it. This is safe to call repeatedly for a persistent
+/// managed profile (such as the automatic Windows-games default that Orivo
+/// provisions without a setup wizard): a concurrent symlink swap still fails
+/// closed. No plugin or WebView value ever contributes a prefix component.
 pub fn ensure_managed_profile_prefix(
     prefix_root: &Path,
     profile_id: &str,
@@ -2541,7 +2205,6 @@ mod tests {
             prefix: root.join("prefixes/wine-profile-test"),
             game_directories: vec![games],
             graphics: WineGraphicsOptions::default(),
-            dxmt_engine_supported: None,
             macos_retina_mode_enabled: None,
             enabled: true,
             last_imported_at: None,
@@ -2562,45 +2225,6 @@ mod tests {
     }
 
     #[test]
-    fn scans_only_executables_in_granted_directories_and_pages_them() {
-        let root = temporary_directory("scan");
-        let games = root.join("Games");
-        fs::create_dir_all(games.join("Nested")).unwrap();
-        fs::write(games.join("Alpha.exe"), "binary").unwrap();
-        fs::write(games.join("Nested/Beta.EXE"), "binary").unwrap();
-        fs::write(games.join("readme.txt"), "text").unwrap();
-        let profile = profile(&root, write_staging_binary(&root), games);
-
-        let scanned = scan_wine_games(
-            &profile,
-            &AtomicBool::new(false),
-            ScanLimits::default(),
-            |_| {},
-        )
-        .unwrap();
-        assert_eq!(scanned.games.len(), 2);
-        assert!(
-            scanned
-                .games
-                .iter()
-                .all(|game| game.game_ref.starts_with("exe:"))
-        );
-        assert!(
-            scanned
-                .games
-                .iter()
-                .all(|game| game.fingerprint.starts_with("sha256:"))
-        );
-        let (first, next) = page_wine_inventory(&scanned.games, 0, 1).unwrap();
-        assert_eq!(first.len(), 1);
-        assert_eq!(next, Some(1));
-        let (second, next) = page_wine_inventory(&scanned.games, 1, 1).unwrap();
-        assert_eq!(second.len(), 1);
-        assert_eq!(next, None);
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
     fn keeps_a_path_stable_game_reference_when_executable_content_changes() {
         let root = temporary_directory("fingerprint");
         let games = root.join("Games");
@@ -2608,16 +2232,8 @@ mod tests {
         let executable = games.join("Game.exe");
         fs::write(&executable, "first build").unwrap();
         let profile = profile(&root, write_staging_binary(&root), games);
-        let initial = scan_wine_games(
-            &profile,
-            &AtomicBool::new(false),
-            ScanLimits::default(),
-            |_| {},
-        )
-        .unwrap()
-        .games
-        .pop()
-        .unwrap();
+        let initial =
+            validate_wine_game_for_profile(&profile, &executable, &AtomicBool::new(false)).unwrap();
 
         fs::write(&executable, "patched build").unwrap();
         let refreshed =
@@ -2641,16 +2257,8 @@ mod tests {
         fs::write(&executable, "inside").unwrap();
         fs::write(&outside, "outside").unwrap();
         let profile = profile(&root, write_staging_binary(&root), games);
-        let preview = scan_wine_games(
-            &profile,
-            &AtomicBool::new(false),
-            ScanLimits::default(),
-            |_| {},
-        )
-        .unwrap()
-        .games
-        .pop()
-        .unwrap();
+        let preview =
+            validate_wine_game_for_profile(&profile, &executable, &AtomicBool::new(false)).unwrap();
         fs::remove_file(&executable).unwrap();
         symlink(&outside, &executable).unwrap();
 
@@ -3005,7 +2613,7 @@ mod tests {
         symlink(&target, &symlinked_root).unwrap();
 
         assert_eq!(
-            create_managed_prefix(&symlinked_root, "wine-profile-test"),
+            ensure_managed_profile_prefix(&symlinked_root, "wine-profile-test"),
             Err(WineRunnerError::InvalidProfile)
         );
         fs::remove_dir_all(root).unwrap();
@@ -3027,56 +2635,6 @@ mod tests {
             symlink(&wine, directory.join("wineboot")).unwrap();
         }
         wine
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn whisky_detection_rejects_symlinks_non_executables_and_non_mach_o_binaries() {
-        use std::os::unix::fs::{PermissionsExt, symlink};
-
-        let root = temporary_directory("whisky-detect");
-        let valid = root.join("wine64");
-        // 64-bit little-endian Mach-O magic (`MH_MAGIC_64`).
-        fs::write(&valid, [0xcf, 0xfa, 0xed, 0xfe, 0, 0, 0, 0]).unwrap();
-        fs::set_permissions(&valid, fs::Permissions::from_mode(0o755)).unwrap();
-
-        assert_eq!(
-            detect_whisky_wine_in(std::slice::from_ref(&valid), &AtomicBool::new(false)),
-            Ok(Some(fs::canonicalize(&valid).unwrap()))
-        );
-
-        let linked = root.join("wine64-symlink");
-        symlink(&valid, &linked).unwrap();
-        assert_eq!(
-            detect_whisky_wine_in(&[linked], &AtomicBool::new(false)),
-            Ok(None)
-        );
-
-        let non_executable = root.join("wine64-noexec");
-        fs::write(&non_executable, [0xcf, 0xfa, 0xed, 0xfe, 0, 0, 0, 0]).unwrap();
-        fs::set_permissions(&non_executable, fs::Permissions::from_mode(0o644)).unwrap();
-        assert_eq!(
-            detect_whisky_wine_in(&[non_executable], &AtomicBool::new(false)),
-            Ok(None)
-        );
-
-        let script = root.join("wine64-script");
-        fs::write(&script, b"#!/bin/sh\necho wine-7.7\n").unwrap();
-        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
-        assert_eq!(
-            detect_whisky_wine_in(&[script], &AtomicBool::new(false)),
-            Ok(None)
-        );
-
-        let elf = root.join("wine64-elf");
-        fs::write(&elf, [0x7f, b'E', b'L', b'F', 0, 0, 0, 0]).unwrap();
-        fs::set_permissions(&elf, fs::Permissions::from_mode(0o755)).unwrap();
-        assert_eq!(
-            detect_whisky_wine_in(&[elf], &AtomicBool::new(false)),
-            Ok(None)
-        );
-
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(all(unix, not(feature = "app-store")))]
@@ -3309,7 +2867,6 @@ mod tests {
         game.compatibility.graphics.backend = WineGraphicsBackend::D3dMetal;
         let intent = WineLaunchIntent::whisky(&whisky_profile.id, &game.game_ref).unwrap();
 
-        assert_eq!(detect_whisky_wine(&AtomicBool::new(false)), Ok(None));
         assert_eq!(
             probe_whisky_wine(&wine, &AtomicBool::new(false)),
             Err(WineRunnerError::AppStoreRestricted)

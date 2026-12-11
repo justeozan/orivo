@@ -139,17 +139,6 @@ export async function syncPluginStoreTabs(): Promise<void> {
 }
 
 /**
- * Open the web page a plugin gave for one of its games, in the player's
- * browser. The host resolves the address from the game's id and refuses an id
- * it did not list; the WebView never holds the address. Rejects with the
- * host's message.
- */
-export async function openPluginStoreGamePage(gameId: string): Promise<void> {
-  if (!isTauriRuntime()) return;
-  await invoke("open_plugin_store_page", { gameId });
-}
-
-/**
  * Sync once the first frame is painted, then whenever the host says a plugin
  * changed. Returns the disposer.
  */

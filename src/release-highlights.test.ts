@@ -8,7 +8,7 @@ import { en, fr } from "./locales/highlights";
 import { NEXT_RELEASE, RELEASE_HIGHLIGHTS } from "./release-highlights";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
-const SCRIPT = join(ROOT, "scripts/release-highlights.mjs");
+const SCRIPT = join(ROOT, "utils/scripts/release-highlights.mjs");
 const DATA = join(ROOT, "src/release-highlights.ts");
 const LOCALE = join(ROOT, "src/locales/highlights.ts");
 

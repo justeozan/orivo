@@ -20,7 +20,7 @@ than being hidden in JSON or a command string.
   then applies the same no-path/no-shell boundary. Android's Winlator runner is
   the second adapter built that way, and hands its typed intent to another
   application instead of a process — see
-  [`docs/winlator-runner.md`](../docs/winlator-runner.md).
+  [`docs/runners/winlator-runner.md`](../docs/runners/winlator-runner.md).
 - `discover-page` is cursor-based so a large library can be imported in bounded
   jobs and resumed after cancellation.
 - UI contributions are data. Plugins cannot inject HTML/CSS/JavaScript or gain
@@ -70,7 +70,7 @@ The host validates package identity and capabilities in
 
 ## Building a runner plugin from zero
 
-`sdk/orivo-plugin-sdk` is the developer kit: a manifest validator and a host
+`plugins/orivo-plugin-sdk` is the developer kit: a manifest validator and a host
 simulator that call the same code Orivo runs (`plugin_manifest`,
 `plugin_runtime`), so nothing here can silently validate against a second,
 drifted copy of the real rules. Its own README covers each subcommand's
@@ -78,7 +78,7 @@ options; this is the shortest path from an empty directory to a runner that
 answers a simulated call.
 
 1. **Start from the template.** Copy
-   `sdk/orivo-plugin-sdk/templates/runner-plugin-starter` and rename its
+   `plugins/orivo-plugin-sdk/templates/runner-plugin-starter` and rename its
    `PLUGIN_ID`, `PLUGIN_VERSION` and `LIBRARY_GRANT` constants. It implements
    `runner-plugin` honestly — one directory grant, no misbehaviour — unlike
    `src-tauri/fixtures/runner-fixture`, which is deliberately adversarial and
@@ -95,7 +95,7 @@ answers a simulated call.
    `orivo-plugin@1`.
 4. **Validate it.**
    ```sh
-   cargo run --manifest-path sdk/orivo-plugin-sdk/Cargo.toml -- validate <your-plugin-dir>
+   cargo run --manifest-path plugins/orivo-plugin-sdk/Cargo.toml -- validate <your-plugin-dir>
    ```
    This runs `PluginManifest::validate` and, once a `signature.ed25519` file
    exists (any bytes — the SDK only speaks for the development channel),
@@ -103,8 +103,8 @@ answers a simulated call.
    direct byte comparison against the declared artifact hash.
 5. **Check the contract, then simulate a call.**
    ```sh
-   cargo run --manifest-path sdk/orivo-plugin-sdk/Cargo.toml -- check <your-plugin-dir>
-   cargo run --manifest-path sdk/orivo-plugin-sdk/Cargo.toml -- simulate <your-plugin-dir> \
+   cargo run --manifest-path plugins/orivo-plugin-sdk/Cargo.toml -- check <your-plugin-dir>
+   cargo run --manifest-path plugins/orivo-plugin-sdk/Cargo.toml -- simulate <your-plugin-dir> \
      --request discover-page --grant library=./fixtures/games
    ```
    `check` reproduces the registry's pre-install gate: the component's own
@@ -117,8 +117,8 @@ answers a simulated call.
    that includes it), declare `"extensions": ["store_tab"]`, and see what the
    Store would receive:
    ```sh
-   cargo run --manifest-path sdk/orivo-plugin-sdk/Cargo.toml -- check <your-plugin-dir>
-   cargo run --manifest-path sdk/orivo-plugin-sdk/Cargo.toml -- simulate <your-plugin-dir> \
+   cargo run --manifest-path plugins/orivo-plugin-sdk/Cargo.toml -- check <your-plugin-dir>
+   cargo run --manifest-path plugins/orivo-plugin-sdk/Cargo.toml -- simulate <your-plugin-dir> \
      --request store-tabs
    ```
    `src-tauri/fixtures/store-tab-fixture` is a complete one to read from.

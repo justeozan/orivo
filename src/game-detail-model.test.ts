@@ -17,10 +17,8 @@ import {
   type WallpaperRole,
 } from "./game-detail-page";
 import {
-  allWallpaperCandidates,
   availableMediaKinds,
   buildStatFacts,
-  canApplyMedia,
   createFallbackGameDetail,
   createFallbackWallpaperSearch,
   createInitialGameDetailState,
@@ -39,12 +37,12 @@ import {
   reduceGameDetailState,
   offerRows,
   resolvePrimaryAction,
+  shouldRenderSection,
   selectActionOffer,
   shouldOfferAboutToggle,
-  statusChips,
   toGameDetailRestoreState,
-  visibleSections,
   type GameDetailPageState,
+  type GameDetailSection,
   type GameDetailViewModel,
 } from "./game-detail-model";
 
@@ -277,11 +275,10 @@ describe("media grouping and preview", () => {
     expect(defaultMediaKind([])).toBe("wallpaper");
   });
 
-  it("treats a thumbnail click as preview only and keeps Apply gated on a change", () => {
+  it("treats a thumbnail click as preview only without changing the applied id", () => {
     let state = readyState({ media: items });
     expect(state.previewMediaId).toBe("w1");
     expect(state.appliedMediaId).toBe("w1");
-    expect(canApplyMedia(state)).toBe(false);
 
     state = reduceGameDetailState(state, {
       type: "media-previewed",
@@ -290,7 +287,6 @@ describe("media grouping and preview", () => {
     expect(state.previewMediaId).toBe("w2");
     // Nothing was persisted: the applied selection is untouched.
     expect(state.appliedMediaId).toBe("w1");
-    expect(canApplyMedia(state)).toBe(true);
     expect(heroImageUrl(state)).toBe("/media/w2.png");
   });
 
@@ -338,7 +334,6 @@ describe("media grouping and preview", () => {
     });
     expect(state.activeMediaKind).toBe("cover");
     expect(state.previewMediaId).toBe("c1");
-    expect(canApplyMedia(state)).toBe(false);
   });
 
   it("uses the video poster for the hero rather than the video stream", () => {
@@ -737,26 +732,6 @@ describe("wallpaper search state", () => {
     expect(state.wallpaperSearch.categories.cover.offset).toBe(1);
   });
 
-  it("lists every row's candidates in cover, landscape, background order", () => {
-    let state = emptyRail();
-    state = reduceGameDetailState(state, { type: "wallpaper-search-opened" });
-    expect(allWallpaperCandidates(state.wallpaperSearch)).toEqual([]);
-
-    // The three requests can answer in any order; the dialog still reads
-    // top row first.
-    state = runSearch(state, "background", ["b1"]);
-    state = runSearch(state, "landscape", ["l1", "l2"]);
-    state = runSearch(state, "cover", ["c1"]);
-    expect(
-      allWallpaperCandidates(state.wallpaperSearch).map((entry) => entry.id),
-    ).toEqual(["c1", "l1", "l2", "b1"]);
-    expect(
-      allWallpaperCandidates(state.wallpaperSearch).map(
-        (entry) => entry.category,
-      ),
-    ).toEqual(["cover", "landscape", "landscape", "background"]);
-  });
-
   it("keeps in-flight rows busy when the dialog closes, so a reopen cannot double-fire", () => {
     let state = emptyRail();
     state = reduceGameDetailState(state, { type: "wallpaper-search-opened" });
@@ -1001,13 +976,26 @@ describe("restore state", () => {
 });
 
 describe("section predicates", () => {
+  const ALL_SECTIONS: GameDetailSection[] = [
+    "gallery",
+    "about",
+    "info",
+    "features",
+    "achievements",
+    "friends",
+    "activity",
+    "related",
+  ];
+  const activeSections = (detail: GameDetailViewModel | null): GameDetailSection[] =>
+    ALL_SECTIONS.filter((section) => shouldRenderSection(detail, section));
+
   it("only lists sections that have real content", () => {
     // Game info is the one section a loaded game always fills: at the very
     // least it says where the game came from. It used to vanish for any title
     // whose provider published no developer, date, genre or platform — most of
     // a Microsoft Store or local library — and left a hole in the page.
     expect(
-      visibleSections(
+      activeSections(
         detailWith({
           about: "",
           features: [],
@@ -1022,7 +1010,7 @@ describe("section predicates", () => {
         }),
       ),
     ).toEqual(["info"]);
-    expect(visibleSections(detailWith())).toEqual([
+    expect(activeSections(detailWith())).toEqual([
       "gallery",
       "about",
       "info",
@@ -1045,14 +1033,14 @@ describe("section predicates", () => {
       },
     ];
     const storeGame = detailWith({ owned: false, activity });
-    expect(visibleSections(storeGame)).not.toContain("achievements");
-    expect(visibleSections(storeGame)).not.toContain("activity");
+    expect(activeSections(storeGame)).not.toContain("achievements");
+    expect(activeSections(storeGame)).not.toContain("activity");
     expect(buildStatFacts(storeGame, 0).map((fact) => fact.id)).not.toContain(
       "achievements",
     );
 
     const owned = detailWith({ owned: true, activity });
-    expect(visibleSections(owned)).toEqual(
+    expect(activeSections(owned)).toEqual(
       expect.arrayContaining(["achievements", "activity"]),
     );
     expect(buildStatFacts(owned, 0).map((fact) => fact.id)).toContain(
@@ -1061,12 +1049,10 @@ describe("section predicates", () => {
   });
 
   it("never renders friends or activity without real data", () => {
-    expect(visibleSections(detailWith()).includes("friends")).toBe(false);
+    expect(shouldRenderSection(detailWith(), "friends")).toBe(false);
+    expect(shouldRenderSection(detailWith({ friends: [] }), "friends")).toBe(false);
     expect(
-      visibleSections(detailWith({ friends: [] })).includes("friends"),
-    ).toBe(false);
-    expect(
-      visibleSections(
+      activeSections(
         detailWith({
           friends: [
             { id: "f1", name: "Valkyrie", avatarUrl: "", status: "Online" },
@@ -1325,77 +1311,6 @@ describe("status chips", () => {
     ...overrides,
   });
 
-  it("leaves the install chip to the button when the game is not downloaded", () => {
-    // The Install button already says this; a chip repeating it is noise.
-    expect(
-      statusChips(detailWithStatus({ installState: "not-installed" })),
-    ).toEqual([]);
-  });
-
-  it("says nothing at all when neither answer is known", () => {
-    expect(statusChips(detailWithStatus({}))).toEqual([]);
-    expect(statusChips(null)).toEqual([]);
-  });
-
-  it("names the two Mac answers apart, and never invents the third", () => {
-    expect(
-      statusChips(detailWithStatus({ macCompatibility: "native" }))[0].label,
-    ).toBe("Mac native");
-    expect(
-      statusChips(detailWithStatus({ macCompatibility: "not-native" }))[0].label,
-    ).toBe("Windows only");
-    expect(
-      statusChips(detailWithStatus({ macCompatibility: "unknown" })),
-    ).toEqual([]);
-  });
-
-  it("judges fit against a Windows host from the store's matrix", () => {
-    const native = statusChips(
-      detailWithStatus({
-        hostPlatform: "windows",
-        supportedPlatforms: ["windows", "macos"],
-      }),
-    );
-    expect(native.map((chip) => chip.label)).toEqual(["Windows native"]);
-
-    const blocked = statusChips(
-      detailWithStatus({
-        hostPlatform: "windows",
-        supportedPlatforms: ["macos"],
-      }),
-    );
-    expect(blocked).toEqual([
-      { id: "mac", label: "macOS only", icon: "check", tone: "warn" },
-    ]);
-  });
-
-  it("stays silent on a Windows host the store never published a matrix for", () => {
-    expect(
-      statusChips(
-        detailWithStatus({ hostPlatform: "windows", supportedPlatforms: [] }),
-      ),
-    ).toEqual([]);
-  });
-
-  it("names every platform a Linux host cannot use, not just Windows", () => {
-    const chips = statusChips(
-      detailWithStatus({
-        hostPlatform: "linux",
-        supportedPlatforms: ["windows", "macos"],
-      }),
-    );
-    expect(chips[0].label).toBe("Windows / macOS only");
-    expect(chips[0].tone).toBe("warn");
-  });
-
-  it("leaves a running download to the button's own progress bar", () => {
-    expect(
-      statusChips(
-        detailWithStatus({ installState: "installing", installPercent: 12 }),
-      ),
-    ).toEqual([]);
-  });
-
   it("turns the primary action into the download bar while Epic transfers", () => {
     const detail = {
       ...detailWithStatus({ installState: "installing", installPercent: 12 }),
@@ -1456,17 +1371,6 @@ describe("status chips", () => {
     expect(action.label).toBe("macOS only");
     expect(action.disabled).toBe(true);
     expect(action.intent).toBe("none");
-  });
-
-  it("shows both facts together once both are known", () => {
-    const chips = statusChips(
-      detailWithStatus({
-        installState: "installed",
-        macCompatibility: "native",
-      }),
-    );
-
-    expect(chips.map((chip) => chip.label)).toEqual(["Installed", "Mac native"]);
   });
 });
 

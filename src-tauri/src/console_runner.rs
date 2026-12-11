@@ -24,7 +24,7 @@
 //! Winlator needs and the same refusals.
 //!
 //! Which emulators these are, what each one exposes, and what was read to
-//! establish it, is recorded in `docs/console-emulators.md`.
+//! establish it, is recorded in `docs/runners/console-emulators.md`.
 
 use crate::catalog::{
     ConsoleEmulator, ConsoleEmulatorProfile, ConsoleRomInventoryEntry, ConsoleSystem,
@@ -1442,7 +1442,7 @@ impl PreparedConsoleLaunch {
         // emulator opens it — and everything beside it — when it gets round to
         // starting, which for a cold RetroArch is seconds later. Nothing Orivo
         // can do from this side covers that; what it can do is not leave a gap it
-        // opened itself. `docs/console-emulators.md` says so, and says what else
+        // opened itself. `docs/runners/console-emulators.md` says so, and says what else
         // those cores read out of a ROM's own folder.
         refuse_sidecar_patch(&launch_surface(self.emulator), source, &self.rom_path)?;
         self.send()

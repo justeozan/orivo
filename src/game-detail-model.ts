@@ -137,15 +137,6 @@ function updateWallpaperCategory(
   return { ...search, categories: { ...search.categories, [category]: row } };
 }
 
-/** Every candidate the dialog currently holds, in row order. */
-export function allWallpaperCandidates(
-  search: WallpaperSearchState,
-): WallpaperCandidateView[] {
-  return WALLPAPER_CATEGORIES.flatMap(
-    (category) => search.categories[category].candidates,
-  );
-}
-
 export type GameDetailViewModel = GameDetailView & GameDetailSocialExtras;
 
 export interface GameDetailPageState {
@@ -860,16 +851,6 @@ export function previewedMedia(
   return findMedia(state.media, state.previewMediaId);
 }
 
-/** `Apply` only makes sense when the preview differs from what is persisted. */
-export function canApplyMedia(state: GameDetailPageState): boolean {
-  if (state.mediaBusy || !state.previewMediaId) return false;
-  return state.previewMediaId !== state.appliedMediaId;
-}
-
-export function canExportMedia(state: GameDetailPageState): boolean {
-  return !state.mediaBusy && previewedMedia(state) !== null;
-}
-
 /** The image the hero should paint: previewed wallpaper first, then fallbacks. */
 export function heroImageUrl(state: GameDetailPageState): string {
   const preview = previewedMedia(state);
@@ -1345,14 +1326,6 @@ export function shouldRenderSection(
   );
 }
 
-export function visibleSections(
-  detail: GameDetailViewModel | null,
-): GameDetailSection[] {
-  return SECTION_PREDICATES.filter(([, predicate]) => predicate(detail)).map(
-    ([id]) => id,
-  );
-}
-
 export function shouldOfferAboutToggle(about: string): boolean {
   return (
     about.trim().length > ABOUT_CLAMP_THRESHOLD ||
@@ -1433,94 +1406,6 @@ export function formatAchievementProgress(
   };
 }
 
-/**
- * The hero's status chips: whether the game is on this machine, and whether it
- * ships a build for *this* machine's OS. Both are stated outright rather than
- * implied by the Play button, because "owned but not downloaded" and "runs
- * here" are the two things a player most needs to know before clicking.
- *
- * A chip is omitted only when the answer is genuinely unknown. Saying nothing
- * is honest; guessing is not.
- */
-export interface GameStatusChip {
-  id: "install" | "mac";
-  label: string;
-  icon: IconName;
-  tone: "ready" | "warn";
-}
-
-export function statusChips(
-  detail: GameDetailView | null,
-): GameStatusChip[] {
-  if (!detail) return [];
-  const chips: GameStatusChip[] = [];
-
-  // Only "installed" earns a chip. "Not installed" and "downloading" are
-  // already what the primary action says — the first as its Install label, the
-  // second as the bar filling behind it — and a second place to read the same
-  // thing is noise, not emphasis.
-  if (detail.installState === "installed") {
-    chips.push({ id: "install", label: t("detail.chip.installed"), icon: "check", tone: "ready" });
-  }
-
-  const host = detail.hostPlatform;
-  const isDesktopHost =
-    host === "windows" || host === "macos" || host === "linux";
-  const platforms = desktopPlatformsOf(detail.supportedPlatforms);
-
-  if (isDesktopHost && platforms.length > 0) {
-    // The store published a matrix: answer against this machine directly.
-    if (platforms.includes(host)) {
-      chips.push({
-        id: "mac",
-        label: t("detail.platform.native", { platform: HOST_NAMES[host] }),
-        icon: "check",
-        tone: "ready",
-      });
-    } else {
-      chips.push({
-        id: "mac",
-        label: t("detail.platform.only", {
-          platforms: platforms.map((platform) => HOST_NAMES[platform]).join(" / "),
-        }),
-        icon: platforms.includes("windows") ? "windows" : "check",
-        tone: "warn",
-      });
-    }
-    return chips;
-  }
-
-  // No matrix: only the macOS answer can still speak, and it never travels —
-  // a Windows or Linux host stays silent rather than inherit a judgement
-  // about a different OS. An unknown host keeps the legacy answer, which is
-  // the only fact a record without a host ever carried.
-  if (host === "windows" || host === "linux") return chips;
-  switch (detail.macCompatibility) {
-    case "native":
-      chips.push({
-        id: "mac",
-        label: t("detail.chip.macNative"),
-        icon: "check",
-        tone: "ready",
-      });
-      break;
-    case "not-native":
-      // Named for what it means to the player on this machine, not for what
-      // Epic's entitlement list happens to be missing.
-      chips.push({
-        id: "mac",
-        label: t("detail.platform.only", { platforms: HOST_NAMES.windows }),
-        icon: "windows",
-        tone: "warn",
-      });
-      break;
-    case "unknown":
-      break;
-  }
-
-  return chips;
-}
-
 export function platformLabels(detail: GameDetailView | null): string[] {
   if (!detail) return [];
   const names: Record<GameSummary["supportedPlatforms"][number], string> = {
@@ -1531,38 +1416,6 @@ export function platformLabels(detail: GameDetailView | null): string[] {
     android: "Android",
   };
   return detail.supportedPlatforms.map((platform) => names[platform]);
-}
-
-/**
- * The dot-separated metadata row directly under the title, matching the design
- * reference: studio · year · ★ rating · 👍 review score.
- */
-export function buildMetaFacts(
-  detail: GameDetailViewModel | null,
-): GameDetailFact[] {
-  if (!detail) return [];
-  const facts: GameDetailFact[] = [];
-  if (detail.developer)
-    facts.push({ id: "developer", icon: null, text: detail.developer });
-  const year = releaseYear(detail.releaseDate);
-  if (year) facts.push({ id: "year", icon: "clock", text: year });
-  if (typeof detail.rating === "number" && detail.rating > 0) {
-    facts.push({
-      id: "rating",
-      icon: "star",
-      text: detail.rating.toFixed(1),
-      tone: "accent",
-    });
-  }
-  if (typeof detail.reviewPercent === "number" && detail.reviewPercent > 0) {
-    facts.push({
-      id: "review",
-      icon: "thumbs-up",
-      text: `${Math.round(detail.reviewPercent)}%`,
-      tone: "accent",
-    });
-  }
-  return facts;
 }
 
 /** Maps a feature label to the outline glyph shown beside it in the reference. */

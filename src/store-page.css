@@ -30,7 +30,6 @@
 
   /* Ink, and the one recipe of glass the page uses. */
   --ink: #ffffff;
-  --ink-2: rgba(255, 255, 255, 0.82);
   --ink-3: rgba(255, 255, 255, 0.62);
   --glass: rgba(8, 10, 16, 0.6);
   --glass-line: rgba(255, 255, 255, 0.12);

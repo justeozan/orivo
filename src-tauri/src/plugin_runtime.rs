@@ -428,12 +428,10 @@ impl PluginJournal {
         }
     }
 
-    #[allow(dead_code)]
     pub fn entries(&self) -> Vec<JournalEntry> {
         Self::snapshot(&self.decisions)
     }
 
-    #[allow(dead_code)]
     pub fn plugin_messages(&self) -> Vec<JournalEntry> {
         Self::snapshot(&self.messages)
     }
@@ -1021,7 +1019,6 @@ pub struct DirectoryIdentity {
     file_id: u128,
 }
 
-#[allow(dead_code)]
 impl DirectoryIdentity {
     /// Rebuilds what grant storage kept. Deliberately not `Default`: an identity
     /// nobody recorded is [`None`], not zero.
@@ -1043,16 +1040,9 @@ impl DirectoryIdentity {
     /// that is the safe direction: a comparison is only ever used to *refuse*, so
     /// the two disagreeing costs a grant that has to be re-approved rather than a
     /// folder that should not have been accepted.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub fn wide(volume: u64, file_id: u128) -> Self {
         Self { volume, file_id }
-    }
-
-    pub fn volume(&self) -> u64 {
-        self.volume
-    }
-
-    pub fn file_id(&self) -> u128 {
-        self.file_id
     }
 
     /// Asked of the handle, on both platforms: a device and an inode on Unix, a
@@ -1370,7 +1360,6 @@ impl PluginGrants {
     /// resolved for it. A grant naming an id that is not in the map is refused:
     /// a persisted grant that outlived its folder must not silently widen to
     /// another one.
-    #[allow(dead_code)]
     pub fn resolve(
         manifest: &ValidatedPluginManifest,
         grants: &[CapabilityGrant],
@@ -1402,7 +1391,6 @@ impl PluginGrants {
     ///
     /// The identity follows the folder, not the path, so a library the user moved
     /// still resolves at its new location.
-    #[allow(dead_code)]
     pub fn resolve_pinned(
         manifest: &ValidatedPluginManifest,
         grants: &[CapabilityGrant],
@@ -2522,7 +2510,6 @@ pub struct PluginLaunchIntent {
     mode: PluginLaunchMode,
 }
 
-#[allow(dead_code)]
 impl PluginLaunchIntent {
     pub fn runner_id(&self) -> &str {
         &self.runner_id
@@ -2584,7 +2571,6 @@ pub struct PluginStorePrice {
 /// the arguments the host will check the answer against, so validation cannot
 /// drift from the call.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[allow(dead_code)]
 pub enum PluginRequest {
     Identity,
     HealthCheck,
@@ -2688,13 +2674,6 @@ impl std::fmt::Debug for PreparedComponent {
             .debug_struct("PreparedComponent")
             .field("sha256", &self.sha256)
             .finish_non_exhaustive()
-    }
-}
-
-impl PreparedComponent {
-    #[allow(dead_code)]
-    pub fn sha256(&self) -> &str {
-        &self.sha256
     }
 }
 
@@ -2844,7 +2823,6 @@ impl PluginRuntime {
             .ok_or(PluginRuntimeError::EngineUnavailable)
     }
 
-    #[allow(dead_code)]
     /// Bytes currently held against the global ceiling. A leak here is
     /// invisible from the outside until the ceiling stops working, so a test
     /// reads it directly.
@@ -2853,12 +2831,10 @@ impl PluginRuntime {
         self.inner.budget.committed.load(Ordering::Acquire)
     }
 
-    #[allow(dead_code)]
     pub fn journal(&self) -> &Arc<PluginJournal> {
         &self.inner.journal
     }
 
-    #[allow(dead_code)]
     pub fn limits(&self) -> PluginLimits {
         self.inner.limits
     }
@@ -7329,7 +7305,7 @@ mod tests {
     // -----------------------------------------------------------------------
     // The adversarial suite: permission, timeout, trap, cancellation, resumption
     //
-    // Step 1.4 of docs/plugin-system-plan.md asks for the import and the launch
+    // Step 1.4 of docs/plugins/plugin-system-plan.md asks for the import and the launch
     // behind one contract "with tests of refused permission, timeout, trap,
     // cancellation and resumption", and several of the plan's exit tests live
     // here too. Everything below is driven by the reference component actually

@@ -41,7 +41,7 @@ function resolveKeyFile(argv) {
 const keyFile = resolveKeyFile(process.argv.slice(2));
 if (!existsSync(DOCUMENT_FILE)) fail(`missing ${DOCUMENT_FILE}`);
 if (!existsSync(keyFile)) {
-  fail(`no signing key at ${keyFile}`, ["copy Orivo's release key there (see docs/plugin-registry.md)"]);
+  fail(`no signing key at ${keyFile}`, ["copy Orivo's release key there (see docs/plugins/plugin-registry.md)"]);
 }
 
 const privateKey = createPrivateKey(readFileSync(keyFile));
