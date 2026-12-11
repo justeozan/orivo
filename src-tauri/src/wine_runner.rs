@@ -406,14 +406,17 @@ fn default_wine_staging_locations() -> Vec<PathBuf> {
     .collect()
 }
 
-/// Relative location where Whisky installs its Wine + D3DMetal runtime under
-/// the user's Library folder. Orivo never bundles, downloads, or redistributes
-/// Whisky or Apple's Game Porting Toolkit; it only detects a runtime the user
-/// already installed.
-const WHISKY_WINE_RELATIVE_PATH: &str =
-    "Library/Application Support/com.isaacmarovitz.Whisky/Libraries/Wine/bin/wine64";
+/// Relative locations where Whisky installs its Wine + D3DMetal runtime under
+/// the user's Library folder (both Frank's maintained Whisky fork and the
+/// original `com.isaacmarovitz.Whisky` bundle). Orivo never bundles, downloads,
+/// or redistributes Whisky or Apple's Game Porting Toolkit; it only detects a
+/// runtime the user already installed.
+const WHISKY_WINE_RELATIVE_PATHS: &[&str] = &[
+    "Library/Application Support/com.franke.Whisky/Libraries/Wine/bin/wine64",
+    "Library/Application Support/com.isaacmarovitz.Whisky/Libraries/Wine/bin/wine64",
+];
 
-/// Probe the fixed conventional macOS location of a user-installed Whisky Wine
+/// Probe the fixed conventional macOS locations of a user-installed Whisky Wine
 /// binary without executing it. Never inspects `$PATH`, `~/.wine`, or any
 /// inherited `WINEPREFIX`, and is disabled in the Mac App Store edition.
 pub fn detect_whisky_wine(cancelled: &AtomicBool) -> Result<Option<PathBuf>, WineRunnerError> {
@@ -431,7 +434,10 @@ fn default_whisky_wine_locations() -> Vec<PathBuf> {
     if !home.is_absolute() {
         return Vec::new();
     }
-    vec![home.join(WHISKY_WINE_RELATIVE_PATH)]
+    WHISKY_WINE_RELATIVE_PATHS
+        .iter()
+        .map(|relative| home.join(relative))
+        .collect()
 }
 
 fn detect_whisky_wine_in(
@@ -453,17 +459,42 @@ fn whisky_probe_error(error: WineRunnerError) -> WineRunnerError {
     }
 }
 
-fn validate_whisky_wine_candidate(
+pub(crate) fn validate_whisky_wine_candidate(
     candidate: &Path,
     require_mach_o: bool,
 ) -> Result<PathBuf, WineRunnerError> {
-    // Reject leaf symlinks before canonicalising so a planted link in Whisky's
-    // Libraries folder cannot redirect execution to an arbitrary binary.
     let link_metadata = fs::symlink_metadata(candidate).map_err(wine_probe_path_error)?;
-    if link_metadata.file_type().is_symlink() || !link_metadata.is_file() {
+    let canonical = if link_metadata.file_type().is_symlink() {
+        // Wine 10+/11 WoW64 layouts (including Frank's Whisky) ship
+        // `Wine/bin/wine64` as a relative symlink to
+        // `../lib/wine/x86_64-unix/wine`. Allow only a relative leaf symlink
+        // inside a `bin/` directory whose canonical target stays within the
+        // enclosing Wine root so a planted link cannot redirect execution
+        // outside Whisky's runtime tree.
+        let link_target = fs::read_link(candidate).map_err(wine_probe_path_error)?;
+        if link_target.is_absolute() {
+            return Err(WineRunnerError::InvalidWine);
+        }
+        let Some(bin_dir) = candidate.parent() else {
+            return Err(WineRunnerError::InvalidWine);
+        };
+        if bin_dir.file_name() != Some(std::ffi::OsStr::new("bin")) {
+            return Err(WineRunnerError::InvalidWine);
+        }
+        let Some(wine_root) = bin_dir.parent() else {
+            return Err(WineRunnerError::InvalidWine);
+        };
+        let canonical_root = fs::canonicalize(wine_root).map_err(wine_probe_path_error)?;
+        let canonical = fs::canonicalize(candidate).map_err(wine_probe_path_error)?;
+        if !canonical.starts_with(&canonical_root) {
+            return Err(WineRunnerError::InvalidWine);
+        }
+        canonical
+    } else if link_metadata.is_file() {
+        fs::canonicalize(candidate).map_err(wine_probe_path_error)?
+    } else {
         return Err(WineRunnerError::InvalidWine);
-    }
-    let canonical = fs::canonicalize(candidate).map_err(wine_probe_path_error)?;
+    };
     let metadata = fs::symlink_metadata(&canonical).map_err(wine_probe_path_error)?;
     if metadata.file_type().is_symlink() || !metadata.is_file() || !is_executable(&canonical) {
         return Err(WineRunnerError::InvalidWine);
@@ -2786,6 +2817,38 @@ mod tests {
         symlink(&valid, &linked).unwrap();
         assert_eq!(
             detect_whisky_wine_in(&[linked], &AtomicBool::new(false)),
+            Ok(None)
+        );
+
+        // Wine 10+/11 WoW64 Whisky layout: `Wine/bin/wine64 -> ../lib/wine/x86_64-unix/wine`.
+        let wine_root = root.join("Wine");
+        let bin_dir = wine_root.join("bin");
+        let unix_dir = wine_root.join("lib/wine/x86_64-unix");
+        fs::create_dir_all(&bin_dir).unwrap();
+        fs::create_dir_all(&unix_dir).unwrap();
+        let wow64_target = unix_dir.join("wine");
+        fs::write(&wow64_target, [0xcf, 0xfa, 0xed, 0xfe, 0, 0, 0, 0]).unwrap();
+        fs::set_permissions(&wow64_target, fs::Permissions::from_mode(0o755)).unwrap();
+        let wow64_link = bin_dir.join("wine64");
+        symlink("../lib/wine/x86_64-unix/wine", &wow64_link).unwrap();
+        assert_eq!(
+            detect_whisky_wine_in(&[wow64_link], &AtomicBool::new(false)),
+            Ok(Some(fs::canonicalize(&wow64_target).unwrap()))
+        );
+
+        // A relative symlink inside `bin/` that escapes `Wine/` is still rejected.
+        let escape_link = bin_dir.join("wine64-escape");
+        symlink("../../wine64", &escape_link).unwrap();
+        assert_eq!(
+            detect_whisky_wine_in(&[escape_link], &AtomicBool::new(false)),
+            Ok(None)
+        );
+
+        // An absolute symlink inside `bin/` is still rejected.
+        let abs_link = bin_dir.join("wine64-abs");
+        symlink(&wow64_target, &abs_link).unwrap();
+        assert_eq!(
+            detect_whisky_wine_in(&[abs_link], &AtomicBool::new(false)),
             Ok(None)
         );
 
