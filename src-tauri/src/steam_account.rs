@@ -5,14 +5,17 @@
 //! credential in the operating-system keychain; the frontend can learn the
 //! connection state and library counts, never a token, cookie, or API key.
 
-use crate::sources;
+use crate::{sources, steam_qr};
 use futures_util::{StreamExt, stream};
 use keyring::{Entry, Error as KeyringError};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     fmt,
-    sync::{Mutex, OnceLock},
+    sync::{
+        Mutex, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -40,6 +43,10 @@ const CONNECTION_KEY: &str = "steam";
 /// The keychain is opened at most once per run: a status check followed by a
 /// sync would otherwise prompt twice.
 static CREDENTIAL_CACHE: OnceLock<Mutex<Option<StoredSteamCredential>>> = OnceLock::new();
+/// Whether the credential currently in `CREDENTIAL_CACHE` is also backed by the
+/// OS keychain. Staying `false` after a cancelled keychain prompt avoids
+/// nagging the user again on background token renewal or disconnect.
+static KEYCHAIN_PERSISTED: AtomicBool = AtomicBool::new(false);
 
 fn credential_cache() -> &'static Mutex<Option<StoredSteamCredential>> {
     CREDENTIAL_CACHE.get_or_init(|| Mutex::new(None))
@@ -111,11 +118,25 @@ pub struct SteamAccountStatus {
 #[serde(rename_all = "camelCase")]
 pub struct SteamAccountConnectedEvent {
     pub steam_id: String,
+    pub method: String,
+    pub persisted_in_keychain: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedSteamLogin {
+    pub steam_id: String,
+    pub persisted_in_keychain: bool,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(tag = "method", rename_all = "snake_case")]
 enum StoredSteamCredential {
+    Client {
+        steam_id: String,
+        account_name: String,
+        refresh_token: String,
+        access_token: String,
+    },
     Web {
         steam_id: String,
         access_token: String,
@@ -129,12 +150,15 @@ enum StoredSteamCredential {
 impl StoredSteamCredential {
     fn steam_id(&self) -> &str {
         match self {
-            Self::Web { steam_id, .. } | Self::ApiKey { steam_id, .. } => steam_id,
+            Self::Client { steam_id, .. }
+            | Self::Web { steam_id, .. }
+            | Self::ApiKey { steam_id, .. } => steam_id,
         }
     }
 
     fn method(&self) -> &'static str {
         match self {
+            Self::Client { .. } => "qr",
             Self::Web { .. } => "web",
             Self::ApiKey { .. } => "api_key",
         }
@@ -381,13 +405,18 @@ fn cached_credential() -> Option<StoredSteamCredential> {
 }
 
 fn remember_connection(credential: &StoredSteamCredential) {
-    if let Ok(mut cache) = credential_cache().lock() {
-        *cache = Some(credential.clone());
-    }
+    cache_credential_in_memory(credential);
+    KEYCHAIN_PERSISTED.store(true, Ordering::Release);
     sources::remember_named_connection(
         CONNECTION_KEY,
         &format!("{}\u{1}{}", credential.steam_id(), credential.method()),
     );
+}
+
+fn cache_credential_in_memory(credential: &StoredSteamCredential) {
+    if let Ok(mut cache) = credential_cache().lock() {
+        *cache = Some(credential.clone());
+    }
 }
 
 /// Parse the JSON returned by Tauri's `eval_with_callback`. Depending on the
@@ -433,13 +462,68 @@ pub fn web_login_from_relay_url(url: &reqwest::Url) -> Option<(String, String)> 
     Some((steam_id, access_token))
 }
 
-pub fn save_web_login(steam_id: String, access_token: String) -> Result<(), SteamAccountError> {
+pub fn save_web_login(
+    steam_id: String,
+    access_token: String,
+) -> Result<SavedSteamLogin, SteamAccountError> {
     let steam_id = validate_steam_id(&steam_id)?;
     let access_token = validate_web_token(&access_token)?;
-    save_credential(StoredSteamCredential::Web {
-        steam_id,
-        access_token,
-    })
+    Ok(save_credential_with_fallback(
+        StoredSteamCredential::Web {
+            steam_id,
+            access_token,
+        },
+        save_credential,
+    ))
+}
+
+pub fn save_client_login(
+    steam_id: String,
+    account_name: String,
+    refresh_token: String,
+    access_token: String,
+) -> Result<SavedSteamLogin, SteamAccountError> {
+    let steam_id = validate_steam_id(&steam_id)?;
+    let account_name = validate_account_name(&account_name)?;
+    let refresh_token = validate_web_token(&refresh_token)?;
+    let access_token = validate_web_token(&access_token)?;
+    Ok(save_credential_with_fallback(
+        StoredSteamCredential::Client {
+            steam_id,
+            account_name,
+            refresh_token,
+            access_token,
+        },
+        save_credential,
+    ))
+}
+
+/// Persist the credential to the OS keychain when permitted, and fall back to
+/// an in-memory session when the user cancels or denies the keychain prompt so
+/// the sign-in and immediate library sync still succeed without blocking.
+fn save_credential_with_fallback<F>(
+    credential: StoredSteamCredential,
+    persist: F,
+) -> SavedSteamLogin
+where
+    F: FnOnce(StoredSteamCredential) -> Result<(), SteamAccountError>,
+{
+    let steam_id = credential.steam_id().to_string();
+    match persist(credential.clone()) {
+        Ok(()) => SavedSteamLogin {
+            steam_id,
+            persisted_in_keychain: true,
+        },
+        Err(error) => {
+            eprintln!("Steam keychain save skipped; keeping session in memory only: {error}");
+            KEYCHAIN_PERSISTED.store(false, Ordering::Release);
+            cache_credential_in_memory(&credential);
+            SavedSteamLogin {
+                steam_id,
+                persisted_in_keychain: false,
+            }
+        }
+    }
 }
 
 /// Check a supplied API key with Steam before it replaces an existing secure
@@ -452,7 +536,7 @@ pub async fn connect_api_key(
     let credential = api_key_credential(steam_id, api_key)?;
     fetch_owned_games_for_credential(&credential).await?;
     let steam_id = credential.steam_id().to_string();
-    save_credential(credential)?;
+    let _ = save_credential_with_fallback(credential, save_credential);
     Ok(resolve_persona_name(SteamAccountStatus {
         connected: true,
         steam_id,
@@ -465,10 +549,15 @@ pub async fn connect_api_key(
 pub fn disconnect() -> Result<(), SteamAccountError> {
     // Forget first, so a keychain that will not open cannot leave Steam stuck
     // reading as connected with no way back.
+    let had_keychain_record = KEYCHAIN_PERSISTED.swap(false, Ordering::AcqRel)
+        || sources::remembered_named_connection(CONNECTION_KEY).is_some();
     if let Ok(mut cache) = credential_cache().lock() {
         *cache = None;
     }
     sources::forget_named_connection(CONNECTION_KEY);
+    if !had_keychain_record {
+        return Ok(());
+    }
     let entry = credential_entry(KEYRING_SERVICE)?;
     match entry.delete_credential() {
         Ok(()) | Err(KeyringError::NoEntry) => Ok(()),
@@ -478,7 +567,35 @@ pub fn disconnect() -> Result<(), SteamAccountError> {
 
 pub async fn fetch_owned_games() -> Result<Vec<OwnedSteamGame>, SteamAccountError> {
     let credential = load_credential()?.ok_or(SteamAccountError::NotConnected)?;
-    fetch_owned_games_for_credential(&credential).await
+    match fetch_owned_games_for_credential(&credential).await {
+        Ok(games) => Ok(games),
+        Err(SteamAccountError::SessionExpired) => {
+            let StoredSteamCredential::Client {
+                steam_id,
+                account_name,
+                refresh_token,
+                ..
+            } = credential
+            else {
+                return Err(SteamAccountError::SessionExpired);
+            };
+            // Client QR sessions hold a long-lived refresh token: renew the
+            // short-lived Web access token quietly without prompting again.
+            let access_token = steam_qr::generate_access_token(&refresh_token, &steam_id).await?;
+            let renewed = StoredSteamCredential::Client {
+                steam_id,
+                account_name,
+                refresh_token,
+                access_token,
+            };
+            cache_credential_in_memory(&renewed);
+            if KEYCHAIN_PERSISTED.load(Ordering::Acquire) {
+                let _ = save_credential(renewed.clone());
+            }
+            fetch_owned_games_for_credential(&renewed).await
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// Fetch Store metadata with a small concurrency limit so a larger library
@@ -542,7 +659,8 @@ async fn fetch_owned_games_for_credential(
             ("language", "english".into()),
         ];
         match &credential {
-            StoredSteamCredential::Web { access_token, .. } => {
+            StoredSteamCredential::Client { access_token, .. }
+            | StoredSteamCredential::Web { access_token, .. } => {
                 parameters.push(("access_token", access_token.clone()));
             }
             StoredSteamCredential::ApiKey { api_key, .. } => {
@@ -579,7 +697,9 @@ async fn fetch_owned_games_for_credential(
             || response.status() == reqwest::StatusCode::FORBIDDEN
         {
             return Err(match credential {
-                StoredSteamCredential::Web { .. } => SteamAccountError::SessionExpired,
+                StoredSteamCredential::Client { .. } | StoredSteamCredential::Web { .. } => {
+                    SteamAccountError::SessionExpired
+                }
                 StoredSteamCredential::ApiKey { .. } => SteamAccountError::InvalidCredential,
             });
         }
@@ -839,6 +959,17 @@ fn validate_web_token(value: &str) -> Result<String, SteamAccountError> {
     Ok(value.to_string())
 }
 
+fn validate_account_name(value: &str) -> Result<String, SteamAccountError> {
+    let value = value.trim();
+    if value.is_empty()
+        || value.len() > 128
+        || value.bytes().any(|byte| byte.is_ascii_control())
+    {
+        return Err(SteamAccountError::InvalidCredential);
+    }
+    Ok(value.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -897,6 +1028,43 @@ mod tests {
         let recovered = legacy_credential_or_disconnected(Err(SteamAccountError::Keychain))
             .expect("an inaccessible legacy item should be recoverable by reconnecting");
         assert!(recovered.is_none());
+    }
+
+    #[test]
+    fn client_qr_credential_round_trips_and_reports_qr_method() {
+        let cred = StoredSteamCredential::Client {
+            steam_id: "76561199620100869".into(),
+            account_name: "sizo_ho".into(),
+            refresh_token: "hdr.payload.sig".into(),
+            access_token: "hdr.access.sig".into(),
+        };
+        assert_eq!(cred.method(), "qr");
+        assert_eq!(cred.steam_id(), "76561199620100869");
+        let encoded = serde_json::to_string(&cred).unwrap();
+        let decoded = serde_json::from_str::<StoredSteamCredential>(&encoded).unwrap();
+        assert_eq!(decoded.method(), "qr");
+        assert_eq!(decoded.steam_id(), "76561199620100869");
+    }
+
+    #[test]
+    fn cancelled_keychain_save_falls_back_to_in_memory_session() {
+        let cred = StoredSteamCredential::Client {
+            steam_id: "76561199620100869".into(),
+            account_name: "sizo_ho".into(),
+            refresh_token: "refresh-token".into(),
+            access_token: "access-token".into(),
+        };
+        let saved = save_credential_with_fallback(cred, |_| Err(SteamAccountError::Keychain));
+        assert_eq!(saved.steam_id, "76561199620100869");
+        assert!(!saved.persisted_in_keychain);
+        assert_eq!(
+            cached_credential().map(|c| c.steam_id().to_string()),
+            Some("76561199620100869".into())
+        );
+        // Clean up global cache so parallel tests stay isolated.
+        if let Ok(mut cache) = credential_cache().lock() {
+            *cache = None;
+        }
     }
 
     #[test]

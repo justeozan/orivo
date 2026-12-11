@@ -75,6 +75,7 @@ mod source_ubisoft;
 mod sources;
 mod steam;
 mod steam_account;
+mod steam_qr;
 mod store;
 mod store_choices;
 mod store_media;
@@ -171,6 +172,7 @@ const STEAM_EXPLORE_URL: &str = "https://store.steampowered.com/explore/";
 const STEAM_ACCOUNT_CONNECTED_EVENT: &str = "steam-account-authenticated";
 const STEAM_ACCOUNT_LOGIN_CANCELLED_EVENT: &str = "steam-account-login-cancelled";
 const STEAM_ACCOUNT_LOGIN_FAILED_EVENT: &str = "steam-account-login-failed";
+const STEAM_QR_CHALLENGE_EVENT: &str = "steam-qr-challenge";
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 const STEAM_ACCOUNT_LOGIN_PENDING_EVENT: &str = "steam-account-login-pending";
 const SOURCE_ACCOUNT_CONNECTED_EVENT: &str = "source-account-authenticated";
@@ -321,6 +323,8 @@ struct AppState {
     /// The active dedicated Steam sign-in window. It only tracks whether the
     /// one-time token extraction was consumed; no credential is held here.
     steam_auth_settled: Mutex<Option<Arc<AtomicBool>>>,
+    /// Cancellation flag for an active native Steam QR sign-in poll loop.
+    steam_qr_cancel: Mutex<Option<Arc<AtomicBool>>>,
     /// One in-flight sign-in per connected store, keyed by the credential
     /// namespace its window belongs to. It holds the outcome slot the command
     /// awaits, never a provider secret.
@@ -613,6 +617,7 @@ impl AppState {
             catalog: Arc::new(RwLock::new(catalog)),
             catalog_mutation: Arc::new(Mutex::new(())),
             steam_auth_settled: Mutex::new(None),
+            steam_qr_cancel: Mutex::new(None),
             source_logins: Mutex::new(BTreeMap::new()),
             winlator_adoption: Arc::new(WinlatorAdoption::default()),
             wine_auto_apply: Arc::new(WineAutoApply::default()),
@@ -1066,6 +1071,8 @@ pub fn run() {
             set_game_hidden,
             set_home_image,
             get_steam_account_status,
+            begin_steam_qr_login,
+            cancel_steam_qr_login,
             begin_steam_web_login,
             complete_steam_web_login,
             cancel_steam_web_login,
@@ -5254,6 +5261,166 @@ async fn get_steam_account_status() -> Result<steam_account::SteamAccountStatus,
     Ok(steam_account::resolve_persona_name(status).await)
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SteamQrChallengePayload {
+    challenge_url: String,
+}
+
+fn cancel_active_steam_qr_poll(state: &AppState) -> bool {
+    let Ok(mut guard) = state.steam_qr_cancel.lock() else {
+        return false;
+    };
+    if let Some(flag) = guard.take() {
+        flag.store(true, Ordering::Release);
+        true
+    } else {
+        false
+    }
+}
+
+/// Start a native Steam QR sign-in using Valve's `IAuthenticationService`.
+/// Returns the public challenge URL (`https://s.team/q/...`) so the frontend
+/// can render the QR directly without opening a browser window, then polls in
+/// the background until approval, expiry, or cancellation.
+#[tauri::command]
+async fn begin_steam_qr_login(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<SteamQrChallengePayload, String> {
+    let _ = cancel_active_steam_qr_poll(&state);
+    if let Some(window) = app.get_webview_window(STEAM_AUTH_WINDOW_LABEL) {
+        close_login_window(&window);
+    }
+
+    let mut session = steam_qr::begin_qr_auth()
+        .await
+        .map_err(|error| error.to_string())?;
+    let initial_url = session.challenge_url.clone();
+
+    let cancel = Arc::new(AtomicBool::new(false));
+    {
+        let mut guard = state
+            .steam_qr_cancel
+            .lock()
+            .map_err(|_| "Steam sign-in state is temporarily unavailable".to_string())?;
+        *guard = Some(Arc::clone(&cancel));
+    }
+
+    let app_for_poll = app.clone();
+    let cancel_for_poll = Arc::clone(&cancel);
+    tauri::async_runtime::spawn(async move {
+        let mut last_url = session.challenge_url.clone();
+        // Valve QR sessions expire after ~2 minutes; cap polling at 4 minutes.
+        let deadline = std::time::Instant::now() + Duration::from_secs(240);
+        loop {
+            let step_ms = (session.interval_secs.clamp(2, 10)) * 1000;
+            let mut waited_ms = 0_u64;
+            while waited_ms < step_ms {
+                if cancel_for_poll.load(Ordering::Acquire) {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                waited_ms += 250;
+            }
+            if cancel_for_poll.load(Ordering::Acquire) {
+                return;
+            }
+            if std::time::Instant::now() >= deadline {
+                let _ = app_for_poll.emit_to(
+                    MAIN_WINDOW_LABEL,
+                    STEAM_ACCOUNT_LOGIN_FAILED_EVENT,
+                    "Steam QR sign-in expired. Generate a new code and try again.".to_string(),
+                );
+                return;
+            }
+
+            match steam_qr::poll_qr_auth(&mut session).await {
+                Ok(steam_qr::SteamQrPollResult::Pending { challenge_url }) => {
+                    if challenge_url != last_url {
+                        last_url = challenge_url.clone();
+                        let _ = app_for_poll.emit_to(
+                            MAIN_WINDOW_LABEL,
+                            STEAM_QR_CHALLENGE_EVENT,
+                            SteamQrChallengePayload { challenge_url },
+                        );
+                    }
+                }
+                Ok(steam_qr::SteamQrPollResult::Approved {
+                    steam_id,
+                    account_name,
+                    refresh_token,
+                    access_token,
+                }) => {
+                    if cancel_for_poll.load(Ordering::Acquire) {
+                        return;
+                    }
+                    let save_result = tauri::async_runtime::spawn_blocking(move || {
+                        steam_account::save_client_login(
+                            steam_id,
+                            account_name,
+                            refresh_token,
+                            access_token,
+                        )
+                    })
+                    .await
+                    .map_err(|_| steam_account::SteamAccountError::Keychain)
+                    .and_then(|res| res);
+                    match save_result {
+                        Ok(saved) => {
+                            let _ = app_for_poll.emit_to(
+                                MAIN_WINDOW_LABEL,
+                                STEAM_ACCOUNT_CONNECTED_EVENT,
+                                steam_account::SteamAccountConnectedEvent {
+                                    steam_id: saved.steam_id,
+                                    method: "qr".to_string(),
+                                    persisted_in_keychain: saved.persisted_in_keychain,
+                                },
+                            );
+                        }
+                        Err(error) => {
+                            let _ = app_for_poll.emit_to(
+                                MAIN_WINDOW_LABEL,
+                                STEAM_ACCOUNT_LOGIN_FAILED_EVENT,
+                                error.to_string(),
+                            );
+                        }
+                    }
+                    return;
+                }
+                Ok(steam_qr::SteamQrPollResult::Expired) => {
+                    let _ = app_for_poll.emit_to(
+                        MAIN_WINDOW_LABEL,
+                        STEAM_ACCOUNT_LOGIN_FAILED_EVENT,
+                        "Steam QR sign-in expired. Generate a new code and try again.".to_string(),
+                    );
+                    return;
+                }
+                Err(error) => {
+                    let _ = app_for_poll.emit_to(
+                        MAIN_WINDOW_LABEL,
+                        STEAM_ACCOUNT_LOGIN_FAILED_EVENT,
+                        error.to_string(),
+                    );
+                    return;
+                }
+            }
+        }
+    });
+
+    Ok(SteamQrChallengePayload {
+        challenge_url: initial_url,
+    })
+}
+
+#[tauri::command]
+fn cancel_steam_qr_login(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    if cancel_active_steam_qr_poll(&state) {
+        let _ = app.emit_to(MAIN_WINDOW_LABEL, STEAM_ACCOUNT_LOGIN_CANCELLED_EVENT, ());
+    }
+    Ok(())
+}
+
 /// Open the same local-first Steam sign-in pattern used by desktop launchers:
 /// a dedicated Steam-only WebView, then a direct local sync. There is no
 /// Orivo server, callback URL, password collection, or token IPC channel.
@@ -5264,6 +5431,7 @@ async fn get_steam_account_status() -> Result<steam_account::SteamAccountStatus,
 /// the app froze on `connecting` with a white window every time.
 #[tauri::command]
 async fn begin_steam_web_login(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    let _ = cancel_active_steam_qr_poll(&state);
     if let Some(window) = app.get_webview_window(STEAM_AUTH_WINDOW_LABEL) {
         eprintln!("[steam] focusing existing sign-in window");
         window
@@ -5511,8 +5679,8 @@ fn cancel_steam_web_login(app: AppHandle) -> Result<(), String> {
 /// eval callback and the Android relay navigation land here, so a login is
 /// saved exactly once whichever channel reported it first.
 fn save_steam_web_login(app: &AppHandle, steam_id: String, access_token: String) {
-    match steam_account::save_web_login(steam_id.clone(), access_token) {
-        Ok(()) => {
+    match steam_account::save_web_login(steam_id, access_token) {
+        Ok(saved) => {
             // Close before emitting: on Android events reach whichever webview
             // is on screen, so the main one has to be back first.
             if let Some(window) = app.get_webview_window(STEAM_AUTH_WINDOW_LABEL) {
@@ -5521,7 +5689,11 @@ fn save_steam_web_login(app: &AppHandle, steam_id: String, access_token: String)
             let _ = app.emit_to(
                 MAIN_WINDOW_LABEL,
                 STEAM_ACCOUNT_CONNECTED_EVENT,
-                steam_account::SteamAccountConnectedEvent { steam_id },
+                steam_account::SteamAccountConnectedEvent {
+                    steam_id: saved.steam_id,
+                    method: "web".to_string(),
+                    persisted_in_keychain: saved.persisted_in_keychain,
+                },
             );
         }
         Err(error) => {
@@ -11296,6 +11468,7 @@ pub(crate) mod tests {
             catalog: Arc::new(RwLock::new(Catalog::default())),
             catalog_mutation: Arc::new(Mutex::new(())),
             steam_auth_settled: Mutex::new(None),
+            steam_qr_cancel: Mutex::new(None),
             source_logins: Mutex::new(BTreeMap::new()),
             winlator_adoption: Arc::new(WinlatorAdoption::default()),
             wine_auto_apply: Arc::new(WineAutoApply::default()),
