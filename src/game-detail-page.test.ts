@@ -982,6 +982,53 @@ describe("watching an Epic install", () => {
     expect(polls).toBeGreaterThan(0);
     expect(primaryText()).toContain("Downloading 63%");
   });
+
+  it("updates download progress in place without rebuilding the page DOM", async () => {
+    vi.useFakeTimers();
+    const percents = [12, 12, 37];
+    let index = 0;
+    const page = createGameDetailPage({
+      navigate: () => {},
+      back: () => {},
+      play: () => {},
+      client: clientWithDetail(epicDetail("installing"), {
+        async epicInstallStatus() {
+          const percent = percents[Math.min(index, percents.length - 1)];
+          index += 1;
+          return status("installing", percent);
+        },
+      }),
+    });
+    host = new PageLifecycleHost(container, page);
+    await host.activate({ page: "game", gameId: GAME_ID, from: "library" });
+
+    const buttonBefore = container.querySelector<HTMLButtonElement>(
+      "[data-focus-key='primary-action']",
+    );
+    const heroBefore = container.querySelector<HTMLElement>(".gd-hero");
+    expect(buttonBefore).not.toBeNull();
+    expect(heroBefore).not.toBeNull();
+
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(primaryText()).toContain("Downloading 12%");
+    expect(
+      container.querySelector("[data-focus-key='primary-action']"),
+    ).toBe(buttonBefore);
+    expect(container.querySelector(".gd-hero")).toBe(heroBefore);
+
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(
+      container.querySelector("[data-focus-key='primary-action']"),
+    ).toBe(buttonBefore);
+
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(primaryText()).toContain("Downloading 37%");
+    expect(buttonBefore?.getAttribute("aria-valuenow")).toBe("37");
+    expect(
+      container.querySelector("[data-focus-key='primary-action']"),
+    ).toBe(buttonBefore);
+    expect(container.querySelector(".gd-hero")).toBe(heroBefore);
+  });
 });
 
 describe("saving chosen artwork", () => {

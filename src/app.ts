@@ -7213,7 +7213,12 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
     void listen<{ state?: string; message?: string }>(EPIC_INSTALL_STATUS_EVENT, (event) => {
       const payload = event.payload;
       if (!payload || typeof payload.message !== "string" || !payload.message) return;
-      if (payload.state === "installing") return;
+      if (payload.state === "installing") {
+        // A download started from the detail page must immediately show up on
+        // the Library and start its background progress watch.
+        void refreshLibrary();
+        return;
+      }
       if (payload.state !== "installed" && payload.state !== "failed" && payload.state !== "cancelled") return;
       showToast(payload.message);
       void refreshLibrary();

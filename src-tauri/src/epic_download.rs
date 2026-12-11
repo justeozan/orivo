@@ -864,6 +864,10 @@ const CACHE_LIMIT_BYTES: usize = 128 * 1024 * 1024;
 /// The journal is rewritten after this many completed files, so a stopped
 /// download resumes close to where it was without rewriting it for every file.
 const JOURNAL_EVERY_FILES: usize = 64;
+/// Flush the resume journal once at least this many bytes of completed files
+/// have landed, so stopping mid-download on a build made of multi-gigabyte
+/// archives does not throw away files that were already verified.
+const JOURNAL_EVERY_BYTES: u64 = 64 * 1024 * 1024;
 const JOURNAL_FILE: &str = ".orivo-epic.json";
 const SPILL_DIRECTORY: &str = ".orivo-chunks";
 const PARTIAL_SUFFIX: &str = ".orivo-part";
@@ -902,6 +906,10 @@ struct Journal {
     build_version: String,
     #[serde(default)]
     complete: Vec<String>,
+}
+
+fn should_flush_journal(since_files: usize, since_bytes: u64) -> bool {
+    since_files >= JOURNAL_EVERY_FILES || since_bytes >= JOURNAL_EVERY_BYTES
 }
 
 fn read_journal(root: &Path, build_version: &str) -> Vec<String> {
@@ -1185,6 +1193,7 @@ pub async fn install_build(
     let mut spilled: std::collections::HashSet<Guid> = std::collections::HashSet::new();
     let mut complete = read_journal(root, &manifest.build_version);
     let mut since_journal = 0usize;
+    let mut since_journal_bytes = 0u64;
 
     for file_index in &plan.files {
         let file = &manifest.files[*file_index];
@@ -1262,9 +1271,11 @@ pub async fn install_build(
         fs::rename(&partial, &target)?;
         complete.push(file.name.clone());
         since_journal += 1;
-        if since_journal >= JOURNAL_EVERY_FILES {
+        since_journal_bytes = since_journal_bytes.saturating_add(file.size());
+        if should_flush_journal(since_journal, since_journal_bytes) {
             write_journal(root, &manifest.build_version, &complete)?;
             since_journal = 0;
+            since_journal_bytes = 0;
         }
     }
 
@@ -1753,5 +1764,12 @@ mod tests {
         // 100 is "installed", which only the install itself may say.
         assert_eq!(progress.percent(), 99);
         assert_eq!(human_bytes(1_500_000_000), "1.5 GB");
+    }
+
+    #[test]
+    fn flushes_resume_journal_after_large_completed_files() {
+        assert!(!should_flush_journal(1, 1024));
+        assert!(should_flush_journal(JOURNAL_EVERY_FILES, 0));
+        assert!(should_flush_journal(1, JOURNAL_EVERY_BYTES));
     }
 }

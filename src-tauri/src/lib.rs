@@ -1239,9 +1239,25 @@ fn game_detail_message(error: GameDetailError) -> String {
 fn get_game_detail(
     game_id: String,
     app: AppHandle,
+    state: State<'_, AppState>,
     detail: State<'_, Arc<GameDetailService>>,
     plugin_tabs: State<'_, Arc<plugin_store_tabs::PluginStoreTabs>>,
 ) -> Result<Option<GameDetailView>, String> {
+    // Reopening an Epic game's detail page mid-download must see the live
+    // installing state and percentage rather than a stale catalog snapshot.
+    let is_owned_epic = state
+        .catalog
+        .read()
+        .ok()
+        .is_some_and(|catalog| {
+            catalog
+                .games
+                .iter()
+                .any(|game| game.id == game_id && game.source == GameSource::Epic)
+        });
+    if is_owned_epic {
+        let _ = refresh_epic_install_state(&state);
+    }
     let mut owned = game_detail::get_game_detail(detail.inner(), game_id.clone())
         .map_err(game_detail_message)?;
     if let Some(view) = owned.as_mut() {
@@ -8030,6 +8046,7 @@ async fn install_epic_game(
     // fetches the Windows build itself, for Winlator (`epic_android.rs`).
     if cfg!(target_os = "android") {
         let status = epic_android::start_install(app, title, &app_ref)?;
+        let _ = refresh_epic_install_state(&state);
         return Ok(LaunchResult {
             status,
             handoff: None,
@@ -8047,6 +8064,7 @@ async fn install_epic_game(
             != Some(true)
     {
         let status = epic_macos::start_install(app, title, &app_ref, None)?;
+        let _ = refresh_epic_install_state(&state);
         return Ok(LaunchResult {
             status,
             handoff: None,
@@ -8128,6 +8146,7 @@ async fn install_epic_pc_game(
         None
     };
     let status = epic_macos::start_install(app, title, &app_ref, custom_base)?;
+    let _ = refresh_epic_install_state(&state);
     Ok(LaunchResult {
         status,
         handoff: None,

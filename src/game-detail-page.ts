@@ -682,6 +682,31 @@ export function createGameDetailPage(options: GameDetailPageOptions): AppPage {
   };
 
   /**
+   * Update the primary download button and status text in place when the button
+   * is already in progress mode, avoiding a full-page DOM teardown every 2s.
+   * Returns false when the button has not yet transitioned to progress mode.
+   */
+  const patchEpicInstallProgress = (percent: number, message: string): boolean => {
+    const button = pageRoot?.querySelector<HTMLButtonElement>(
+      "[data-focus-key='primary-action']",
+    );
+    if (!button || button.getAttribute("role") !== "progressbar") return false;
+    const fill = button.querySelector<HTMLElement>(".play-button__fill");
+    const label = button.querySelector<HTMLElement>(".play-button__label");
+    if (!fill || !label) return false;
+    const clamped = Math.min(100, Math.max(0, percent));
+    const nextLabel = t("detail.action.downloadingPercent", { percent: clamped });
+    fill.style.width = `${clamped}%`;
+    button.dataset.progress = String(clamped);
+    button.setAttribute("aria-valuenow", String(clamped));
+    label.textContent = nextLabel;
+    button.setAttribute("aria-label", `${nextLabel}: ${button.title}`);
+    const statusCopy = pageRoot?.querySelector<HTMLElement>(".gd-status__copy");
+    if (statusCopy) statusCopy.textContent = message;
+    return true;
+  };
+
+  /**
    * Poll the launcher while a download runs. Epic never calls back, so the only
    * honest progress is a re-read; once it finishes, the detail is reloaded so
    * the button becomes Play instead of Install. "Not installed" is not a verdict
@@ -716,11 +741,24 @@ export function createGameDetailPage(options: GameDetailPageOptions): AppPage {
       }
       if (status.state === "installing") {
         lastActiveAt = Date.now();
-        epicProgressPercent = status.percent;
-        dispatch({
-          type: "status-changed",
-          message: t("detail.downloadingProgress", { percent: status.percent }),
-        });
+        if (statusTimer) {
+          clearTimeout(statusTimer);
+          statusTimer = null;
+        }
+        const percent = Math.min(100, Math.max(0, status.percent));
+        const previousPercent = epicProgressPercent;
+        epicProgressPercent = percent;
+        const message = t("detail.downloadingProgress", { percent });
+        if (patchEpicInstallProgress(percent, message)) {
+          if (previousPercent !== percent || state.statusMessage !== message) {
+            state = reduceGameDetailState(state, {
+              type: "status-changed",
+              message,
+            });
+          }
+        } else {
+          dispatch({ type: "status-changed", message });
+        }
       }
       epicProgressTimer = setTimeout(
         () => void tick(),
