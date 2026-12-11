@@ -406,6 +406,52 @@ fn default_wine_staging_locations() -> Vec<PathBuf> {
     .collect()
 }
 
+/// Relative locations where Whisky installs its Wine + D3DMetal runtime under
+/// the user's Library folder (both Frank's maintained Whisky fork and the
+/// original `com.isaacmarovitz.Whisky` bundle). Orivo never bundles, downloads,
+/// or redistributes Whisky or Apple's Game Porting Toolkit; it only detects a
+/// runtime the user already installed.
+const WHISKY_WINE_RELATIVE_PATHS: &[&str] = &[
+    "Library/Application Support/com.franke.Whisky/Libraries/Wine/bin/wine64",
+    "Library/Application Support/com.isaacmarovitz.Whisky/Libraries/Wine/bin/wine64",
+];
+
+/// Probe the fixed conventional macOS locations of a user-installed Whisky Wine
+/// binary without executing it. Never inspects `$PATH`, `~/.wine`, or any
+/// inherited `WINEPREFIX`, and is disabled in the Mac App Store edition.
+pub fn detect_whisky_wine(cancelled: &AtomicBool) -> Result<Option<PathBuf>, WineRunnerError> {
+    if cfg!(not(target_os = "macos")) || cfg!(feature = "app-store") {
+        return Ok(None);
+    }
+    detect_whisky_wine_in(&default_whisky_wine_locations(), cancelled)
+}
+
+fn default_whisky_wine_locations() -> Vec<PathBuf> {
+    let Some(home) = std::env::var_os("HOME") else {
+        return Vec::new();
+    };
+    let home = PathBuf::from(home);
+    if !home.is_absolute() {
+        return Vec::new();
+    }
+    WHISKY_WINE_RELATIVE_PATHS
+        .iter()
+        .map(|relative| home.join(relative))
+        .collect()
+}
+
+fn detect_whisky_wine_in(
+    candidates: &[PathBuf],
+    cancelled: &AtomicBool,
+) -> Result<Option<PathBuf>, WineRunnerError> {
+    for candidate in candidates {
+        cancelled_or(cancelled)?;
+        if let Ok(validated) = validate_whisky_wine_candidate(candidate, true) {
+            return Ok(Some(validated));
+        }
+    }
+    Ok(None)
+}
 fn whisky_probe_error(error: WineRunnerError) -> WineRunnerError {
     match error {
         WineRunnerError::WineMissing => WineRunnerError::WhiskyMissing,
@@ -413,17 +459,42 @@ fn whisky_probe_error(error: WineRunnerError) -> WineRunnerError {
     }
 }
 
-fn validate_whisky_wine_candidate(
+pub(crate) fn validate_whisky_wine_candidate(
     candidate: &Path,
     require_mach_o: bool,
 ) -> Result<PathBuf, WineRunnerError> {
-    // Reject leaf symlinks before canonicalising so a planted link in Whisky's
-    // Libraries folder cannot redirect execution to an arbitrary binary.
     let link_metadata = fs::symlink_metadata(candidate).map_err(wine_probe_path_error)?;
-    if link_metadata.file_type().is_symlink() || !link_metadata.is_file() {
+    let canonical = if link_metadata.file_type().is_symlink() {
+        // Wine 10+/11 WoW64 layouts (including Frank's Whisky) ship
+        // `Wine/bin/wine64` as a relative symlink to
+        // `../lib/wine/x86_64-unix/wine`. Allow only a relative leaf symlink
+        // inside a `bin/` directory whose canonical target stays within the
+        // enclosing Wine root so a planted link cannot redirect execution
+        // outside Whisky's runtime tree.
+        let link_target = fs::read_link(candidate).map_err(wine_probe_path_error)?;
+        if link_target.is_absolute() {
+            return Err(WineRunnerError::InvalidWine);
+        }
+        let Some(bin_dir) = candidate.parent() else {
+            return Err(WineRunnerError::InvalidWine);
+        };
+        if bin_dir.file_name() != Some(std::ffi::OsStr::new("bin")) {
+            return Err(WineRunnerError::InvalidWine);
+        }
+        let Some(wine_root) = bin_dir.parent() else {
+            return Err(WineRunnerError::InvalidWine);
+        };
+        let canonical_root = fs::canonicalize(wine_root).map_err(wine_probe_path_error)?;
+        let canonical = fs::canonicalize(candidate).map_err(wine_probe_path_error)?;
+        if !canonical.starts_with(&canonical_root) {
+            return Err(WineRunnerError::InvalidWine);
+        }
+        canonical
+    } else if link_metadata.is_file() {
+        fs::canonicalize(candidate).map_err(wine_probe_path_error)?
+    } else {
         return Err(WineRunnerError::InvalidWine);
-    }
-    let canonical = fs::canonicalize(candidate).map_err(wine_probe_path_error)?;
+    };
     let metadata = fs::symlink_metadata(&canonical).map_err(wine_probe_path_error)?;
     if metadata.file_type().is_symlink() || !metadata.is_file() || !is_executable(&canonical) {
         return Err(WineRunnerError::InvalidWine);
@@ -534,6 +605,59 @@ pub fn prepare_wine_launch(
         executable_fingerprint: game.fingerprint.clone(),
         graphics,
         macos_retina_mode_enabled,
+        extra_arguments: Vec::new(),
+    })
+}
+
+/// Prepare a host-managed Whisky / D3DMetal launch for an executable Orivo
+/// installed itself (such as an Epic Windows build on macOS).
+///
+/// Always uses Orivo's own private prefix under `prefix_root` (never Whisky's
+/// container), never installs DXVK or sets `WINEDLLOVERRIDES`, and passes
+/// `extra_arguments` directly as argv tokens without involving a shell.
+pub fn prepare_whisky_direct_launch(
+    wine_binary: &Path,
+    prefix_root: &Path,
+    prefix_id: &str,
+    executable: &Path,
+    working_directory: &Path,
+    extra_arguments: Vec<String>,
+    metal_hud: bool,
+) -> Result<PreparedWineLaunch, WineRunnerError> {
+    if cfg!(feature = "app-store") {
+        return Err(WineRunnerError::AppStoreRestricted);
+    }
+    let wine_binary = probe_whisky_wine(wine_binary, &AtomicBool::new(false))?;
+    let link_metadata = fs::symlink_metadata(executable).map_err(wine_launch_file_error)?;
+    if link_metadata.file_type().is_symlink() || !link_metadata.is_file() {
+        return Err(WineRunnerError::GameNotLaunchable);
+    }
+    let canonical_executable = fs::canonicalize(executable).map_err(wine_launch_file_error)?;
+    if !canonical_executable.is_file() || !is_windows_executable(&canonical_executable) {
+        return Err(WineRunnerError::GameNotLaunchable);
+    }
+    let canonical_working_dir =
+        fs::canonicalize(working_directory).map_err(wine_launch_file_error)?;
+    if !canonical_working_dir.is_dir() {
+        return Err(WineRunnerError::GameNotLaunchable);
+    }
+    let fingerprint = content_fingerprint_for(&canonical_executable, &AtomicBool::new(false))?;
+    let prefix = ensure_managed_profile_prefix(prefix_root, prefix_id)?;
+    let macos_retina_mode_enabled = synchronize_macos_retina_mode(&wine_binary, &prefix, None)?;
+
+    Ok(PreparedWineLaunch {
+        wine_binary,
+        prefix,
+        executable: canonical_executable,
+        working_directory: canonical_working_dir,
+        executable_fingerprint: fingerprint,
+        graphics: WineGraphicsOptions {
+            backend: WineGraphicsBackend::D3dMetal,
+            virtual_desktop: None,
+            metal_hud,
+        },
+        macos_retina_mode_enabled,
+        extra_arguments,
     })
 }
 
@@ -678,7 +802,6 @@ fn resolve_automatic_graphics_backend(
     Ok(WineGraphicsBackend::WineD3d)
 }
 
-#[derive(Debug)]
 pub struct PreparedWineLaunch {
     wine_binary: PathBuf,
     prefix: PathBuf,
@@ -687,6 +810,39 @@ pub struct PreparedWineLaunch {
     executable_fingerprint: String,
     graphics: WineGraphicsOptions,
     macos_retina_mode_enabled: Option<bool>,
+    extra_arguments: Vec<String>,
+}
+
+impl std::fmt::Debug for PreparedWineLaunch {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Redact one-time Epic exchange codes so debug formatting can never
+        // expose them in logs or crash reports.
+        let redacted_args: Vec<&str> = self
+            .extra_arguments
+            .iter()
+            .map(|arg| {
+                if arg
+                    .get(.."-AUTH_PASSWORD=".len())
+                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case("-AUTH_PASSWORD="))
+                {
+                    "-AUTH_PASSWORD=[REDACTED]"
+                } else {
+                    arg.as_str()
+                }
+            })
+            .collect();
+        formatter
+            .debug_struct("PreparedWineLaunch")
+            .field("wine_binary", &self.wine_binary)
+            .field("prefix", &self.prefix)
+            .field("executable", &self.executable)
+            .field("working_directory", &self.working_directory)
+            .field("executable_fingerprint", &self.executable_fingerprint)
+            .field("graphics", &self.graphics)
+            .field("macos_retina_mode_enabled", &self.macos_retina_mode_enabled)
+            .field("extra_arguments", &redacted_args)
+            .finish()
+    }
 }
 
 impl PreparedWineLaunch {
@@ -732,6 +888,9 @@ impl PreparedWineLaunch {
         // their sibling `*_Data` directory from the module pathname rather
         // than the current working directory.
         append_fixed_graphics_arguments(&mut command, &self.graphics, &self.executable);
+        if !self.extra_arguments.is_empty() {
+            command.args(&self.extra_arguments);
+        }
         command.current_dir(&self.working_directory);
         command
     }
@@ -1235,7 +1394,7 @@ fn dxvk_target_path(prefix: &Path, relative: &str) -> Result<PathBuf, WineRunner
     Ok(directory.join(file_name))
 }
 
-fn initialize_managed_wine_prefix(
+pub(crate) fn initialize_managed_wine_prefix(
     wine_binary: &Path,
     prefix: &Path,
 ) -> Result<(), WineRunnerError> {
@@ -1243,29 +1402,43 @@ fn initialize_managed_wine_prefix(
         .parent()
         .ok_or(WineRunnerError::PrefixInitialization)?;
     let wineboot = binary_directory.join("wineboot");
-    let metadata =
-        fs::symlink_metadata(&wineboot).map_err(|_| WineRunnerError::PrefixInitialization)?;
-    let resolved_wineboot =
-        fs::canonicalize(&wineboot).map_err(|_| WineRunnerError::PrefixInitialization)?;
-    let resolved_directory =
-        fs::canonicalize(binary_directory).map_err(|_| WineRunnerError::PrefixInitialization)?;
-    let is_expected_wineboot_symlink =
-        metadata.file_type().is_symlink() && resolved_wineboot == wine_binary;
-    if (!metadata.is_file() && !is_expected_wineboot_symlink)
-        || !is_executable(&resolved_wineboot)
-        || (resolved_wineboot != wine_binary && !resolved_wineboot.starts_with(&resolved_directory))
-    {
-        return Err(WineRunnerError::PrefixInitialization);
-    }
-
-    // Preserve the `wineboot` basename when it is a normal Wine symlink. Wine
-    // uses it to select its boot path, so invoking the canonical `wine` file
-    // instead would be subtly different even though both paths point to the
-    // same executable in common macOS bundles.
-    let mut command = Command::new(&wineboot);
+    let mut command = match fs::symlink_metadata(&wineboot) {
+        Ok(metadata) => {
+            let resolved_wineboot =
+                fs::canonicalize(&wineboot).map_err(|_| WineRunnerError::PrefixInitialization)?;
+            let resolved_directory = fs::canonicalize(binary_directory)
+                .map_err(|_| WineRunnerError::PrefixInitialization)?;
+            let is_expected_wineboot_symlink =
+                metadata.file_type().is_symlink() && resolved_wineboot == wine_binary;
+            if (!metadata.is_file() && !is_expected_wineboot_symlink)
+                || !is_executable(&resolved_wineboot)
+                || (resolved_wineboot != wine_binary
+                    && !resolved_wineboot.starts_with(&resolved_directory))
+            {
+                return Err(WineRunnerError::PrefixInitialization);
+            }
+            // Preserve the `wineboot` basename when it is a normal Wine
+            // symlink. Wine uses it to select its boot path, so invoking the
+            // canonical `wine` file instead would be subtly different even
+            // though both paths point to the same executable in common macOS
+            // bundles.
+            let mut command = Command::new(&wineboot);
+            command.arg("-u");
+            command
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            // Whisky and Wine 10+/11 WoW64 layouts do not ship a sibling
+            // `wineboot` wrapper next to `lib/wine/x86_64-unix/wine`; invoke
+            // Wine's built-in `wineboot` directly through the validated Wine
+            // binary.
+            let mut command = Command::new(wine_binary);
+            command.arg("wineboot").arg("-u");
+            command
+        }
+        Err(_) => return Err(WineRunnerError::PrefixInitialization),
+    };
     clear_untrusted_wine_environment(&mut command);
     let mut child = command
-        .arg("-u")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -2461,6 +2634,7 @@ mod tests {
                 metal_hud: false,
             },
             macos_retina_mode_enabled: None,
+            extra_arguments: Vec::new(),
         };
 
         let command = prepared.command();
@@ -2635,6 +2809,88 @@ mod tests {
             symlink(&wine, directory.join("wineboot")).unwrap();
         }
         wine
+    }
+
+    #[cfg(all(unix, not(feature = "app-store")))]
+    #[test]
+    fn whisky_detection_rejects_symlinks_non_executables_and_non_mach_o_binaries() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let root = temporary_directory("whisky-detect");
+        let valid = root.join("wine64");
+        // 64-bit little-endian Mach-O magic (`MH_MAGIC_64`).
+        fs::write(&valid, [0xcf, 0xfa, 0xed, 0xfe, 0, 0, 0, 0]).unwrap();
+        fs::set_permissions(&valid, fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert_eq!(
+            detect_whisky_wine_in(std::slice::from_ref(&valid), &AtomicBool::new(false)),
+            Ok(Some(fs::canonicalize(&valid).unwrap()))
+        );
+
+        let linked = root.join("wine64-symlink");
+        symlink(&valid, &linked).unwrap();
+        assert_eq!(
+            detect_whisky_wine_in(&[linked], &AtomicBool::new(false)),
+            Ok(None)
+        );
+
+        // Wine 10+/11 WoW64 Whisky layout: `Wine/bin/wine64 -> ../lib/wine/x86_64-unix/wine`.
+        let wine_root = root.join("Wine");
+        let bin_dir = wine_root.join("bin");
+        let unix_dir = wine_root.join("lib/wine/x86_64-unix");
+        fs::create_dir_all(&bin_dir).unwrap();
+        fs::create_dir_all(&unix_dir).unwrap();
+        let wow64_target = unix_dir.join("wine");
+        fs::write(&wow64_target, [0xcf, 0xfa, 0xed, 0xfe, 0, 0, 0, 0]).unwrap();
+        fs::set_permissions(&wow64_target, fs::Permissions::from_mode(0o755)).unwrap();
+        let wow64_link = bin_dir.join("wine64");
+        symlink("../lib/wine/x86_64-unix/wine", &wow64_link).unwrap();
+        assert_eq!(
+            detect_whisky_wine_in(&[wow64_link], &AtomicBool::new(false)),
+            Ok(Some(fs::canonicalize(&wow64_target).unwrap()))
+        );
+
+        // A relative symlink inside `bin/` that escapes `Wine/` is still rejected.
+        let escape_link = bin_dir.join("wine64-escape");
+        symlink("../../wine64", &escape_link).unwrap();
+        assert_eq!(
+            detect_whisky_wine_in(&[escape_link], &AtomicBool::new(false)),
+            Ok(None)
+        );
+
+        // An absolute symlink inside `bin/` is still rejected.
+        let abs_link = bin_dir.join("wine64-abs");
+        symlink(&wow64_target, &abs_link).unwrap();
+        assert_eq!(
+            detect_whisky_wine_in(&[abs_link], &AtomicBool::new(false)),
+            Ok(None)
+        );
+
+        let non_executable = root.join("wine64-noexec");
+        fs::write(&non_executable, [0xcf, 0xfa, 0xed, 0xfe, 0, 0, 0, 0]).unwrap();
+        fs::set_permissions(&non_executable, fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(
+            detect_whisky_wine_in(&[non_executable], &AtomicBool::new(false)),
+            Ok(None)
+        );
+
+        let script = root.join("wine64-script");
+        fs::write(&script, b"#!/bin/sh\necho wine-7.7\n").unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(
+            detect_whisky_wine_in(&[script], &AtomicBool::new(false)),
+            Ok(None)
+        );
+
+        let elf = root.join("wine64-elf");
+        fs::write(&elf, [0x7f, b'E', b'L', b'F', 0, 0, 0, 0]).unwrap();
+        fs::set_permissions(&elf, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(
+            detect_whisky_wine_in(&[elf], &AtomicBool::new(false)),
+            Ok(None)
+        );
+
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(all(unix, not(feature = "app-store")))]
@@ -2840,6 +3096,62 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    #[cfg(not(feature = "app-store"))]
+    #[test]
+    fn whisky_direct_launch_passes_extra_args_and_redacts_auth_password_in_debug() {
+        let root = temporary_directory("whisky-direct");
+        let game_dir = root.join("drive_c/Games/DeathStranding");
+        fs::create_dir_all(&game_dir).unwrap();
+        let executable = game_dir.join("ds.exe");
+        fs::write(&executable, b"MZ-game").unwrap();
+        let wine = write_whisky_binary(&root);
+        let prefixes = root.join("prefixes");
+
+        let prepared = prepare_whisky_direct_launch(
+            &wine,
+            &prefixes,
+            "orivo-epic-whisky",
+            &executable,
+            &game_dir,
+            vec![
+                "-AUTH_LOGIN=unused".into(),
+                "-AUTH_PASSWORD=secret-exchange-token".into(),
+                "-AUTH_TYPE=exchangecode".into(),
+                "-EpicPortal".into(),
+            ],
+            true,
+        )
+        .unwrap();
+
+        assert_eq!(prepared.graphics_backend(), WineGraphicsBackend::D3dMetal);
+        let debug = format!("{prepared:?}");
+        assert!(debug.contains("-AUTH_PASSWORD=[REDACTED]"));
+        assert!(!debug.contains("secret-exchange-token"));
+
+        let command = prepared.command();
+        let args: Vec<&OsStr> = command.get_args().collect();
+        assert_eq!(args[0], fs::canonicalize(&executable).unwrap().as_os_str());
+        assert_eq!(args[1], OsStr::new("-AUTH_LOGIN=unused"));
+        assert_eq!(args[2], OsStr::new("-AUTH_PASSWORD=secret-exchange-token"));
+        assert_eq!(args[3], OsStr::new("-AUTH_TYPE=exchangecode"));
+        assert_eq!(args[4], OsStr::new("-EpicPortal"));
+        let envs = command
+            .get_envs()
+            .map(|(k, v)| (k.to_owned(), v.map(ToOwned::to_owned)))
+            .collect::<BTreeMap<_, _>>();
+        assert_eq!(envs.get(OsStr::new("WINEDLLOVERRIDES")), Some(&None));
+        assert_eq!(
+            envs.get(OsStr::new("MTL_HUD_ENABLED")),
+            Some(&Some(OsStr::new("1").to_owned()))
+        );
+        assert_eq!(
+            envs.get(OsStr::new("ROSETTA_ADVERTISE_AVX")),
+            Some(&Some(OsStr::new("1").to_owned()))
+        );
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[cfg(feature = "app-store")]
     #[test]
     fn app_store_edition_cannot_detect_or_probe_whisky_wine() {
@@ -2867,6 +3179,7 @@ mod tests {
         game.compatibility.graphics.backend = WineGraphicsBackend::D3dMetal;
         let intent = WineLaunchIntent::whisky(&whisky_profile.id, &game.game_ref).unwrap();
 
+        assert_eq!(detect_whisky_wine(&AtomicBool::new(false)), Ok(None));
         assert_eq!(
             probe_whisky_wine(&wine, &AtomicBool::new(false)),
             Err(WineRunnerError::AppStoreRestricted)
@@ -2876,6 +3189,42 @@ mod tests {
                 .unwrap_err(),
             WineRunnerError::AppStoreRestricted
         );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn initializes_prefix_via_wine_wineboot_when_sibling_wineboot_is_absent() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let root = temporary_directory("wine-wineboot-fallback");
+        let bin_dir = root.join("x86_64-unix");
+        let prefix = root.join("prefix");
+        fs::create_dir_all(&bin_dir).unwrap();
+        fs::create_dir_all(&prefix).unwrap();
+
+        let wine = bin_dir.join("wine");
+        fs::write(
+            &wine,
+            "#!/bin/sh\nif [ \"${1:-}\" = \"wineboot\" ] && [ \"${2:-}\" = \"-u\" ]; then\n  : > \"$WINEPREFIX/user.reg\"\n  exit 0\nfi\nexit 1\n",
+        )
+        .unwrap();
+        fs::set_permissions(&wine, fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert_eq!(initialize_managed_wine_prefix(&wine, &prefix), Ok(()));
+        assert!(prefix.join("user.reg").is_file());
+
+        // A hostile sibling `wineboot` symlink pointing outside the Wine
+        // binary directory must still be rejected rather than falling back.
+        let outside = root.join("outside-helper");
+        fs::write(&outside, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&outside, fs::Permissions::from_mode(0o755)).unwrap();
+        symlink(&outside, bin_dir.join("wineboot")).unwrap();
+        assert_eq!(
+            initialize_managed_wine_prefix(&wine, &prefix),
+            Err(WineRunnerError::PrefixInitialization)
+        );
+
         fs::remove_dir_all(root).unwrap();
     }
 }

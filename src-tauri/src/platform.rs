@@ -38,11 +38,16 @@ pub struct PlatformFeatures {
     /// Orivo can show its own data folder in the system's file manager. A
     /// phone has no file manager an app can hand a folder to.
     pub shows_data_folder: bool,
+    /// Orivo can download Windows builds of owned Epic games itself without
+    /// the Epic Games Launcher: Android (for Winlator) and direct macOS (for
+    /// Whisky / D3DMetal). Off on iOS and the Mac App Store edition.
+    pub epic_self_download: bool,
 }
 
 pub const CURRENT: PlatformFeatures = for_target(
     cfg!(target_os = "ios"),
     cfg!(mobile),
+    cfg!(target_os = "macos"),
     cfg!(feature = "app-store"),
 );
 
@@ -54,7 +59,12 @@ pub const CURRENT: PlatformFeatures = for_target(
 /// review as iOS: no downloaded code (2.5.2), no update other than the App
 /// Store's (2.4.5), and a sandboxed process cannot run Wine or a store's own
 /// downloader. It still hands games to Steam and steps aside for them.
-pub const fn for_target(ios: bool, mobile: bool, app_store: bool) -> PlatformFeatures {
+pub const fn for_target(
+    ios: bool,
+    mobile: bool,
+    macos: bool,
+    app_store: bool,
+) -> PlatformFeatures {
     let store_reviewed = ios || app_store;
     PlatformFeatures {
         downloadable_plugins: !store_reviewed,
@@ -64,6 +74,7 @@ pub const fn for_target(ios: bool, mobile: bool, app_store: bool) -> PlatformFea
         steps_aside: !mobile,
         self_updates: !mobile && !app_store,
         shows_data_folder: !mobile,
+        epic_self_download: (!ios && mobile) || (macos && !app_store),
     }
 }
 
@@ -79,7 +90,7 @@ mod tests {
     #[test]
     fn an_ios_build_downloads_no_code_and_runs_nothing_itself() {
         assert_eq!(
-            for_target(true, true, false),
+            for_target(true, true, false, false),
             PlatformFeatures {
                 downloadable_plugins: false,
                 local_runners: false,
@@ -88,6 +99,7 @@ mod tests {
                 steps_aside: false,
                 self_updates: false,
                 shows_data_folder: false,
+                epic_self_download: false,
             }
         );
     }
@@ -95,7 +107,7 @@ mod tests {
     #[test]
     fn an_android_build_keeps_plugins_and_runners_and_lets_the_system_switch_apps() {
         assert_eq!(
-            for_target(false, true, false),
+            for_target(false, true, false, false),
             PlatformFeatures {
                 downloadable_plugins: true,
                 local_runners: true,
@@ -104,14 +116,15 @@ mod tests {
                 steps_aside: false,
                 self_updates: false,
                 shows_data_folder: false,
+                epic_self_download: true,
             }
         );
     }
 
     #[test]
-    fn a_desktop_build_keeps_plugins_and_runners_and_steps_aside_for_a_game() {
+    fn a_macos_desktop_build_allows_epic_self_download() {
         assert_eq!(
-            for_target(false, false, false),
+            for_target(false, false, true, false),
             PlatformFeatures {
                 downloadable_plugins: true,
                 local_runners: true,
@@ -120,6 +133,24 @@ mod tests {
                 steps_aside: true,
                 self_updates: true,
                 shows_data_folder: true,
+                epic_self_download: true,
+            }
+        );
+    }
+
+    #[test]
+    fn a_non_macos_desktop_build_leaves_epic_downloads_to_the_launcher() {
+        assert_eq!(
+            for_target(false, false, false, false),
+            PlatformFeatures {
+                downloadable_plugins: true,
+                local_runners: true,
+                store_choices: false,
+                app_store_versions: false,
+                steps_aside: true,
+                self_updates: true,
+                shows_data_folder: true,
+                epic_self_download: false,
             }
         );
     }
@@ -127,7 +158,7 @@ mod tests {
     #[test]
     fn the_mac_app_store_edition_downloads_no_code_runs_nothing_and_leaves_updates_to_the_store() {
         assert_eq!(
-            for_target(false, false, true),
+            for_target(false, false, true, true),
             PlatformFeatures {
                 downloadable_plugins: false,
                 local_runners: false,
@@ -136,13 +167,14 @@ mod tests {
                 steps_aside: true,
                 self_updates: false,
                 shows_data_folder: true,
+                epic_self_download: false,
             }
         );
     }
 
     #[test]
     fn the_webview_reads_camel_case() {
-        let json = serde_json::to_value(for_target(true, true, false)).unwrap();
+        let json = serde_json::to_value(for_target(true, true, false, false)).unwrap();
         assert_eq!(
             json,
             serde_json::json!({
@@ -153,6 +185,7 @@ mod tests {
                 "stepsAside": false,
                 "selfUpdates": false,
                 "showsDataFolder": false,
+                "epicSelfDownload": false,
             })
         );
     }

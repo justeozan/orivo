@@ -14,6 +14,7 @@ mod emulators;
 mod epic_android;
 mod epic_download;
 mod epic_install;
+mod epic_macos;
 mod folder_access;
 mod game_artwork;
 mod game_detail;
@@ -903,6 +904,9 @@ pub fn run() {
             // The Epic games a phone installed through Orivo are recorded
             // beside the catalog; the games themselves live in shared storage.
             epic_android::configure(app_data.clone(), None);
+            // Windows Epic builds Orivo installs on macOS share the app data
+            // directory for records and Orivo's private Wine prefix root.
+            epic_macos::configure(app_data.clone(), app_data.join(WINE_PREFIXES_DIRECTORY));
             // The PC a phone streams from through Moonlight, once named.
             moonlight_android::configure(app_data.clone());
             ios_app::configure(app_data.clone());
@@ -1121,6 +1125,8 @@ pub fn run() {
             folder_access::grant_store_folder_access,
             playport::is_playport_installed,
             install_epic_game,
+            install_epic_pc_game,
+            get_epic_pc_runner_status,
             uninstall_epic_game,
             sync_android_games,
             get_moonlight_stream_settings,
@@ -1233,9 +1239,25 @@ fn game_detail_message(error: GameDetailError) -> String {
 fn get_game_detail(
     game_id: String,
     app: AppHandle,
+    state: State<'_, AppState>,
     detail: State<'_, Arc<GameDetailService>>,
     plugin_tabs: State<'_, Arc<plugin_store_tabs::PluginStoreTabs>>,
 ) -> Result<Option<GameDetailView>, String> {
+    // Reopening an Epic game's detail page mid-download must see the live
+    // installing state and percentage rather than a stale catalog snapshot.
+    let is_owned_epic = state
+        .catalog
+        .read()
+        .ok()
+        .is_some_and(|catalog| {
+            catalog
+                .games
+                .iter()
+                .any(|game| game.id == game_id && game.source == GameSource::Epic)
+        });
+    if is_owned_epic {
+        let _ = refresh_epic_install_state(&state);
+    }
     let mut owned = game_detail::get_game_detail(detail.inner(), game_id.clone())
         .map_err(game_detail_message)?;
     if let Some(view) = owned.as_mut() {
@@ -7645,6 +7667,33 @@ async fn launch_game_inner(
         });
     }
 
+    // An Epic game Orivo installed directly as a Windows build on macOS starts
+    // straight through Whisky's Wine runtime with D3DMetal (no Epic launcher
+    // inside Wine). One-time launch auth is requested in Rust and never leaves
+    // this process except as child argv.
+    if cfg!(target_os = "macos")
+        && platform::CURRENT.epic_self_download
+        && let LaunchTarget::Provider { provider, .. } = &game.launch_target
+        && provider == "epic"
+        && let Some(app_name) = game.source_id.clone()
+        && epic_macos::record(&app_name).is_some()
+    {
+        let auth = source_epic::request_launch_auth().await.ok();
+        let game_id_for_monitor = game.id.clone();
+        let app_for_monitor = app.clone();
+        let launched_title = tauri::async_runtime::spawn_blocking(move || {
+            let (title, child) = epic_macos::launch(&app_name, auth.as_ref(), false)?;
+            monitor_wine_startup(app_for_monitor, game_id_for_monitor, "D3DMetal", child);
+            Ok::<_, String>(title)
+        })
+        .await
+        .map_err(|error| format!("Launch request did not finish: {error}"))??;
+        return Ok(LaunchResult {
+            status: format!("Launching {launched_title} with Whisky · D3DMetal"),
+            handoff: Some(LaunchHandoff::Process),
+        });
+    }
+
     // A game file, or an emulator with its game beside it, starts through the
     // emulator chosen for it (`emulators.rs`). The program and the game file
     // come from the host's own settings and the card, never from the page.
@@ -7997,6 +8046,25 @@ async fn install_epic_game(
     // fetches the Windows build itself, for Winlator (`epic_android.rs`).
     if cfg!(target_os = "android") {
         let status = epic_android::start_install(app, title, &app_ref)?;
+        let _ = refresh_epic_install_state(&state);
+        return Ok(LaunchResult {
+            status,
+            handoff: None,
+        });
+    }
+
+    // On direct macOS builds, an Epic game with no native Mac build (or when
+    // the Epic launcher is absent) is downloaded directly by Orivo for Whisky.
+    if cfg!(target_os = "macos")
+        && platform::CURRENT.epic_self_download
+        && game
+            .extra
+            .get(catalog::SOURCE_NATIVE_MAC_KEY)
+            .and_then(serde_json::Value::as_bool)
+            != Some(true)
+    {
+        let status = epic_macos::start_install(app, title, &app_ref, None)?;
+        let _ = refresh_epic_install_state(&state);
         return Ok(LaunchResult {
             status,
             handoff: None,
@@ -8009,6 +8077,78 @@ async fn install_epic_game(
         .map_err(|error| error.to_string())?;
     Ok(LaunchResult {
         status: format!("Opening Epic Games to install {title}"),
+        handoff: None,
+    })
+}
+
+/// Report whether Whisky / D3DMetal is ready to run Windows Epic builds on
+/// this Mac. Returns only a closed status enum, never a filesystem path.
+#[tauri::command]
+async fn get_epic_pc_runner_status() -> epic_macos::EpicPcRunnerStatus {
+    tauri::async_runtime::spawn_blocking(epic_macos::runner_status)
+        .await
+        .unwrap_or(epic_macos::EpicPcRunnerStatus {
+            state: epic_macos::EpicPcRunnerState::Unavailable,
+            ready: false,
+        })
+}
+
+/// Download the Windows build of an owned Epic game on macOS, either into
+/// Orivo's managed Whisky prefix (`drive_c/Games/<AppName>`) or a folder
+/// chosen by the user via the native OS picker.
+#[tauri::command]
+async fn install_epic_pc_game(
+    app: AppHandle,
+    game_id: String,
+    choose_folder: Option<bool>,
+    state: State<'_, AppState>,
+) -> Result<LaunchResult, String> {
+    if !cfg!(target_os = "macos") || !platform::CURRENT.epic_self_download {
+        return Err("PC version installs on macOS are not available on this build.".into());
+    }
+    let game = {
+        state
+            .catalog
+            .read()
+            .map_err(|_| "The game catalog is temporarily unavailable".to_string())?
+            .games
+            .iter()
+            .find(|game| game.id == game_id)
+            .cloned()
+            .ok_or_else(|| {
+                "This game is no longer in your library. Refresh Epic Games and try again."
+                    .to_string()
+            })?
+    };
+    let title = game.title.clone();
+    let LaunchTarget::Provider { provider, app_ref } = game.launch_target else {
+        return Err("Only Epic Games library entries can be installed this way.".into());
+    };
+    if provider != "epic" {
+        return Err("Only Epic Games library entries can be installed this way.".into());
+    }
+    let custom_base = if choose_folder == Some(true) {
+        #[cfg(desktop)]
+        {
+            let picked = rfd::FileDialog::new()
+                .set_title("Choose an install folder")
+                .pick_folder();
+            let Some(folder) = picked else {
+                return Err("cancelled".into());
+            };
+            Some(folder)
+        }
+        #[cfg(not(desktop))]
+        {
+            None
+        }
+    } else {
+        None
+    };
+    let status = epic_macos::start_install(app, title, &app_ref, custom_base)?;
+    let _ = refresh_epic_install_state(&state);
+    Ok(LaunchResult {
+        status,
         handoff: None,
     })
 }
@@ -8877,9 +9017,20 @@ fn launch_option_label(target: &LaunchTarget, catalog: &Catalog) -> String {
         LaunchTarget::Direct => "This computer".into(),
         LaunchTarget::Steam { .. } => "Steam".into(),
         // On a phone, an Epic game Orivo installed runs right here, through
-        // Winlator, which is what the menu should say beside a stream.
-        LaunchTarget::Provider { provider, .. } if launcher::orivo_installs_on_this_device(provider) => {
-            "This phone · Winlator".into()
+        // Winlator; on macOS, only games Orivo installed as Windows builds run
+        // through Whisky / D3DMetal (native Mac Epic games still use Epic).
+        LaunchTarget::Provider { provider, app_ref }
+            if launcher::orivo_installs_on_this_device(provider) =>
+        {
+            if cfg!(target_os = "android") {
+                "This phone · Winlator".into()
+            } else if epic_android::parse_app_ref(app_ref)
+                .is_some_and(|(_, _, app_name)| epic_macos::record(&app_name).is_some())
+            {
+                "Whisky · D3DMetal".into()
+            } else {
+                "Epic Games".into()
+            }
         }
         LaunchTarget::Provider { provider, .. } if provider == android_games::PROVIDER => {
             "This phone".into()
