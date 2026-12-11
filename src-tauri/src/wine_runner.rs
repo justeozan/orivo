@@ -1268,29 +1268,43 @@ pub(crate) fn initialize_managed_wine_prefix(
         .parent()
         .ok_or(WineRunnerError::PrefixInitialization)?;
     let wineboot = binary_directory.join("wineboot");
-    let metadata =
-        fs::symlink_metadata(&wineboot).map_err(|_| WineRunnerError::PrefixInitialization)?;
-    let resolved_wineboot =
-        fs::canonicalize(&wineboot).map_err(|_| WineRunnerError::PrefixInitialization)?;
-    let resolved_directory =
-        fs::canonicalize(binary_directory).map_err(|_| WineRunnerError::PrefixInitialization)?;
-    let is_expected_wineboot_symlink =
-        metadata.file_type().is_symlink() && resolved_wineboot == wine_binary;
-    if (!metadata.is_file() && !is_expected_wineboot_symlink)
-        || !is_executable(&resolved_wineboot)
-        || (resolved_wineboot != wine_binary && !resolved_wineboot.starts_with(&resolved_directory))
-    {
-        return Err(WineRunnerError::PrefixInitialization);
-    }
-
-    // Preserve the `wineboot` basename when it is a normal Wine symlink. Wine
-    // uses it to select its boot path, so invoking the canonical `wine` file
-    // instead would be subtly different even though both paths point to the
-    // same executable in common macOS bundles.
-    let mut command = Command::new(&wineboot);
+    let mut command = match fs::symlink_metadata(&wineboot) {
+        Ok(metadata) => {
+            let resolved_wineboot =
+                fs::canonicalize(&wineboot).map_err(|_| WineRunnerError::PrefixInitialization)?;
+            let resolved_directory = fs::canonicalize(binary_directory)
+                .map_err(|_| WineRunnerError::PrefixInitialization)?;
+            let is_expected_wineboot_symlink =
+                metadata.file_type().is_symlink() && resolved_wineboot == wine_binary;
+            if (!metadata.is_file() && !is_expected_wineboot_symlink)
+                || !is_executable(&resolved_wineboot)
+                || (resolved_wineboot != wine_binary
+                    && !resolved_wineboot.starts_with(&resolved_directory))
+            {
+                return Err(WineRunnerError::PrefixInitialization);
+            }
+            // Preserve the `wineboot` basename when it is a normal Wine
+            // symlink. Wine uses it to select its boot path, so invoking the
+            // canonical `wine` file instead would be subtly different even
+            // though both paths point to the same executable in common macOS
+            // bundles.
+            let mut command = Command::new(&wineboot);
+            command.arg("-u");
+            command
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            // Whisky and Wine 10+/11 WoW64 layouts do not ship a sibling
+            // `wineboot` wrapper next to `lib/wine/x86_64-unix/wine`; invoke
+            // Wine's built-in `wineboot` directly through the validated Wine
+            // binary.
+            let mut command = Command::new(wine_binary);
+            command.arg("wineboot").arg("-u");
+            command
+        }
+        Err(_) => return Err(WineRunnerError::PrefixInitialization),
+    };
     clear_untrusted_wine_environment(&mut command);
     let mut child = command
-        .arg("-u")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -2924,6 +2938,42 @@ mod tests {
                 .unwrap_err(),
             WineRunnerError::AppStoreRestricted
         );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn initializes_prefix_via_wine_wineboot_when_sibling_wineboot_is_absent() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let root = temporary_directory("wine-wineboot-fallback");
+        let bin_dir = root.join("x86_64-unix");
+        let prefix = root.join("prefix");
+        fs::create_dir_all(&bin_dir).unwrap();
+        fs::create_dir_all(&prefix).unwrap();
+
+        let wine = bin_dir.join("wine");
+        fs::write(
+            &wine,
+            "#!/bin/sh\nif [ \"${1:-}\" = \"wineboot\" ] && [ \"${2:-}\" = \"-u\" ]; then\n  : > \"$WINEPREFIX/user.reg\"\n  exit 0\nfi\nexit 1\n",
+        )
+        .unwrap();
+        fs::set_permissions(&wine, fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert_eq!(initialize_managed_wine_prefix(&wine, &prefix), Ok(()));
+        assert!(prefix.join("user.reg").is_file());
+
+        // A hostile sibling `wineboot` symlink pointing outside the Wine
+        // binary directory must still be rejected rather than falling back.
+        let outside = root.join("outside-helper");
+        fs::write(&outside, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&outside, fs::Permissions::from_mode(0o755)).unwrap();
+        symlink(&outside, bin_dir.join("wineboot")).unwrap();
+        assert_eq!(
+            initialize_managed_wine_prefix(&wine, &prefix),
+            Err(WineRunnerError::PrefixInitialization)
+        );
+
         fs::remove_dir_all(root).unwrap();
     }
 }
