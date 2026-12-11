@@ -2202,14 +2202,16 @@ body[data-mood="rage"] { --violet: #f2453c; }
   .hero-actions { margin-top: 12px; }
 }
 
+/* `transition-duration: 0s` (not `.01ms`) avoids spawning fleeting CSSTransition
+   instances on every element whose default `transition-property` is `all`. */
 @media (prefers-reduced-motion: reduce) {
-  html:not([data-motion="full"]) *, html:not([data-motion="full"]) *::before, html:not([data-motion="full"]) *::after { scroll-behavior: auto !important; transition-duration: .01ms !important; animation-duration: .01ms !important; animation-delay: 0ms !important; transition-delay: 0ms !important; animation-iteration-count: 1 !important; }
+  html:not([data-motion="full"]) *, html:not([data-motion="full"]) *::before, html:not([data-motion="full"]) *::after { scroll-behavior: auto !important; transition-duration: 0s !important; animation-duration: .01ms !important; animation-delay: 0ms !important; transition-delay: 0ms !important; animation-iteration-count: 1 !important; }
 }
 
 /* The Appearance preference mirrors the system setting without depending on it. */
 [data-motion="reduced"], [data-motion="reduced"] *, [data-motion="reduced"] *::before, [data-motion="reduced"] *::after {
   scroll-behavior: auto !important;
-  transition-duration: .01ms !important;
+  transition-duration: 0s !important;
   animation-duration: .01ms !important;
   animation-delay: 0ms !important;
   transition-delay: 0ms !important;

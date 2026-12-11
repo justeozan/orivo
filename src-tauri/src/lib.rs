@@ -96,10 +96,10 @@ use std::{
 };
 
 use catalog::{
-    Catalog, CatalogError, Game, GameSource, LaunchTarget, WINE_STAGING_RUNNER_ID,
-    WINLATOR_RUNNER_ID, WineGameCompatibility, WineGameInventoryEntry, WineGraphicsBackend,
-    WineGraphicsOptions, WineProfile, WinlatorDistribution, WinlatorProfile,
-    WinlatorShortcutInventoryEntry, is_console_runner_id,
+    Catalog, CatalogError, Game, GameSource, LaunchTarget, WHISKY_RUNNER_ID,
+    WINE_STAGING_RUNNER_ID, WINLATOR_RUNNER_ID, WineGameCompatibility, WineGameInventoryEntry,
+    WineGraphicsBackend, WineGraphicsOptions, WineProfile, WinlatorDistribution, WinlatorProfile,
+    WinlatorShortcutInventoryEntry, is_console_runner_id, is_wine_runner_id,
 };
 use futures_util::StreamExt;
 use game_detail::{
@@ -1802,7 +1802,7 @@ async fn purge_plugin_compile_cache() -> Result<usize, String> {
 }
 
 fn wine_runner_status_view() -> WineRunnerStatusView {
-    if cfg!(target_os = "macos") {
+    if cfg!(target_os = "macos") && !cfg!(feature = "app-store") {
         WineRunnerStatusView {
             state: "ready",
             available: true,
@@ -1814,15 +1814,21 @@ fn wine_runner_status_view() -> WineRunnerStatusView {
         WineRunnerStatusView {
             state: "unavailable",
             available: false,
-            message: "Wine-Staging profiles are available on macOS only.".into(),
+            message: if cfg!(feature = "app-store") {
+                "Wine runners are not available in the Mac App Store edition.".into()
+            } else {
+                "Wine-Staging profiles are available on macOS only.".into()
+            },
             version: "built-in",
         }
     }
 }
 
 fn require_wine_runner_platform() -> Result<(), String> {
-    if cfg!(target_os = "macos") {
+    if cfg!(target_os = "macos") && !cfg!(feature = "app-store") {
         Ok(())
+    } else if cfg!(feature = "app-store") {
+        Err("Wine runners are not available in the Mac App Store edition.".into())
     } else {
         Err("Wine-Staging profiles are available on macOS only.".into())
     }
@@ -1999,6 +2005,7 @@ fn wine_profile_view(catalog: &Catalog, profile: &WineProfile) -> WineProfileVie
             WineGraphicsBackend::WineD3d => "wine_d3d",
             WineGraphicsBackend::DxvkMacos => "dxvk_macos",
             WineGraphicsBackend::Dxmt => "dxmt",
+            WineGraphicsBackend::D3dMetal => "d3d_metal",
             WineGraphicsBackend::Auto => "auto",
         },
         graphics_summary: match &profile.graphics.backend {
@@ -2009,6 +2016,7 @@ fn wine_profile_view(catalog: &Catalog, profile: &WineProfile) -> WineProfileVie
             WineGraphicsBackend::Dxmt => {
                 "DXMT · DirectX 10/11 via Metal, en attente d’un moteur Wine compatible"
             }
+            WineGraphicsBackend::D3dMetal => "D3DMetal · DirectX 11/12 via Whisky",
             WineGraphicsBackend::Auto => "Compatibilité automatique par jeu",
         },
     }
@@ -2032,6 +2040,7 @@ fn wine_graphics_backend_label(backend: WineGraphicsBackend) -> &'static str {
         WineGraphicsBackend::WineD3d => "Wine 3D",
         WineGraphicsBackend::DxvkMacos => "DXVK-macOS",
         WineGraphicsBackend::Dxmt => "DXMT",
+        WineGraphicsBackend::D3dMetal => "D3DMetal",
         WineGraphicsBackend::Auto => "automatic compatibility",
     }
 }
@@ -3138,6 +3147,7 @@ fn apply_wine_auto_apply_to_candidates(
                         WineGraphicsBackend::WineD3d
                     },
                     virtual_desktop: None,
+                    metal_hud: false,
                 },
                 dxmt_engine_supported: None,
                 macos_retina_mode_enabled: None,
@@ -4386,7 +4396,10 @@ async fn ensure_dxvk_macos_for_automatic_game(
     inventory: &WineGameInventoryEntry,
     state: &AppState,
 ) -> Result<bool, String> {
-    if !automatic_dxvk_is_eligible(inventory) {
+    if profile.graphics.backend == WineGraphicsBackend::D3dMetal
+        || inventory.compatibility.graphics.backend == WineGraphicsBackend::D3dMetal
+        || !automatic_dxvk_is_eligible(inventory)
+    {
         return Ok(false);
     }
 
@@ -4504,7 +4517,7 @@ async fn retry_wine_game_in_compatibility(
                     runner_id,
                     profile_id,
                     game_ref,
-                } if runner_id == WINE_STAGING_RUNNER_ID => {
+                } if is_wine_runner_id(runner_id) => {
                     Some((profile_id.clone(), game_ref.clone()))
                 }
                 LaunchTarget::Direct
@@ -4531,6 +4544,12 @@ async fn retry_wine_game_in_compatibility(
             "Orivo has not selected a compatibility mode for this game yet. Launch it once first."
                 .to_string()
         })?;
+        if current == WineGraphicsBackend::D3dMetal {
+            return Err(
+                "D3DMetal games do not fall back to DXVK. Check your Whisky installation and try again."
+                    .into(),
+            );
+        }
         if current == WineGraphicsBackend::WineD3d {
             return Err(
                 "Wine 3D is already the final compatibility fallback for this game. Launch it again after updating its Wine engine or compatibility runtime."
@@ -8586,7 +8605,7 @@ async fn launch_game_inner(
                 runner_id,
                 profile_id,
                 game_ref,
-            } if runner_id == WINE_STAGING_RUNNER_ID => {
+            } if is_wine_runner_id(runner_id) => {
                 let profile = catalog.wine_profile(profile_id).cloned().ok_or_else(|| {
                     "This Wine profile is no longer available. Review its setup and try again."
                         .to_string()
@@ -8597,7 +8616,7 @@ async fn launch_game_inner(
                     .ok_or_else(|| {
                         "This Windows game needs to be reimported before it can launch.".to_string()
                     })?;
-                Some((profile, inventory, game_ref.clone()))
+                Some((runner_id.clone(), profile, inventory, game_ref.clone()))
             }
             LaunchTarget::Direct
             | LaunchTarget::Steam { .. }
@@ -8668,7 +8687,7 @@ async fn launch_game_inner(
                 runner_id,
                 profile_id,
                 game_ref,
-            } if runner_id != WINE_STAGING_RUNNER_ID
+            } if !is_wine_runner_id(runner_id)
                 && runner_id != WINLATOR_RUNNER_ID
                 && !is_console_runner_id(runner_id) =>
             {
@@ -8885,11 +8904,11 @@ async fn launch_game_inner(
     if wine_launch.is_some() {
         require_wine_runner_platform()?;
         let prepared_dxvk = match wine_launch.as_ref() {
-            Some((profile, inventory, _)) => {
+            Some((runner_id, profile, inventory, _)) if runner_id == WINE_STAGING_RUNNER_ID => {
                 ensure_dxvk_macos_for_automatic_game(&app, &game.id, profile, inventory, &state)
                     .await?
             }
-            None => false,
+            _ => false,
         };
 
         // Preparing DXVK persists a new profile state and resets the closed
@@ -8897,9 +8916,11 @@ async fn launch_game_inner(
         // before taking the launch lease, rather than launching with stale
         // clones that could race a disable/delete from Settings.
         if prepared_dxvk {
-            let (profile_id, game_ref) = wine_launch
+            let (runner_id, profile_id, game_ref) = wine_launch
                 .as_ref()
-                .map(|(profile, _, game_ref)| (profile.id.clone(), game_ref.clone()))
+                .map(|(runner_id, profile, _, game_ref)| {
+                    (runner_id.clone(), profile.id.clone(), game_ref.clone())
+                })
                 .ok_or_else(|| {
                     "This Wine profile is no longer available. Review its setup and try again."
                         .to_string()
@@ -8918,17 +8939,18 @@ async fn launch_game_inner(
                 .ok_or_else(|| {
                     "This Windows game needs to be reimported before it can launch.".to_string()
                 })?;
-            wine_launch = Some((profile, inventory, game_ref));
+            wine_launch = Some((runner_id, profile, inventory, game_ref));
         }
     }
 
-    if let Some((profile, inventory, game_ref)) = wine_launch {
+    if let Some((runner_id, profile, inventory, game_ref)) = wine_launch {
         let prefix_root = state.wine_prefix_root.clone();
         let catalog_path = state.catalog_path.clone();
         let current_catalog = Arc::clone(&state.catalog);
         let mutation = Arc::clone(&state.catalog_mutation);
         let app_for_monitor = app.clone();
         let game_id_for_monitor = game.id.clone();
+        let is_whisky = runner_id == WHISKY_RUNNER_ID;
         let (selected_backend, macos_retina_mode_enabled) =
             tauri::async_runtime::spawn_blocking(move || {
                 // Prefix mutation (DXVK initialization/copy) and a launch cannot
@@ -8937,12 +8959,16 @@ async fn launch_game_inner(
                 let _mutation = mutation
                     .lock()
                     .map_err(|_| wine_runner::WineRunnerError::InvalidProfile)?;
-                // Wine-Staging is a trusted native reference adapter, not a
-                // Wasm component. It constructs the same typed launch-intent
-                // shape that WIT runner `prepare-launch` describes, directly
-                // from catalog-owned opaque IDs. No WIT mode string, path, or
-                // argument crosses this boundary.
-                let intent = wine_runner::WineLaunchIntent::new(&profile.id, &game_ref)?;
+                // Wine-Staging and Whisky are trusted native reference adapters,
+                // not Wasm components. They construct the same typed
+                // launch-intent shape that WIT runner `prepare-launch`
+                // describes, directly from catalog-owned opaque IDs. No WIT
+                // mode string, path, or argument crosses this boundary.
+                let intent = if is_whisky {
+                    wine_runner::WineLaunchIntent::whisky(&profile.id, &game_ref)?
+                } else {
+                    wine_runner::WineLaunchIntent::new(&profile.id, &game_ref)?
+                };
                 let prepared =
                     wine_runner::prepare_wine_launch(&profile, &inventory, &intent, &prefix_root)?;
                 let selected_backend = prepared.graphics_backend();
@@ -9009,9 +9035,10 @@ async fn launch_game_inner(
             .map_err(|error| error.to_string())?;
         let retina_status =
             matches!(macos_retina_mode_enabled, Some(true)).then_some(" · affichage Retina natif");
+        let runner_name = if is_whisky { "Whisky" } else { "Wine-Staging" };
         return Ok(LaunchResult {
             status: format!(
-                "Launching {title} with Wine-Staging · {}{}",
+                "Launching {title} with {runner_name} · {}{}",
                 wine_graphics_backend_label(selected_backend),
                 retina_status.unwrap_or_default(),
             ),
@@ -10134,13 +10161,14 @@ fn target_launchable(target: &LaunchTarget, game: &Game, catalog: &Catalog) -> b
             runner_id,
             profile_id,
             game_ref,
-        } if runner_id == WINE_STAGING_RUNNER_ID => {
+        } if is_wine_runner_id(runner_id) => {
             !moved_games::marked_missing(game)
                 && catalog
-                .wine_profile(profile_id)
-                .is_some_and(|profile| profile.enabled)
+                    .wine_profile(profile_id)
+                    .is_some_and(|profile| profile.enabled)
                 && catalog.wine_inventory_entry(profile_id, game_ref).is_some()
                 && cfg!(target_os = "macos")
+                && !cfg!(feature = "app-store")
         }
         // Winlator is the Android answer to the same question Wine answers
         // on macOS, and the same two host-private records have to be there.
@@ -10316,6 +10344,9 @@ fn launch_option_label(target: &LaunchTarget, catalog: &Catalog) -> String {
             if runner_id == WINE_STAGING_RUNNER_ID {
                 return "Wine-Staging".into();
             }
+            if runner_id == WHISKY_RUNNER_ID {
+                return "Whisky".into();
+            }
             catalog
                 .runner_profile(profile_id)
                 .map(|profile| profile.display_name.clone())
@@ -10420,7 +10451,7 @@ fn game_view(game: &Game, catalog: &Catalog, cache_dir: Option<&Path>) -> GameVi
         developer: developer_of(game),
         genre: genre_for_game(game),
         source: match &game.launch_target {
-            LaunchTarget::Runner { runner_id, .. } if runner_id == WINE_STAGING_RUNNER_ID => "wine",
+            LaunchTarget::Runner { runner_id, .. } if is_wine_runner_id(runner_id) => "wine",
             LaunchTarget::Direct
             | LaunchTarget::Steam { .. }
             | LaunchTarget::Runner { .. }
@@ -10658,7 +10689,7 @@ fn presentation_catalog(stored_catalog: &Catalog, include_showcase: bool) -> Cat
                         runner_id,
                         profile_id,
                         game_ref,
-                    } if runner_id == WINE_STAGING_RUNNER_ID
+                    } if is_wine_runner_id(runner_id)
                         && profile_id == &entry.profile_id
                         && game_ref == &entry.game_ref
                 )

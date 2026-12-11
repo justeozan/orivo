@@ -28,6 +28,16 @@ const SCHEMA_VERSION_V8: u32 = 8;
 /// opaque runner identifier, never a Wine executable path or command.
 pub const WINE_STAGING_RUNNER_ID: &str = "com.orivo.wine-staging";
 
+/// The stable identity for Orivo's Whisky / D3DMetal Wine runner on macOS.
+/// Like `WINE_STAGING_RUNNER_ID`, it is an opaque identifier and never names
+/// an app bundle, binary path or bottle directory.
+pub const WHISKY_RUNNER_ID: &str = "com.orivo.whisky";
+
+/// Whether a runner identifier belongs to one of Orivo's built-in Wine runners.
+pub fn is_wine_runner_id(runner_id: &str) -> bool {
+    runner_id == WINE_STAGING_RUNNER_ID || runner_id == WHISKY_RUNNER_ID
+}
+
 /// The stable identity for Orivo's Winlator runner on Android. Like every
 /// runner id it is opaque: never an Android package name, an activity class,
 /// or an intent.
@@ -515,6 +525,10 @@ pub struct WineGraphicsOptions {
     /// The desktop name and argument shape remain host-owned.
     #[serde(default)]
     pub virtual_desktop: Option<WineVirtualDesktop>,
+    /// Show Apple's Metal performance HUD (`MTL_HUD_ENABLED=1`) when running
+    /// with D3DMetal. Defaults to off so existing profiles load unchanged.
+    #[serde(default)]
+    pub metal_hud: bool,
 }
 
 /// Graphics translation implementations supported by the built-in Wine host.
@@ -530,6 +544,10 @@ pub enum WineGraphicsBackend {
     /// after the native host has verified that the chosen Wine engine exports
     /// the required macOS driver API; no plugin/WebView value can enable it.
     Dxmt,
+    /// Apple's D3DMetal translation layer, provided solely by a user-installed
+    /// Whisky Wine runtime. Never installs DXVK or sets DXVK DLL overrides,
+    /// and never falls back silently to DXVK.
+    D3dMetal,
     /// Automatically resolve the best host-supported backend for a newly
     /// imported game. This value is valid only for game inventory policies,
     /// never as the legacy profile-wide setting.
@@ -661,6 +679,7 @@ fn default_wine_game_graphics_options() -> WineGraphicsOptions {
     WineGraphicsOptions {
         backend: WineGraphicsBackend::Auto,
         virtual_desktop: None,
+        metal_hud: false,
     }
 }
 
@@ -1491,7 +1510,7 @@ impl Catalog {
     pub fn add(&mut self, game: Game) -> Result<(), CatalogError> {
         game.validate()?;
         if let Some((runner_id, profile_id, game_ref)) = runner_target_key(&game) {
-            if runner_id == WINE_STAGING_RUNNER_ID {
+            if is_wine_runner_id(runner_id) {
                 self.validate_wine_runner_reference(profile_id, game_ref)?;
             }
             if runner_id == WINLATOR_RUNNER_ID {
@@ -1815,7 +1834,7 @@ impl Catalog {
             CatalogError::Invalid("upsert_runner requires a runner launch target".into())
         })?;
 
-        if runner_id == WINE_STAGING_RUNNER_ID {
+        if is_wine_runner_id(runner_id) {
             self.validate_wine_runner_reference(profile_id, game_ref)?;
         }
         if runner_id == WINLATOR_RUNNER_ID {
@@ -2479,7 +2498,7 @@ impl Catalog {
             runner_target_key(&runner_game).ok_or_else(|| {
                 CatalogError::Invalid("Wine association requires a runner game".into())
             })?;
-        if runner_id != WINE_STAGING_RUNNER_ID
+        if !is_wine_runner_id(runner_id)
             || profile_id != inventory.profile_id
             || game_ref != inventory.game_ref
         {
@@ -2538,7 +2557,7 @@ impl Catalog {
                     runner_id,
                     profile_id: target_profile_id,
                     ..
-                } if runner_id == WINE_STAGING_RUNNER_ID && target_profile_id == profile_id
+                } if is_wine_runner_id(runner_id) && target_profile_id == profile_id
             )
         });
         candidate.validate()?;
@@ -2740,7 +2759,7 @@ impl Catalog {
                         "duplicate runner game reference for profile".into(),
                     ));
                 }
-                if runner_id == WINE_STAGING_RUNNER_ID {
+                if is_wine_runner_id(runner_id) {
                     let profile = wine_profiles.get(profile_id).ok_or_else(|| {
                         CatalogError::Invalid("Wine game references an unknown profile".into())
                     })?;
@@ -2787,7 +2806,7 @@ impl Catalog {
                 // not cost the user the games it imported, and an orphan simply
                 // reports why it cannot start. What is refused is a card
                 // pointing at a profile that exists and disagrees with it.
-                if runner_id != WINE_STAGING_RUNNER_ID
+                if !is_wine_runner_id(runner_id)
                     && runner_id != WINLATOR_RUNNER_ID
                     && !is_console_runner_id(runner_id)
                     && let Some(profile) = runner_profiles.get(profile_id)
@@ -6818,5 +6837,40 @@ mod tests {
 
         assert!(resolve_executable(&bundle).is_err());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn accepts_whisky_runner_and_d3dmetal_graphics_options() {
+        let mut profile = wine_profile();
+        profile.graphics = WineGraphicsOptions {
+            backend: WineGraphicsBackend::D3dMetal,
+            virtual_desktop: None,
+            metal_hud: true,
+        };
+        assert!(profile.validate().is_ok());
+
+        let json = serde_json::to_value(&profile.graphics).unwrap();
+        assert_eq!(json["backend"], "d3d_metal");
+        assert_eq!(json["metal_hud"], true);
+
+        // Existing catalogs without `metal_hud` still deserialize cleanly.
+        let legacy: WineGraphicsOptions =
+            serde_json::from_value(serde_json::json!({ "backend": "d3d_metal" })).unwrap();
+        assert_eq!(legacy.backend, WineGraphicsBackend::D3dMetal);
+        assert!(!legacy.metal_hud);
+
+        let mut catalog = Catalog::default();
+        catalog.upsert_wine_profile(profile).unwrap();
+        catalog
+            .upsert_wine_inventory(wine_inventory_entry("wine-game-whisky"))
+            .unwrap();
+        let mut game = wine_runner_game("wine-game-whisky", "Death Stranding");
+        game.launch_target = LaunchTarget::Runner {
+            runner_id: WHISKY_RUNNER_ID.into(),
+            profile_id: "wine-profile-1".into(),
+            game_ref: "wine-game-whisky".into(),
+        };
+        catalog.upsert_runner(game).unwrap();
+        assert!(catalog.validate().is_ok());
     }
 }
