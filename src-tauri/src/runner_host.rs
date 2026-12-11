@@ -1118,7 +1118,19 @@ fn canonical_file_inside(path: &Path, root: &Path) -> Result<PathBuf, RunnerHost
 /// Resolve the emulation application to the file a process can start. A macOS
 /// bundle is resolved through its own `Info.plist`, exactly as a locally
 /// imported game is, and the result still has to be a regular executable file.
+/// For the Whisky runner plugin, selecting `Whisky.app` resolves through its
+/// allowlisted bundle identifier to the user's installed Whisky `wine64`
+/// runtime so macOS users do not have to navigate hidden `~/Library` folders.
 pub fn resolve_application(profile: &RunnerProfile) -> Result<PathBuf, RunnerHostError> {
+    if profile.plugin_id == crate::catalog::WHISKY_RUNNER_ID
+        && profile
+            .application
+            .extension()
+            .is_some_and(|extension| extension == "app")
+        && profile.application.is_dir()
+    {
+        return resolve_whisky_bundle_wine(&profile.application);
+    }
     let executable = crate::catalog::resolve_executable(&profile.application)
         .map_err(|_| RunnerHostError::ApplicationUnavailable)?;
     let executable =
@@ -1127,6 +1139,40 @@ pub fn resolve_application(profile: &RunnerProfile) -> Result<PathBuf, RunnerHos
         return Err(RunnerHostError::ApplicationUnavailable);
     }
     Ok(executable)
+}
+
+fn resolve_whisky_bundle_wine(bundle: &Path) -> Result<PathBuf, RunnerHostError> {
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .ok_or(RunnerHostError::ApplicationUnavailable)?;
+    resolve_whisky_bundle_wine_in(bundle, &home)
+}
+
+pub(crate) fn resolve_whisky_bundle_wine_in(
+    bundle: &Path,
+    home: &Path,
+) -> Result<PathBuf, RunnerHostError> {
+    const ALLOWED_WHISKY_BUNDLES: &[&str] = &["com.franke.Whisky", "com.isaacmarovitz.Whisky"];
+    let info_path = bundle.join("Contents/Info.plist");
+    let bundle_id = plist::Value::from_file(&info_path)
+        .ok()
+        .and_then(|value| value.into_dictionary())
+        .and_then(|dictionary| dictionary.get("CFBundleIdentifier").cloned())
+        .and_then(|value| value.into_string())
+        .ok_or(RunnerHostError::ApplicationUnavailable)?;
+    if !ALLOWED_WHISKY_BUNDLES.contains(&bundle_id.as_str()) {
+        return Err(RunnerHostError::ApplicationUnavailable);
+    }
+    let candidate = home
+        .join("Library/Application Support")
+        .join(&bundle_id)
+        .join("Libraries/Wine/bin/wine64");
+    crate::wine_runner::validate_whisky_wine_candidate(
+        &candidate,
+        cfg!(all(target_os = "macos", not(test))),
+    )
+    .map_err(|_| RunnerHostError::ApplicationUnavailable)
 }
 
 #[cfg(unix)]

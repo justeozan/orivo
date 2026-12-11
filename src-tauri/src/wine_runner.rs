@@ -413,17 +413,42 @@ fn whisky_probe_error(error: WineRunnerError) -> WineRunnerError {
     }
 }
 
-fn validate_whisky_wine_candidate(
+pub(crate) fn validate_whisky_wine_candidate(
     candidate: &Path,
     require_mach_o: bool,
 ) -> Result<PathBuf, WineRunnerError> {
-    // Reject leaf symlinks before canonicalising so a planted link in Whisky's
-    // Libraries folder cannot redirect execution to an arbitrary binary.
     let link_metadata = fs::symlink_metadata(candidate).map_err(wine_probe_path_error)?;
-    if link_metadata.file_type().is_symlink() || !link_metadata.is_file() {
+    let canonical = if link_metadata.file_type().is_symlink() {
+        // Wine 10+/11 WoW64 layouts (including Frank's Whisky) ship
+        // `Wine/bin/wine64` as a relative symlink to
+        // `../lib/wine/x86_64-unix/wine`. Allow only a relative leaf symlink
+        // inside a `bin/` directory whose canonical target stays within the
+        // enclosing Wine root so a planted link cannot redirect execution
+        // outside Whisky's runtime tree.
+        let link_target = fs::read_link(candidate).map_err(wine_probe_path_error)?;
+        if link_target.is_absolute() {
+            return Err(WineRunnerError::InvalidWine);
+        }
+        let Some(bin_dir) = candidate.parent() else {
+            return Err(WineRunnerError::InvalidWine);
+        };
+        if bin_dir.file_name() != Some(std::ffi::OsStr::new("bin")) {
+            return Err(WineRunnerError::InvalidWine);
+        }
+        let Some(wine_root) = bin_dir.parent() else {
+            return Err(WineRunnerError::InvalidWine);
+        };
+        let canonical_root = fs::canonicalize(wine_root).map_err(wine_probe_path_error)?;
+        let canonical = fs::canonicalize(candidate).map_err(wine_probe_path_error)?;
+        if !canonical.starts_with(&canonical_root) {
+            return Err(WineRunnerError::InvalidWine);
+        }
+        canonical
+    } else if link_metadata.is_file() {
+        fs::canonicalize(candidate).map_err(wine_probe_path_error)?
+    } else {
         return Err(WineRunnerError::InvalidWine);
-    }
-    let canonical = fs::canonicalize(candidate).map_err(wine_probe_path_error)?;
+    };
     let metadata = fs::symlink_metadata(&canonical).map_err(wine_probe_path_error)?;
     if metadata.file_type().is_symlink() || !metadata.is_file() || !is_executable(&canonical) {
         return Err(WineRunnerError::InvalidWine);
@@ -2653,6 +2678,29 @@ mod tests {
         symlink(&wine, &linked).unwrap();
         assert_eq!(
             probe_whisky_wine(&linked, &AtomicBool::new(false)),
+            Err(WineRunnerError::InvalidWine)
+        );
+
+        // Wine 10+/11 WoW64 Whisky layout: `Wine/bin/wine64 -> ../lib/wine/x86_64-unix/wine`.
+        let wine_root = root.join("Wine");
+        let bin_dir = wine_root.join("bin");
+        let unix_dir = wine_root.join("lib/wine/x86_64-unix");
+        fs::create_dir_all(&bin_dir).unwrap();
+        fs::create_dir_all(&unix_dir).unwrap();
+        let wow64_target = unix_dir.join("wine");
+        fs::write(&wow64_target, "#!/bin/sh\necho 'wine-11.19'\n").unwrap();
+        fs::set_permissions(&wow64_target, fs::Permissions::from_mode(0o755)).unwrap();
+        let wow64_link = bin_dir.join("wine64");
+        symlink("../lib/wine/x86_64-unix/wine", &wow64_link).unwrap();
+        assert_eq!(
+            probe_whisky_wine(&wow64_link, &AtomicBool::new(false)),
+            Ok(fs::canonicalize(&wow64_target).unwrap())
+        );
+
+        let escape_link = bin_dir.join("wine64-escape");
+        symlink("../../wine64", &escape_link).unwrap();
+        assert_eq!(
+            probe_whisky_wine(&escape_link, &AtomicBool::new(false)),
             Err(WineRunnerError::InvalidWine)
         );
 

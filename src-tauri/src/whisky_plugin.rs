@@ -517,3 +517,56 @@ fn whisky_plugin_cards_survive_plugin_uninstall_and_profile_deletion_cleans_up()
     assert!(after_delete.games.is_empty());
     assert!(after_delete.validate().is_ok());
 }
+
+#[cfg(unix)]
+#[test]
+fn whisky_app_bundle_resolves_allowlisted_bundle_id_and_rejects_others() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let root = std::env::temp_dir().join(format!(
+        "orivo-whisky-bundle-resolve-{}-{}",
+        std::process::id(),
+        unix_millis(),
+    ));
+    let home = root.join("home");
+    let wine_root = home.join("Library/Application Support/com.franke.Whisky/Libraries/Wine");
+    let bin_dir = wine_root.join("bin");
+    let unix_dir = wine_root.join("lib/wine/x86_64-unix");
+    fs::create_dir_all(&bin_dir).unwrap();
+    fs::create_dir_all(&unix_dir).unwrap();
+
+    let real_wine = unix_dir.join("wine");
+    fs::write(&real_wine, "#!/bin/sh\necho 'wine-11.19'\n").unwrap();
+    fs::set_permissions(&real_wine, fs::Permissions::from_mode(0o755)).unwrap();
+    symlink("../lib/wine/x86_64-unix/wine", bin_dir.join("wine64")).unwrap();
+
+    let whisky_app = root.join("Whisky.app");
+    fs::create_dir_all(whisky_app.join("Contents")).unwrap();
+    fs::write(
+        whisky_app.join("Contents/Info.plist"),
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>com.franke.Whisky</string></dict></plist>"#,
+    )
+    .unwrap();
+
+    let resolved = crate::runner_host::resolve_whisky_bundle_wine_in(&whisky_app, &home)
+        .expect("allowlisted Whisky.app must resolve to Wine binary");
+    assert_eq!(resolved, fs::canonicalize(&real_wine).unwrap());
+
+    let foreign_app = root.join("Other.app");
+    fs::create_dir_all(foreign_app.join("Contents")).unwrap();
+    fs::write(
+        foreign_app.join("Contents/Info.plist"),
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>com.example.Other</string></dict></plist>"#,
+    )
+    .unwrap();
+
+    assert_eq!(
+        crate::runner_host::resolve_whisky_bundle_wine_in(&foreign_app, &home),
+        Err(RunnerHostError::ApplicationUnavailable)
+    );
+    fs::remove_dir_all(&root).unwrap();
+}

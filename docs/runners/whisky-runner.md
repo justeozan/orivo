@@ -11,11 +11,14 @@ runner component in [`plugins/whisky/`](../../plugins/whisky/).
   uninstallers, redistributables and crash handlers, and returns a typed
   `LaunchIntent` with opaque ids only (`x:<lowercase-hex>`).
 - **Host (`src-tauri/src/runner_host.rs` + `src-tauri/src/wine_runner.rs`)**:
-  validates the user-selected Whisky `wine64` binary via `probe_whisky_wine`
-  (rejecting symlinks, non-executables, non-Mach-O binaries on macOS, and the
-  Mac App Store edition), creates and initialises an Orivo-owned private Wine
-  prefix under `<app_data>/wine-prefixes/<profile_id>` without touching
-  Whisky's `BottleVM.plist` or container bottles, strips inherited
+  resolves a user-selected `Whisky.app` bundle (allowlisted `com.franke.Whisky`
+  or `com.isaacmarovitz.Whisky`) or direct `wine64` binary via
+  `probe_whisky_wine` (allowing Wine 10+/11 relative `bin/wine64` symlinks
+  staying inside `Wine/`, while rejecting escaping symlinks, non-executables,
+  non-Mach-O binaries on macOS, and the Mac App Store edition), creates and
+  initialises an Orivo-owned private Wine prefix under
+  `<app_data>/wine-prefixes/<profile_id>` without touching Whisky's
+  `BottleVM.plist` or container bottles, strips inherited
   `WINE*`/`DYLD*`/`WINEDLLOVERRIDES` variables, and sets
   `ROSETTA_ADVERTISE_AVX=1`.
 
