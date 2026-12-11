@@ -5,7 +5,7 @@
 //! those identifiers through private catalog data, rechecks every filesystem
 //! boundary, then builds a tokenised `Command` without involving a shell.
 
-pub use crate::catalog::WINE_STAGING_RUNNER_ID;
+pub use crate::catalog::{WHISKY_RUNNER_ID, WINE_STAGING_RUNNER_ID};
 use crate::catalog::{
     WineGameInventoryEntry, WineGraphicsBackend, WineGraphicsOptions, WinePrefixLayout,
     WineProfile, WineVirtualDesktop,
@@ -89,6 +89,7 @@ pub struct WineLaunchIntent {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WineLaunchMode {
     WineStaging,
+    Whisky,
 }
 
 impl WineLaunchIntent {
@@ -101,6 +102,21 @@ impl WineLaunchIntent {
             profile_id: profile_id.into(),
             game_ref: game_ref.into(),
             mode: WineLaunchMode::WineStaging,
+        })
+    }
+
+    /// Construct a host-only launch intent targeting Whisky's Wine runtime
+    /// with D3DMetal. Uses Orivo's own private prefix rather than Whisky's
+    /// container directory so Orivo never mutates Whisky's plist state.
+    pub fn whisky(profile_id: &str, game_ref: &str) -> Result<Self, WineRunnerError> {
+        if !valid_opaque_id(profile_id) || !valid_opaque_id(game_ref) {
+            return Err(WineRunnerError::InvalidIntent);
+        }
+        Ok(Self {
+            runner_id: WHISKY_RUNNER_ID.into(),
+            profile_id: profile_id.into(),
+            game_ref: game_ref.into(),
+            mode: WineLaunchMode::Whisky,
         })
     }
 
@@ -142,6 +158,9 @@ pub enum WineRunnerError {
     DxvkDownload,
     DxvkRuntimeUnavailable,
     DxmtRuntimeUnavailable,
+    WhiskyMissing,
+    D3dMetalRuntimeUnavailable,
+    AppStoreRestricted,
     PrefixInitialization,
     DxvkInstallation,
     ProcessStart,
@@ -192,6 +211,15 @@ impl std::fmt::Display for WineRunnerError {
             }
             Self::DxmtRuntimeUnavailable => {
                 "This Wine engine does not yet have Orivo's verified DXMT Metal runtime. Choose a compatible Wine engine or retry in compatibility mode."
+            }
+            Self::WhiskyMissing => {
+                "Whisky's Wine runtime could not be found. Install Whisky and its Wine libraries, then try again."
+            }
+            Self::D3dMetalRuntimeUnavailable => {
+                "D3DMetal requires a Whisky Wine runtime and cannot fall back to DXVK."
+            }
+            Self::AppStoreRestricted => {
+                "This runner is not available in the Mac App Store edition."
             }
             Self::PrefixInitialization => {
                 "Orivo could not configure this profile's private Wine environment."
@@ -306,6 +334,72 @@ pub fn probe_wine_staging(
         } else {
             Err(WineRunnerError::InvalidWine)
         };
+    }
+    Ok(wine_binary)
+}
+
+/// Validate a user-installed Whisky Wine binary (`wine64`). Unlike
+/// `probe_wine_staging`, Whisky bundles WineCX / GPTK rather than Wine-Staging,
+/// so `--version` is checked for a Wine banner without requiring `"staging"`.
+/// Refuses symlinks, non-executable files, non-Mach-O binaries (in shipping
+/// macOS builds), and the Mac App Store edition.
+pub fn probe_whisky_wine(
+    selected: &Path,
+    cancelled: &AtomicBool,
+) -> Result<PathBuf, WineRunnerError> {
+    if cfg!(feature = "app-store") {
+        return Err(WineRunnerError::AppStoreRestricted);
+    }
+    cancelled_or(cancelled)?;
+    let wine_binary = validate_whisky_wine_candidate(
+        selected,
+        cfg!(all(target_os = "macos", not(test))),
+    )
+    .map_err(whisky_probe_error)?;
+
+    let probe_prefix = ProbePrefix::create()?;
+    let mut probe = Command::new(&wine_binary);
+    clear_untrusted_wine_environment(&mut probe);
+    let mut child = probe
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .env("WINEPREFIX", probe_prefix.path())
+        .spawn()
+        .map_err(|error| whisky_probe_error(wine_probe_path_error(error)))?;
+    let deadline = Instant::now() + WINE_PROBE_TIMEOUT;
+    let status = loop {
+        if cancelled.load(Ordering::Acquire) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(WineRunnerError::Cancelled);
+        }
+        match child.try_wait().map_err(|_| WineRunnerError::InvalidWine)? {
+            Some(status) => break status,
+            None if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(WineRunnerError::InvalidWine);
+            }
+            None => thread::sleep(Duration::from_millis(20)),
+        }
+    };
+    let output = child
+        .wait_with_output()
+        .map_err(|_| WineRunnerError::InvalidWine)?;
+    cancelled_or(cancelled)?;
+    if !status.success() || !output.status.success() {
+        return Err(WineRunnerError::InvalidWine);
+    }
+    let version = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    )
+    .to_ascii_lowercase();
+    if !is_wine_version(&version) {
+        return Err(WineRunnerError::InvalidWine);
     }
     Ok(wine_binary)
 }
@@ -436,6 +530,79 @@ fn default_wine_staging_locations() -> Vec<PathBuf> {
     .collect()
 }
 
+/// Relative location where Whisky installs its Wine + D3DMetal runtime under
+/// the user's Library folder. Orivo never bundles, downloads, or redistributes
+/// Whisky or Apple's Game Porting Toolkit; it only detects a runtime the user
+/// already installed.
+#[allow(dead_code)]
+const WHISKY_WINE_RELATIVE_PATH: &str =
+    "Library/Application Support/com.isaacmarovitz.Whisky/Libraries/Wine/bin/wine64";
+
+/// Probe the fixed conventional macOS location of a user-installed Whisky Wine
+/// binary without executing it. Never inspects `$PATH`, `~/.wine`, or any
+/// inherited `WINEPREFIX`, and is disabled in the Mac App Store edition.
+#[allow(dead_code)]
+pub fn detect_whisky_wine(cancelled: &AtomicBool) -> Result<Option<PathBuf>, WineRunnerError> {
+    if cfg!(not(target_os = "macos")) || cfg!(feature = "app-store") {
+        return Ok(None);
+    }
+    detect_whisky_wine_in(&default_whisky_wine_locations(), cancelled)
+}
+
+#[allow(dead_code)]
+fn default_whisky_wine_locations() -> Vec<PathBuf> {
+    let Some(home) = std::env::var_os("HOME") else {
+        return Vec::new();
+    };
+    let home = PathBuf::from(home);
+    if !home.is_absolute() {
+        return Vec::new();
+    }
+    vec![home.join(WHISKY_WINE_RELATIVE_PATH)]
+}
+
+#[allow(dead_code)]
+fn detect_whisky_wine_in(
+    candidates: &[PathBuf],
+    cancelled: &AtomicBool,
+) -> Result<Option<PathBuf>, WineRunnerError> {
+    for candidate in candidates {
+        cancelled_or(cancelled)?;
+        if let Ok(validated) = validate_whisky_wine_candidate(candidate, true) {
+            return Ok(Some(validated));
+        }
+    }
+    Ok(None)
+}
+
+fn whisky_probe_error(error: WineRunnerError) -> WineRunnerError {
+    match error {
+        WineRunnerError::WineMissing => WineRunnerError::WhiskyMissing,
+        other => other,
+    }
+}
+
+fn validate_whisky_wine_candidate(
+    candidate: &Path,
+    require_mach_o: bool,
+) -> Result<PathBuf, WineRunnerError> {
+    // Reject leaf symlinks before canonicalising so a planted link in Whisky's
+    // Libraries folder cannot redirect execution to an arbitrary binary.
+    let link_metadata = fs::symlink_metadata(candidate).map_err(wine_probe_path_error)?;
+    if link_metadata.file_type().is_symlink() || !link_metadata.is_file() {
+        return Err(WineRunnerError::InvalidWine);
+    }
+    let canonical = fs::canonicalize(candidate).map_err(wine_probe_path_error)?;
+    let metadata = fs::symlink_metadata(&canonical).map_err(wine_probe_path_error)?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() || !is_executable(&canonical) {
+        return Err(WineRunnerError::InvalidWine);
+    }
+    if require_mach_o && !is_mach_o_binary(&canonical) {
+        return Err(WineRunnerError::InvalidWine);
+    }
+    Ok(canonical)
+}
+
 /// The scan intentionally knows only profile-scoped folders. Directory
 /// symlinks are never followed, and every candidate is canonicalised again
 /// before it receives an opaque reference.
@@ -507,12 +674,22 @@ pub fn prepare_wine_launch(
     intent: &WineLaunchIntent,
     prefix_root: &Path,
 ) -> Result<PreparedWineLaunch, WineRunnerError> {
-    if intent.runner_id() != WINE_STAGING_RUNNER_ID
+    let expected_runner_id = match intent.mode() {
+        WineLaunchMode::WineStaging => WINE_STAGING_RUNNER_ID,
+        WineLaunchMode::Whisky => WHISKY_RUNNER_ID,
+    };
+    if intent.runner_id() != expected_runner_id
         || intent.profile_id() != profile.id
         || intent.game_ref() != game.game_ref
-        || intent.mode() != WineLaunchMode::WineStaging
     {
         return Err(WineRunnerError::InvalidIntent);
+    }
+    if cfg!(feature = "app-store")
+        && (intent.mode() == WineLaunchMode::Whisky
+            || profile.graphics.backend == WineGraphicsBackend::D3dMetal
+            || game.compatibility.graphics.backend == WineGraphicsBackend::D3dMetal)
+    {
+        return Err(WineRunnerError::AppStoreRestricted);
     }
     if !profile.enabled {
         return Err(WineRunnerError::ProfileDisabled);
@@ -526,7 +703,12 @@ pub fn prepare_wine_launch(
     game.validate()
         .map_err(|_| WineRunnerError::GameNotLaunchable)?;
 
-    let wine_binary = probe_wine_staging(&profile.wine_binary, &AtomicBool::new(false))?;
+    let wine_binary = match intent.mode() {
+        WineLaunchMode::WineStaging => {
+            probe_wine_staging(&profile.wine_binary, &AtomicBool::new(false))?
+        }
+        WineLaunchMode::Whisky => probe_whisky_wine(&profile.wine_binary, &AtomicBool::new(false))?,
+    };
     let current = revalidate_wine_import_candidate(
         profile,
         &ScannedWineGame {
@@ -545,6 +727,10 @@ pub fn prepare_wine_launch(
     if game.fingerprint != current.fingerprint || game.game_ref != current.game_ref {
         return Err(WineRunnerError::GameNotLaunchable);
     }
+    // Option (b): Whisky launches use Orivo's own private managed prefix and
+    // borrow only Whisky's Wine binary. Writing into Whisky's container would
+    // couple Orivo to Whisky's version-checked `BottleVM.plist` and
+    // `Metadata.plist` schemas and risk clobbering user bottles.
     let prefix = match game.compatibility.prefix_layout {
         WinePrefixLayout::LegacySharedProfile => {
             ensure_managed_prefix(&profile.prefix, prefix_root, &profile.id)?
@@ -553,7 +739,14 @@ pub fn prepare_wine_launch(
             ensure_managed_game_prefix(prefix_root, &profile.id, &game.game_ref)?
         }
     };
-    let graphics = resolve_wine_game_graphics(profile, game, &wine_binary, prefix_root, &prefix)?;
+    let graphics = resolve_wine_game_graphics(
+        profile,
+        game,
+        intent.mode(),
+        &wine_binary,
+        prefix_root,
+        &prefix,
+    )?;
     let macos_retina_mode_enabled =
         synchronize_macos_retina_mode(&wine_binary, &prefix, profile.macos_retina_mode_enabled)?;
 
@@ -581,11 +774,43 @@ pub fn prepare_wine_launch(
 fn resolve_wine_game_graphics(
     profile: &WineProfile,
     game: &WineGameInventoryEntry,
+    mode: WineLaunchMode,
     wine_binary: &Path,
     prefix_root: &Path,
     prefix: &Path,
 ) -> Result<WineGraphicsOptions, WineRunnerError> {
     let requested = &game.compatibility.graphics;
+    let metal_hud = requested.metal_hud || profile.graphics.metal_hud;
+    // A D3DMetal profile or game must never silently fall back to DXVK (or
+    // Wine 3D): DXVK intercepts D3D10/11 and cannot run DirectX 12, so a
+    // mismatched Wine-Staging runtime fails explicitly instead.
+    if requested.backend == WineGraphicsBackend::D3dMetal
+        || profile.graphics.backend == WineGraphicsBackend::D3dMetal
+    {
+        if mode != WineLaunchMode::Whisky {
+            return Err(WineRunnerError::D3dMetalRuntimeUnavailable);
+        }
+        return Ok(WineGraphicsOptions {
+            backend: WineGraphicsBackend::D3dMetal,
+            virtual_desktop: requested.virtual_desktop.clone(),
+            metal_hud,
+        });
+    }
+    if mode == WineLaunchMode::Whisky {
+        let backend = match requested.backend {
+            WineGraphicsBackend::Auto | WineGraphicsBackend::D3dMetal => {
+                WineGraphicsBackend::D3dMetal
+            }
+            WineGraphicsBackend::WineD3d => WineGraphicsBackend::WineD3d,
+            WineGraphicsBackend::DxvkMacos => return Err(WineRunnerError::D3dMetalRuntimeUnavailable),
+            WineGraphicsBackend::Dxmt => return Err(WineRunnerError::DxmtRuntimeUnavailable),
+        };
+        return Ok(WineGraphicsOptions {
+            backend,
+            virtual_desktop: requested.virtual_desktop.clone(),
+            metal_hud,
+        });
+    }
     let backend = match requested.backend {
         WineGraphicsBackend::Auto => {
             match game
@@ -625,6 +850,9 @@ fn resolve_wine_game_graphics(
                 Some(WineGraphicsBackend::Dxmt) => {
                     return Err(WineRunnerError::DxmtRuntimeUnavailable);
                 }
+                Some(WineGraphicsBackend::D3dMetal) => {
+                    return Err(WineRunnerError::D3dMetalRuntimeUnavailable);
+                }
                 Some(WineGraphicsBackend::Auto) => return Err(WineRunnerError::InvalidProfile),
                 None => resolve_automatic_graphics_backend(
                     profile,
@@ -636,6 +864,7 @@ fn resolve_wine_game_graphics(
             }
         }
         WineGraphicsBackend::Dxmt => return Err(WineRunnerError::DxmtRuntimeUnavailable),
+        WineGraphicsBackend::D3dMetal => return Err(WineRunnerError::D3dMetalRuntimeUnavailable),
         WineGraphicsBackend::DxvkMacos => {
             ensure_dxvk_macos_game_runtime(profile, game, wine_binary, prefix_root, prefix)?;
             WineGraphicsBackend::DxvkMacos
@@ -645,6 +874,7 @@ fn resolve_wine_game_graphics(
     Ok(WineGraphicsOptions {
         backend,
         virtual_desktop: requested.virtual_desktop.clone(),
+        metal_hud,
     })
 }
 
@@ -716,6 +946,16 @@ impl PreparedWineLaunch {
             // prefix are selected; Wine's DXGI and all other components stay
             // on their bundled implementation for macOS compatibility.
             command.env("WINEDLLOVERRIDES", DXVK_MACOS_OVERRIDE);
+        } else if self.graphics.backend == WineGraphicsBackend::D3dMetal {
+            // D3DMetal relies on Whisky's Wine runtime DLLs directly: setting
+            // `WINEDLLOVERRIDES` for DXVK would intercept Direct3D and break
+            // DirectX 12. Rosetta 2 supports AVX on macOS Sequoia+ but hides it
+            // unless advertised, which DX12 games such as Death Stranding
+            // check at startup.
+            command.env("ROSETTA_ADVERTISE_AVX", "1");
+            if self.graphics.metal_hud {
+                command.env("MTL_HUD_ENABLED", "1");
+            }
         }
         // Wine must receive the authorised canonical pathname, not an open
         // descriptor such as `/dev/fd/9`: Unity and similar engines derive
@@ -973,6 +1213,11 @@ pub fn install_dxvk_macos(
     profile
         .validate()
         .map_err(|_| WineRunnerError::InvalidProfile)?;
+    // Installing DXVK DLLs into a D3DMetal prefix would hijack Direct3D and
+    // prevent DirectX 12 from reaching D3DMetal.
+    if profile.graphics.backend == WineGraphicsBackend::D3dMetal {
+        return Err(WineRunnerError::D3dMetalRuntimeUnavailable);
+    }
     package.validate()?;
     let prefix = ensure_managed_prefix(&profile.prefix, prefix_root, &profile.id)?;
     let wine_binary = probe_wine_staging(&profile.wine_binary, &AtomicBool::new(false))?;
@@ -2165,6 +2410,10 @@ fn clear_untrusted_wine_environment(command: &mut Command) {
         "DYLD_INSERT_LIBRARIES",
         "DYLD_LIBRARY_PATH",
         "DYLD_FRAMEWORK_PATH",
+        "DXVK_HUD",
+        "DXVK_ASYNC",
+        "MTL_HUD_ENABLED",
+        "ROSETTA_ADVERTISE_AVX",
     ] {
         command.env_remove(key);
     }
@@ -2173,7 +2422,7 @@ fn clear_untrusted_wine_environment(command: &mut Command) {
             continue;
         };
         let upper = key_name.to_ascii_uppercase();
-        if upper.starts_with("WINE") || upper.starts_with("DYLD_") {
+        if upper.starts_with("WINE") || upper.starts_with("DYLD_") || upper.starts_with("DXVK_") {
             command.env_remove(key);
         }
     }
@@ -2186,8 +2435,14 @@ fn is_wine_staging_version(version: &str) -> bool {
     })
 }
 
-#[cfg(all(target_os = "macos", not(test)))]
-fn is_macos_mach_o_binary(path: &Path) -> bool {
+fn is_wine_version(version: &str) -> bool {
+    version.lines().any(|line| {
+        let line = line.trim_start();
+        line.starts_with("wine-") || line.starts_with("wine64-")
+    })
+}
+
+fn is_mach_o_binary(path: &Path) -> bool {
     let mut magic = [0_u8; 4];
     fs::File::open(path)
         .and_then(|mut file| file.read_exact(&mut magic))
@@ -2205,6 +2460,11 @@ fn is_macos_mach_o_binary(path: &Path) -> bool {
                 | [0xca, 0xfe, 0xba, 0xbf]
                 | [0xbf, 0xba, 0xfe, 0xca]
         )
+}
+
+#[cfg(all(target_os = "macos", not(test)))]
+fn is_macos_mach_o_binary(path: &Path) -> bool {
+    is_mach_o_binary(path)
 }
 
 #[cfg(unix)]
@@ -2590,6 +2850,7 @@ mod tests {
             graphics: WineGraphicsOptions {
                 backend: WineGraphicsBackend::DxvkMacos,
                 virtual_desktop: None,
+                metal_hud: false,
             },
             macos_retina_mode_enabled: None,
         };
@@ -2746,6 +3007,317 @@ mod tests {
         assert_eq!(
             create_managed_prefix(&symlinked_root, "wine-profile-test"),
             Err(WineRunnerError::InvalidProfile)
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    fn write_whisky_binary(directory: &Path) -> PathBuf {
+        let wine = directory.join("wine64");
+        fs::write(
+            &wine,
+            "#!/bin/sh\nif [ \"${1:-}\" = \"-u\" ]; then\n  mkdir -p \"$WINEPREFIX\"\n  : > \"$WINEPREFIX/user.reg\"\n  exit 0\nfi\nif [ \"${1:-}\" = \"reg\" ]; then\n  exit 0\nfi\necho 'wine-7.7'\n",
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{PermissionsExt, symlink};
+            let mut permissions = fs::metadata(&wine).unwrap().permissions();
+            permissions.set_mode(0o755);
+            fs::set_permissions(&wine, permissions).unwrap();
+            symlink(&wine, directory.join("wineboot")).unwrap();
+        }
+        wine
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn whisky_detection_rejects_symlinks_non_executables_and_non_mach_o_binaries() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let root = temporary_directory("whisky-detect");
+        let valid = root.join("wine64");
+        // 64-bit little-endian Mach-O magic (`MH_MAGIC_64`).
+        fs::write(&valid, [0xcf, 0xfa, 0xed, 0xfe, 0, 0, 0, 0]).unwrap();
+        fs::set_permissions(&valid, fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert_eq!(
+            detect_whisky_wine_in(std::slice::from_ref(&valid), &AtomicBool::new(false)),
+            Ok(Some(fs::canonicalize(&valid).unwrap()))
+        );
+
+        let linked = root.join("wine64-symlink");
+        symlink(&valid, &linked).unwrap();
+        assert_eq!(
+            detect_whisky_wine_in(&[linked], &AtomicBool::new(false)),
+            Ok(None)
+        );
+
+        let non_executable = root.join("wine64-noexec");
+        fs::write(&non_executable, [0xcf, 0xfa, 0xed, 0xfe, 0, 0, 0, 0]).unwrap();
+        fs::set_permissions(&non_executable, fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(
+            detect_whisky_wine_in(&[non_executable], &AtomicBool::new(false)),
+            Ok(None)
+        );
+
+        let script = root.join("wine64-script");
+        fs::write(&script, b"#!/bin/sh\necho wine-7.7\n").unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(
+            detect_whisky_wine_in(&[script], &AtomicBool::new(false)),
+            Ok(None)
+        );
+
+        let elf = root.join("wine64-elf");
+        fs::write(&elf, [0x7f, b'E', b'L', b'F', 0, 0, 0, 0]).unwrap();
+        fs::set_permissions(&elf, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(
+            detect_whisky_wine_in(&[elf], &AtomicBool::new(false)),
+            Ok(None)
+        );
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(all(unix, not(feature = "app-store")))]
+    #[test]
+    fn whisky_probe_accepts_non_staging_wine_and_rejects_symlinks_and_non_executables() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let root = temporary_directory("whisky-probe");
+        let wine = write_whisky_binary(&root);
+        assert_eq!(
+            probe_whisky_wine(&wine, &AtomicBool::new(false)),
+            Ok(fs::canonicalize(&wine).unwrap())
+        );
+
+        let linked = root.join("wine64-link");
+        symlink(&wine, &linked).unwrap();
+        assert_eq!(
+            probe_whisky_wine(&linked, &AtomicBool::new(false)),
+            Err(WineRunnerError::InvalidWine)
+        );
+
+        let non_executable = root.join("wine64-noexec");
+        fs::write(&non_executable, "#!/bin/sh\necho 'wine-7.7'\n").unwrap();
+        fs::set_permissions(&non_executable, fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(
+            probe_whisky_wine(&non_executable, &AtomicBool::new(false)),
+            Err(WineRunnerError::InvalidWine)
+        );
+
+        let not_wine = root.join("not-wine");
+        fs::write(&not_wine, "#!/bin/sh\necho 'hello world'\n").unwrap();
+        fs::set_permissions(&not_wine, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(
+            probe_whisky_wine(&not_wine, &AtomicBool::new(false)),
+            Err(WineRunnerError::InvalidWine)
+        );
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(not(feature = "app-store"))]
+    #[test]
+    fn d3dmetal_command_never_sets_dxvk_overrides_or_installs_dxvk_files() {
+        let root = temporary_directory("d3dmetal-command");
+        let games = root.join("Games");
+        fs::create_dir_all(&games).unwrap();
+        let executable = games.join("DeathStranding.exe");
+        fs::write(&executable, "binary").unwrap();
+        let wine = write_whisky_binary(&root);
+        let mut whisky_profile = profile(&root, wine, games);
+        whisky_profile.graphics = WineGraphicsOptions {
+            backend: WineGraphicsBackend::D3dMetal,
+            virtual_desktop: None,
+            metal_hud: false,
+        };
+        let canonical_executable = fs::canonicalize(&executable).unwrap();
+        let fingerprint =
+            content_fingerprint_for(&canonical_executable, &AtomicBool::new(false)).unwrap();
+        let mut game = WineGameInventoryEntry {
+            profile_id: whisky_profile.id.clone(),
+            game_ref: game_reference_for(&canonical_executable),
+            title: "Death Stranding".into(),
+            executable_path: canonical_executable.clone(),
+            fingerprint,
+            imported_at: None,
+            compatibility: WineGameCompatibility::automatic(),
+            origin_direct_game_id: None,
+        };
+        game.compatibility.graphics = WineGraphicsOptions {
+            backend: WineGraphicsBackend::D3dMetal,
+            virtual_desktop: None,
+            metal_hud: false,
+        };
+        let intent = WineLaunchIntent::whisky(&whisky_profile.id, &game.game_ref).unwrap();
+        let prefixes = root.join("prefixes");
+        let prepared = prepare_wine_launch(&whisky_profile, &game, &intent, &prefixes).unwrap();
+        assert_eq!(prepared.graphics_backend(), WineGraphicsBackend::D3dMetal);
+
+        let command = prepared.command();
+        let environments = command
+            .get_envs()
+            .map(|(key, value)| (key.to_owned(), value.map(ToOwned::to_owned)))
+            .collect::<BTreeMap<_, _>>();
+        assert_eq!(environments.get(OsStr::new("WINEDLLOVERRIDES")), Some(&None));
+        assert_eq!(environments.get(OsStr::new("MTL_HUD_ENABLED")), Some(&None));
+        assert_eq!(
+            environments.get(OsStr::new("ROSETTA_ADVERTISE_AVX")),
+            Some(&Some(OsStr::new("1").to_owned()))
+        );
+        assert!(
+            environments
+                .get(OsStr::new("WINEPREFIX"))
+                .and_then(|value| value.as_ref())
+                .is_some_and(|value| PathBuf::from(value).starts_with(&prefixes))
+        );
+        for relative in DXVK_MACOS_FILES {
+            let target = dxvk_target_path(&prepared.prefix, relative).unwrap();
+            assert!(!target.exists(), "DXVK file must never exist for D3DMetal: {relative}");
+        }
+
+        // Enabling `metal_hud` sets `MTL_HUD_ENABLED=1` without introducing DXVK overrides.
+        game.compatibility.graphics.metal_hud = true;
+        let prepared_hud =
+            prepare_wine_launch(&whisky_profile, &game, &intent, &prefixes).unwrap();
+        let hud_command = prepared_hud.command();
+        let hud_envs = hud_command
+            .get_envs()
+            .map(|(key, value)| (key.to_owned(), value.map(ToOwned::to_owned)))
+            .collect::<BTreeMap<_, _>>();
+        assert_eq!(
+            hud_envs.get(OsStr::new("MTL_HUD_ENABLED")),
+            Some(&Some(OsStr::new("1").to_owned()))
+        );
+        assert_eq!(hud_envs.get(OsStr::new("WINEDLLOVERRIDES")), Some(&None));
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(not(feature = "app-store"))]
+    #[test]
+    fn d3dmetal_profile_never_falls_back_silently_to_dxvk() {
+        let root = temporary_directory("d3dmetal-no-fallback");
+        let games = root.join("Games");
+        fs::create_dir_all(&games).unwrap();
+        let executable = games.join("DeathStranding.exe");
+        fs::write(&executable, "binary").unwrap();
+        let staging_wine = write_staging_binary(&root);
+        let canonical_executable = fs::canonicalize(&executable).unwrap();
+        let fingerprint =
+            content_fingerprint_for(&canonical_executable, &AtomicBool::new(false)).unwrap();
+        let prefixes = root.join("prefixes");
+
+        // Case 1: explicit D3DMetal game on Wine-Staging fails instead of falling back.
+        let staging_profile = profile(&root, staging_wine.clone(), games.clone());
+        let mut game = WineGameInventoryEntry {
+            profile_id: staging_profile.id.clone(),
+            game_ref: game_reference_for(&canonical_executable),
+            title: "Death Stranding".into(),
+            executable_path: canonical_executable.clone(),
+            fingerprint: fingerprint.clone(),
+            imported_at: None,
+            compatibility: WineGameCompatibility::automatic(),
+            origin_direct_game_id: None,
+        };
+        game.compatibility.graphics.backend = WineGraphicsBackend::D3dMetal;
+        let staging_intent = WineLaunchIntent::new(&staging_profile.id, &game.game_ref).unwrap();
+        assert_eq!(
+            prepare_wine_launch(&staging_profile, &game, &staging_intent, &prefixes).unwrap_err(),
+            WineRunnerError::D3dMetalRuntimeUnavailable
+        );
+
+        // Case 2: a D3DMetal profile launched under Wine-Staging fails even when the game is Auto.
+        let mut d3dmetal_profile = profile(&root, staging_wine, games.clone());
+        d3dmetal_profile.graphics.backend = WineGraphicsBackend::D3dMetal;
+        let auto_game = WineGameInventoryEntry {
+            profile_id: d3dmetal_profile.id.clone(),
+            game_ref: game_reference_for(&canonical_executable),
+            title: "Death Stranding".into(),
+            executable_path: canonical_executable.clone(),
+            fingerprint: fingerprint.clone(),
+            imported_at: None,
+            compatibility: WineGameCompatibility::automatic(),
+            origin_direct_game_id: None,
+        };
+        assert_eq!(
+            prepare_wine_launch(&d3dmetal_profile, &auto_game, &staging_intent, &prefixes)
+                .unwrap_err(),
+            WineRunnerError::D3dMetalRuntimeUnavailable
+        );
+
+        // Case 3: an Auto game whose last backend was D3DMetal fails under Wine-Staging.
+        let mut remembered_game = auto_game.clone();
+        remembered_game.compatibility.last_backend = Some(WineGraphicsBackend::D3dMetal);
+        assert_eq!(
+            prepare_wine_launch(&staging_profile, &remembered_game, &staging_intent, &prefixes)
+                .unwrap_err(),
+            WineRunnerError::D3dMetalRuntimeUnavailable
+        );
+
+        // Case 4: Whisky mode refuses an explicit DXVK request rather than installing DXVK.
+        let whisky_dir = root.join("whisky");
+        fs::create_dir_all(&whisky_dir).unwrap();
+        let whisky_wine = write_whisky_binary(&whisky_dir);
+        let whisky_profile = profile(&root, whisky_wine, games);
+        let mut dxvk_game = auto_game;
+        dxvk_game.compatibility.graphics.backend = WineGraphicsBackend::DxvkMacos;
+        let whisky_intent = WineLaunchIntent::whisky(&whisky_profile.id, &dxvk_game.game_ref).unwrap();
+        assert_eq!(
+            prepare_wine_launch(&whisky_profile, &dxvk_game, &whisky_intent, &prefixes)
+                .unwrap_err(),
+            WineRunnerError::D3dMetalRuntimeUnavailable
+        );
+
+        // Case 5: installing DXVK into a D3DMetal profile is refused outright.
+        let empty_package = DxvkMacosPackage {
+            files: BTreeMap::new(),
+        };
+        assert_eq!(
+            install_dxvk_macos(&d3dmetal_profile, &prefixes, &empty_package),
+            Err(WineRunnerError::D3dMetalRuntimeUnavailable)
+        );
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(feature = "app-store")]
+    #[test]
+    fn app_store_edition_cannot_detect_or_probe_whisky_wine() {
+        let root = temporary_directory("whisky-app-store");
+        let games = root.join("Games");
+        fs::create_dir_all(&games).unwrap();
+        let executable = games.join("DeathStranding.exe");
+        fs::write(&executable, "binary").unwrap();
+        let wine = write_whisky_binary(&root);
+        let mut whisky_profile = profile(&root, wine.clone(), games);
+        whisky_profile.graphics.backend = WineGraphicsBackend::D3dMetal;
+        let canonical_executable = fs::canonicalize(&executable).unwrap();
+        let fingerprint =
+            content_fingerprint_for(&canonical_executable, &AtomicBool::new(false)).unwrap();
+        let mut game = WineGameInventoryEntry {
+            profile_id: whisky_profile.id.clone(),
+            game_ref: game_reference_for(&canonical_executable),
+            title: "Death Stranding".into(),
+            executable_path: canonical_executable,
+            fingerprint,
+            imported_at: None,
+            compatibility: WineGameCompatibility::automatic(),
+            origin_direct_game_id: None,
+        };
+        game.compatibility.graphics.backend = WineGraphicsBackend::D3dMetal;
+        let intent = WineLaunchIntent::whisky(&whisky_profile.id, &game.game_ref).unwrap();
+
+        assert_eq!(detect_whisky_wine(&AtomicBool::new(false)), Ok(None));
+        assert_eq!(
+            probe_whisky_wine(&wine, &AtomicBool::new(false)),
+            Err(WineRunnerError::AppStoreRestricted)
+        );
+        assert_eq!(
+            prepare_wine_launch(&whisky_profile, &game, &intent, &root.join("prefixes"))
+                .unwrap_err(),
+            WineRunnerError::AppStoreRestricted
         );
         fs::remove_dir_all(root).unwrap();
     }
