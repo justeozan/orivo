@@ -156,17 +156,47 @@ impl Dlss5Config {
     }
 }
 
+/// How `NROverlay` locates a game's window via ScreenCaptureKit.
+///
+/// Native macOS `.app` bundles match by `CFBundleIdentifier` or app name via
+/// `--app` alone. Windows games running under Whisky / Wine appear to
+/// ScreenCaptureKit with owning application `wine` (or `wine64-preloader`) and
+/// the game's name in the window title, so we pass both `--app wine` and
+/// `--title <title>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OverlayTarget {
+    pub app: String,
+    pub title: Option<String>,
+}
+
+impl OverlayTarget {
+    pub fn display_label(&self) -> String {
+        match self.title.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+            Some(title) => format!("{} ({})", self.app, title),
+            None => self.app.clone(),
+        }
+    }
+}
+
 /// Build the argv passed after `NROverlay` (or `open -n NROverlay.app --args`).
 pub fn build_overlay_args(
-    app_target: &str,
+    target: &OverlayTarget,
     model_path: &Path,
     log_path: &Path,
     config: &Dlss5Config,
 ) -> Vec<String> {
     let cfg = config.normalised();
-    let mut args = vec![
-        "--app".into(),
-        app_target.trim().to_owned(),
+    let mut args = vec!["--app".into(), target.app.trim().to_owned()];
+    if let Some(title) = target
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+    {
+        args.push("--title".into());
+        args.push(title.to_owned());
+    }
+    args.extend([
         "--model".into(),
         model_path.to_string_lossy().into_owned(),
         "--log".into(),
@@ -177,7 +207,7 @@ pub fn build_overlay_args(
         cfg.style.as_arg().into(),
         "--strength".into(),
         cfg.strength,
-    ];
+    ]);
     if !cfg.face_protection {
         args.push("--no-faces".into());
     }
@@ -196,52 +226,86 @@ pub fn build_overlay_args(
 // Target process inference
 // ---------------------------------------------------------------------------
 
-/// Derive the `--app` target `NROverlay` matches against macOS windows.
+/// Derive the ScreenCaptureKit window target `NROverlay` matches against.
 ///
-/// For Wine / Whisky / CrossOver games this is the `.exe` filename (for
-/// example `DeathStranding.exe`). For native macOS `.app` bundles it is the
-/// `CFBundleIdentifier` when readable, else the bundle name without `.app`.
-pub fn infer_target_app(
+/// For Wine / Whisky Windows builds on macOS, ScreenCaptureKit reports the
+/// owning application as `wine` (or `wine64-preloader`) rather than the `.exe`
+/// filename, with the game name in the window title, so we return
+/// `OverlayTarget { app: "wine", title: Some(title) }`. For native macOS
+/// `.app` bundles we match by `CFBundleIdentifier` (or bundle stem).
+pub fn infer_overlay_target(
     executable_path: Option<&Path>,
     wine_executable_path: Option<&Path>,
     epic_app_name: Option<&str>,
     wine_prefix_root: Option<&Path>,
     title: &str,
-) -> Option<String> {
-    if let Some(exe) = wine_executable_path
-        && let Some(name) = filename_string(exe)
-    {
-        return Some(name);
+) -> Option<OverlayTarget> {
+    let trimmed_title = title.trim();
+    let title_opt = (!trimmed_title.is_empty()).then(|| trimmed_title.to_owned());
+
+    if wine_executable_path.is_some() {
+        return Some(OverlayTarget {
+            app: "wine".into(),
+            title: title_opt,
+        });
     }
 
     if let Some(path) = executable_path {
         if path
             .extension()
             .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+        {
+            return Some(OverlayTarget {
+                app: "wine".into(),
+                title: title_opt,
+            });
+        }
+        if path
+            .extension()
+            .and_then(|ext| ext.to_str())
             .is_some_and(|ext| ext.eq_ignore_ascii_case("app"))
         {
             if let Some(bundle_id) = bundle_identifier(path) {
-                return Some(bundle_id);
+                return Some(OverlayTarget {
+                    app: bundle_id,
+                    title: None,
+                });
             }
             if let Some(stem) = path.file_stem().and_then(|s| s.to_str())
                 && !stem.trim().is_empty()
             {
-                return Some(stem.trim().to_owned());
+                return Some(OverlayTarget {
+                    app: stem.trim().to_owned(),
+                    title: None,
+                });
             }
         }
         if let Some(name) = filename_string(path) {
-            return Some(name);
+            return Some(OverlayTarget {
+                app: name,
+                title: None,
+            });
         }
     }
 
     if let (Some(app_name), Some(prefix_root)) = (epic_app_name, wine_prefix_root)
-        && let Some(exe) = find_epic_whisky_executable(prefix_root, app_name, title)
+        && find_epic_whisky_executable(prefix_root, app_name, title).is_some()
     {
-        return Some(exe);
+        return Some(OverlayTarget {
+            app: "wine".into(),
+            title: title_opt,
+        });
     }
 
-    let trimmed = title.trim();
-    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    if epic_app_name.is_some() {
+        return Some(OverlayTarget {
+            app: "wine".into(),
+            title: title_opt,
+        });
+    }
+
+    title_opt.map(|app| OverlayTarget { app, title: None })
 }
 
 fn filename_string(path: &Path) -> Option<String> {
@@ -692,8 +756,12 @@ mod tests {
             face_protection: false,
             hud_protection: true,
         };
+        let target = OverlayTarget {
+            app: "wine".into(),
+            title: Some("Death Stranding".into()),
+        };
         let args = build_overlay_args(
-            "DeathStranding.exe",
+            &target,
             Path::new("/tmp/NeuralRendering-Small.dlssmodel"),
             Path::new("/tmp/live.log"),
             &cfg,
@@ -702,7 +770,9 @@ mod tests {
             args,
             vec![
                 "--app",
-                "DeathStranding.exe",
+                "wine",
+                "--title",
+                "Death Stranding",
                 "--model",
                 "/tmp/NeuralRendering-Small.dlssmodel",
                 "--log",
@@ -719,6 +789,33 @@ mod tests {
                 "--nr-rate",
                 "30",
             ]
+        );
+    }
+
+    #[test]
+    fn infer_overlay_target_matches_whisky_wine_windows_by_app_and_title() {
+        let target = infer_overlay_target(
+            None,
+            Some(Path::new("/prefix/drive_c/Games/Boga/DeathStranding.exe")),
+            Some("Boga"),
+            None,
+            "Death Stranding",
+        );
+        assert_eq!(
+            target,
+            Some(OverlayTarget {
+                app: "wine".into(),
+                title: Some("Death Stranding".into()),
+            })
+        );
+
+        let epic_target = infer_overlay_target(None, None, Some("Boga"), None, "Death Stranding");
+        assert_eq!(
+            epic_target,
+            Some(OverlayTarget {
+                app: "wine".into(),
+                title: Some("Death Stranding".into()),
+            })
         );
     }
 

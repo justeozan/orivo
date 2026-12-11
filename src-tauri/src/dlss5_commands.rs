@@ -51,6 +51,9 @@ struct GameEntry {
     /// Optional explicit process / bundle name passed to `NROverlay --app`.
     #[serde(default)]
     target_app: Option<String>,
+    /// Optional window title substring passed to `NROverlay --title`.
+    #[serde(default)]
+    target_title: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -183,12 +186,33 @@ fn resolve_game_target(
     wine_prefix_root: &Path,
     settings: &Settings,
     game: &Game,
-) -> Option<String> {
+) -> Option<dlss5::OverlayTarget> {
     if let Some(entry) = settings.games.get(&game.id)
         && let Some(explicit) = entry.target_app.as_deref().map(str::trim)
         && !explicit.is_empty()
     {
-        return Some(explicit.to_owned());
+        let title = entry
+            .target_title
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(str::to_owned);
+        // Upgrade older Whisky/Wine entries that saved `Foo.exe`: ScreenCaptureKit
+        // exposes Whisky/Wine windows under the `wine` process with the game title.
+        if explicit.to_ascii_lowercase().ends_with(".exe") {
+            let fallback_title = title.or_else(|| {
+                let t = game.title.trim();
+                (!t.is_empty()).then(|| t.to_owned())
+            });
+            return Some(dlss5::OverlayTarget {
+                app: "wine".into(),
+                title: fallback_title,
+            });
+        }
+        return Some(dlss5::OverlayTarget {
+            app: explicit.to_owned(),
+            title,
+        });
     }
 
     let wine_exe = match &game.launch_target {
@@ -206,7 +230,7 @@ fn resolve_game_target(
         .then_some(game.source_id.as_deref())
         .flatten();
 
-    dlss5::infer_target_app(
+    dlss5::infer_overlay_target(
         game.executable_path.as_deref(),
         wine_exe,
         epic_app_name,
@@ -343,7 +367,7 @@ pub async fn dlss5_status(
             .iter()
             .filter(|game| is_installed_on_mac(game, &catalog, &wine_prefix_root))
             .filter_map(|game| {
-                let target_app =
+                let target =
                     resolve_game_target(&catalog, &wine_prefix_root, &settings, game)?;
                 let enabled = settings
                     .games
@@ -353,7 +377,7 @@ pub async fn dlss5_status(
                     game_id: game.id.clone(),
                     title: game.title.clone(),
                     enabled,
-                    target_app,
+                    target_app: target.display_label(),
                 })
             })
             .collect();
@@ -468,10 +492,10 @@ pub async fn dlss5_start_overlay(
             .find(|g| g.id == game_id)
             .ok_or_else(|| "Game not found in the library.".to_string())?;
         let settings = load_settings(&app);
-        let target_app = resolve_game_target(&catalog, &wine_prefix_root, &settings, game)
+        let target = resolve_game_target(&catalog, &wine_prefix_root, &settings, game)
             .ok_or_else(|| "Could not determine the game's window process name.".to_string())?;
-        start_overlay_inner(&app, &settings, Some(game_id), &target_app)?;
-        Ok(target_app)
+        start_overlay_inner(&app, &settings, Some(game_id), &target)?;
+        Ok(target.display_label())
     })
     .await
     .map_err(|error| error.to_string())?
@@ -579,15 +603,14 @@ pub fn maybe_start_for_game(app: &AppHandle, state: &AppState, game_id: &str) {
         return;
     };
     let wine_prefix_root = state.wine_prefix_root.clone();
-    let Some(target_app) = resolve_game_target(&catalog, &wine_prefix_root, &settings, &game)
-    else {
+    let Some(target) = resolve_game_target(&catalog, &wine_prefix_root, &settings, &game) else {
         return;
     };
     drop(catalog);
     let app_clone = app.clone();
     let gid = game_id.to_owned();
     thread::spawn(move || {
-        let _ = start_overlay_inner(&app_clone, &settings, Some(gid), &target_app);
+        let _ = start_overlay_inner(&app_clone, &settings, Some(gid), &target);
     });
 }
 
@@ -595,7 +618,7 @@ fn start_overlay_inner(
     app: &AppHandle,
     settings: &Settings,
     game_id: Option<String>,
-    target_app: &str,
+    target: &dlss5::OverlayTarget,
 ) -> Result<(), String> {
     use crate::dlss5::Probe;
     let probe = SystemProbe;
@@ -626,7 +649,7 @@ fn start_overlay_inner(
 
     let has_na = dlss5::chip_has_neural_accelerators(probe.chip_name().as_deref());
     let config = effective_config(settings, has_na);
-    let args = dlss5::build_overlay_args(target_app, &model_path, &log_path, &config);
+    let args = dlss5::build_overlay_args(target, &model_path, &log_path, &config);
 
     let status = Command::new("/usr/bin/open")
         .arg("-n")
@@ -646,7 +669,7 @@ fn start_overlay_inner(
     if let Ok(mut active) = ACTIVE_OVERLAY.lock() {
         *active = Some(ActiveOverlay {
             game_id,
-            app_target: target_app.to_owned(),
+            app_target: target.display_label(),
         });
     }
     Ok(())
