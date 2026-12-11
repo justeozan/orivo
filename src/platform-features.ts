@@ -33,6 +33,12 @@ export interface PlatformFeatures {
   selfUpdates: boolean;
   /** Orivo can show its data folder in the file manager. Not on a phone. */
   showsDataFolder: boolean;
+  /**
+   * Orivo can download Windows builds of owned Epic games itself without the
+   * Epic Games Launcher: Android (Winlator) and direct macOS (Whisky / D3DMetal).
+   * Off on iOS and the Mac App Store edition.
+   */
+  epicSelfDownload: boolean;
 }
 
 export const DESKTOP_FEATURES: PlatformFeatures = {
@@ -43,6 +49,7 @@ export const DESKTOP_FEATURES: PlatformFeatures = {
   stepsAside: true,
   selfUpdates: true,
   showsDataFolder: true,
+  epicSelfDownload: false,
 };
 
 function isTauriRuntime(): boolean {
@@ -63,6 +70,7 @@ export function readPlatformFeatures(value: unknown): PlatformFeatures {
     stepsAside: flag("stepsAside"),
     selfUpdates: flag("selfUpdates"),
     showsDataFolder: flag("showsDataFolder"),
+    epicSelfDownload: flag("epicSelfDownload"),
   };
 }
 

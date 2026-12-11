@@ -450,6 +450,8 @@ button { border: 0; cursor: pointer; }
 .play-launch-option:disabled { color: #8d8995; cursor: default; }
 /* A store choice says where it leads on a second line. */
 .play-launch-option--store { display: grid; gap: 3px; }
+.play-launch-option--epic-pc { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.play-launch-option__meta { display: grid; gap: 2px; min-width: 0; }
 .play-launch-option__detail { color: #a9a4b0; font-size: 11.5px; }
 .library-source-action[hidden] { display: none; }
 .library-source-action {
