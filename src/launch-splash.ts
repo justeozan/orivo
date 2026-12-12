@@ -37,6 +37,7 @@ import { applyLogoFit, prepareLogo } from "./logo-fit";
 import { t, type MessageKey } from "./i18n";
 import { createLaunchWeave, type LaunchWeave, type WeaveStage } from "./launch-weave";
 import { prefersReducedMotion } from "./motion";
+import type { StreamAnimation } from "./settings-model";
 
 /**
  * Who puts the game on screen, as the host reports it with the launch.
@@ -127,6 +128,8 @@ export interface LaunchSplashOptions {
    * (`replace`), stop (`cancel`), or let Moonlight show itself (`uncover`).
    */
   streamControl?: (gameId: string, action: StreamAction) => void;
+  /** The player's chosen stream launch animation. */
+  streamAnimation?: () => StreamAnimation;
   /** The strings' drawing; replaced in tests. */
   createWeave?: (strings: HTMLCanvasElement, seam: HTMLCanvasElement) => LaunchWeave;
 }
@@ -214,7 +217,14 @@ export function createLaunchSplash(options: LaunchSplashOptions): LaunchSplash {
   const now = options.now ?? (() => performance.now());
   const makeWeave =
     options.createWeave ??
-    ((strings: HTMLCanvasElement, seam: HTMLCanvasElement) => createLaunchWeave({ strings, seam, reducedMotion }));
+    ((strings: HTMLCanvasElement, seam: HTMLCanvasElement) =>
+      createLaunchWeave({
+        strings,
+        seam,
+        reducedMotion,
+        style: options.streamAnimation?.() ?? "water",
+        artImage: () => part<HTMLImageElement>(".launch-splash__image"),
+      }));
 
   let phase: Phase = "closed";
   let gameId: string | null = null;

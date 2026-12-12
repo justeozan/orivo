@@ -81,6 +81,19 @@ pub enum GameStartAction {
     Stay,
 }
 
+/// Which animation plays on the launch splash while a streamed game connects.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum StreamAnimation {
+    /// Top-down water ripples distorting the background artwork.
+    #[default]
+    Water,
+    /// Perspective wormhole tunnel.
+    Wormhole,
+    /// Original loom of light strings across the artwork.
+    Weave,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PreferencesDto {
@@ -91,6 +104,8 @@ pub struct PreferencesDto {
     /// first: a preferences file written before it existed stays readable.
     #[serde(default)]
     pub on_game_start: GameStartAction,
+    #[serde(default)]
+    pub stream_animation: StreamAnimation,
     /// Debug-only: seed the library with the bundled demo (showcase) games.
     /// Off by default so a real library shows only the user's own games.
     #[serde(default)]
@@ -128,6 +143,7 @@ pub struct PreferencesUpdate {
     pub store_region: Option<StoreRegion>,
     pub motion: Option<MotionPreference>,
     pub on_game_start: Option<GameStartAction>,
+    pub stream_animation: Option<StreamAnimation>,
     pub show_showcase_games: Option<bool>,
     pub debug_sample_social: Option<bool>,
     pub beta_features: Option<bool>,
@@ -198,6 +214,9 @@ impl PreferencesService {
             }
             if let Some(on_game_start) = update.on_game_start {
                 preferences.on_game_start = on_game_start;
+            }
+            if let Some(stream_animation) = update.stream_animation {
+                preferences.stream_animation = stream_animation;
             }
             if let Some(show_showcase_games) = update.show_showcase_games {
                 preferences.show_showcase_games = show_showcase_games;
@@ -436,6 +455,7 @@ mod tests {
                 store_region: Some(StoreRegion::Fr),
                 motion: Some(MotionPreference::Reduced),
                 on_game_start: Some(GameStartAction::Stay),
+                stream_animation: Some(StreamAnimation::Wormhole),
                 show_showcase_games: Some(true),
                 debug_sample_social: Some(true),
                 beta_features: Some(true),
@@ -450,6 +470,7 @@ mod tests {
         assert_eq!(saved.start_page, StartPage::Store);
         assert_eq!(saved.language, Language::Fr);
         assert_eq!(saved.on_game_start, GameStartAction::Stay);
+        assert_eq!(saved.stream_animation, StreamAnimation::Wormhole);
         assert!(saved.show_editorial_games);
     }
 
@@ -492,6 +513,23 @@ mod tests {
         assert!(
             serde_json::from_value::<PreferencesUpdate>(
                 serde_json::json!({ "onGameStart": "close" })
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn stream_animation_defaults_to_water_and_accepts_closed_values() {
+        let update: PreferencesUpdate =
+            serde_json::from_value(serde_json::json!({ "streamAnimation": "weave" })).unwrap();
+        assert_eq!(update.stream_animation, Some(StreamAnimation::Weave));
+        assert_eq!(
+            serde_json::to_value(PreferencesDto::default()).unwrap()["streamAnimation"],
+            "water"
+        );
+        assert!(
+            serde_json::from_value::<PreferencesUpdate>(
+                serde_json::json!({ "streamAnimation": "lava" })
             )
             .is_err()
         );

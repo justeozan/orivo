@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { icon } from "./icons";
 import { sourceMark } from "./source-marks";
 import type { SourceKind } from "./library-browse";
 
@@ -42,5 +43,9 @@ describe("sourceMark", () => {
   it("falls back to a glyph for a console or plugin it has no mark for", () => {
     expect(sourceMark({ id: "megadrive", kind: "console" })).toBe(sourceMark({ id: "nes", kind: "console" }));
     expect(sourceMark({ id: "runner:a", kind: "plugin" })).toBe(sourceMark({ id: "runner:b", kind: "plugin" }));
+  });
+
+  it("uses the cloud glyph for the Stream segment", () => {
+    expect(sourceMark({ id: "stream", kind: "stream" })).toBe(icon("cloud", "source-mark"));
   });
 });

@@ -2615,7 +2615,7 @@ mod tests {
                 .iter()
                 .map(|argument| argument.to_str().unwrap())
                 .collect::<Vec<_>>(),
-            vec!["stream", "astra.local", "Modulus"]
+            vec!["--quit-after", "stream", "astra.local", "Modulus"]
         );
         assert_eq!(prepared.title(), "Planted Game");
     }
@@ -3192,7 +3192,7 @@ mod tests {
                 .get_args()
                 .map(|argument| argument.to_str().unwrap().to_owned())
                 .collect::<Vec<_>>(),
-            vec!["stream", "astra.local", "Modulus"]
+            vec!["--quit-after", "stream", "astra.local", "Modulus"]
         );
         // Refreshing again asks for nothing new: a permission already in
         // force is not restated as another row of the ledger.

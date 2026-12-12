@@ -149,6 +149,7 @@ import {
   type PreferencesUpdate,
   type StartPage,
   type StoreRegion,
+  type StreamAnimation,
   defaultProviderStatuses,
   formatDataSize,
   hasWallpaperKey,
@@ -865,6 +866,7 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
     covers: [refs.topbar, refs.selector],
     shouldStepAside: () =>
       platformFeatures.stepsAside && state.preferences.onGameStart === "step-aside",
+    streamAnimation: () => state.preferences.streamAnimation,
     stepAside: () => invoke("step_aside_for_game").then(() => undefined),
     streamControl: (gameId, action) => {
       void invoke("stream_session_control", { gameId, action }).catch(() => undefined);
@@ -6263,6 +6265,7 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
     syncSegmented(segmented("startPage"), state.preferences.startPage);
     syncSegmented(segmented("language"), state.preferences.language);
     syncSegmented(segmented("motion"), state.preferences.motion);
+    syncSegmented(segmented("streamAnimation"), state.preferences.streamAnimation);
     const storeRegion = root.querySelector<HTMLSelectElement>("#preference-store-region");
     if (storeRegion) storeRegion.value = state.preferences.storeRegion;
     renderGameStartPreference();
@@ -7938,7 +7941,11 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
         // A deep link opened without history still has somewhere to go back to.
         back: () => router.back({ page: "library" }),
         play: (gameId) => {
-          void launchGame(gameId);
+          const game = state.games.find((candidate) => candidate.id === gameId);
+          const choices = game ? launchChoicesFor(game) : [];
+          // Name the only launchable option explicitly: a Windows-only game
+          // streamed via an alternate target has a dead store launch first.
+          void launchGame(gameId, choices.length === 1 ? choices[0].id : undefined);
         },
         locate: async (gameId) => {
           const game = state.games.find((candidate) => candidate.id === gameId);
@@ -8163,6 +8170,8 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
         void savePreferences({ onGameStart: segment.value as GameStartAction });
       } else if (segment.preference === "motion") {
         void savePreferences({ motion: segment.value as MotionPreference });
+      } else if (segment.preference === "streamAnimation") {
+        void savePreferences({ streamAnimation: segment.value as StreamAnimation });
       }
       return;
     }
@@ -9704,6 +9713,14 @@ function shell(): string {
                     { value: "full", label: t("app.motion.full"), title: t("app.motion.fullHint") },
                     { value: "system", label: t("app.motion.system"), title: t("app.motion.systemHint") },
                     { value: "reduced", label: t("app.motion.reduced"), title: t("app.motion.reducedHint") },
+                  ])}
+                </div>
+                <div class="settings-row">
+                  <span class="settings-row__copy"><strong id="stream-animation-title">${t("app.streamAnimation.title")}</strong></span>
+                  ${segmentedControl("streamAnimation", "stream-animation-title", [
+                    { value: "water", label: t("app.streamAnimation.water"), title: t("app.streamAnimation.waterHint") },
+                    { value: "wormhole", label: t("app.streamAnimation.wormhole"), title: t("app.streamAnimation.wormholeHint") },
+                    { value: "weave", label: t("app.streamAnimation.weave"), title: t("app.streamAnimation.weaveHint") },
                   ])}
                 </div>
                 <label class="settings-row settings-choice settings-choice--toggle" title="${t("app.appearance.autoplayHint")}">

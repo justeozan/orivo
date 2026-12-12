@@ -28,6 +28,7 @@ describe("settings model", () => {
       motion: "reduced",
       // Absent from the record, so Orivo gets out of a started game's way.
       onGameStart: "step-aside",
+      streamAnimation: "water",
       showShowcaseGames: true,
       debugSampleSocial: true,
       // Absent from the record and so false: a beta surface is opt-in, and so
@@ -62,6 +63,13 @@ describe("settings model", () => {
     // every other preference is.
     expect(normalisePreferences({ on_game_start: "stay" }).onGameStart).toBe("stay");
     expect(normalisePreferences({ onGameStart: "quit" }).onGameStart).toBe("step-aside");
+  });
+
+  it("reads the chosen stream launch animation and rejects unknown values", () => {
+    expect(DEFAULT_PREFERENCES.streamAnimation).toBe("water");
+    expect(normalisePreferences({ streamAnimation: "wormhole" }).streamAnimation).toBe("wormhole");
+    expect(normalisePreferences({ stream_animation: "weave" }).streamAnimation).toBe("weave");
+    expect(normalisePreferences({ streamAnimation: "lava" }).streamAnimation).toBe("water");
   });
 
   it("normalises data usage without exposing paths", () => {
