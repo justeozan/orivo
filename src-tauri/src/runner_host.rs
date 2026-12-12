@@ -1320,13 +1320,23 @@ impl PreparedRunnerLaunch {
             .map_err(|_| RunnerHostError::ApplicationUnavailable)
     }
 
-    /// Whether this is the closed `stream <host> <app>` shape.
+    /// Whether this is the closed `--quit-after stream <host> <app>` (or
+    /// `stream <host> <app>`) shape.
     pub fn is_stream(&self) -> bool {
-        self.arguments.len() == 3 && self.arguments[0] == Path::new("stream")
+        (self.arguments.len() == 4
+            && self.arguments[0] == Path::new("--quit-after")
+            && self.arguments[1] == Path::new("stream"))
+            || (self.arguments.len() == 3 && self.arguments[0] == Path::new("stream"))
     }
 
     /// The machine a stream or its `quit` is for.
     pub fn machine(&self) -> Option<String> {
+        if self.arguments.len() == 4
+            && self.arguments[0] == Path::new("--quit-after")
+            && self.arguments[1] == Path::new("stream")
+        {
+            return self.arguments.get(2)?.to_str().map(str::to_owned);
+        }
         let verb = self.arguments.first()?;
         (verb == Path::new("stream") || verb == Path::new("quit"))
             .then(|| self.arguments.get(1)?.to_str().map(str::to_owned))
@@ -1337,9 +1347,17 @@ impl PreparedRunnerLaunch {
     /// same host, which this launch already validated, so ending what the
     /// machine is running needs no new string from anywhere.
     pub fn stream_quit(&self) -> Option<PreparedRunnerLaunch> {
-        self.is_stream().then(|| PreparedRunnerLaunch {
+        if !self.is_stream() {
+            return None;
+        }
+        let host = if self.arguments.len() == 4 {
+            self.arguments[2].clone()
+        } else {
+            self.arguments[1].clone()
+        };
+        Some(PreparedRunnerLaunch {
             program: self.program.clone(),
-            arguments: vec![PathBuf::from("quit"), self.arguments[1].clone()],
+            arguments: vec![PathBuf::from("quit"), host],
             working_directory: self.working_directory.clone(),
             whisky_prefix: None,
             title: self.title.clone(),
@@ -1466,14 +1484,17 @@ pub fn prepare_runner_launch_with_prefix_root(
         }),
         // A stream: the resolved file is the host's own placeholder document,
         // read and validated here, and the closed argument list is
-        // `stream <host> <app>`. Nothing the plugin said reaches this list —
-        // which is what makes a mode an ABI decision rather than a template.
+        // `--quit-after stream <host> <app>` so ending the stream also stops
+        // the session on the PC instead of leaving it running behind Moonlight.
+        // Nothing the plugin said reaches this list — which is what makes a
+        // mode an ABI decision rather than a template.
         PluginLaunchMode::Stream => {
             let (host, app) = read_stream_placeholder(&game_file)?;
             Ok(PreparedRunnerLaunch {
                 working_directory: application.parent().map(Path::to_path_buf),
                 program: application,
                 arguments: vec![
+                    PathBuf::from("--quit-after"),
                     PathBuf::from("stream"),
                     PathBuf::from(host),
                     PathBuf::from(app),
@@ -1963,18 +1984,22 @@ mod tests {
 
     #[test]
     fn a_stream_knows_its_machine_and_how_to_quit_what_runs_there() {
-        let stream = prepared(&["stream", "100.72.203.120", "Hades II"]);
-        assert!(stream.is_stream());
-        assert_eq!(stream.machine().as_deref(), Some("100.72.203.120"));
-        let quit = stream.stream_quit().expect("a stream has a quit");
-        assert_eq!(
-            quit.arguments,
-            vec![PathBuf::from("quit"), PathBuf::from("100.72.203.120")]
-        );
-        assert_eq!(quit.program, stream.program);
-        // `quit` is not itself a stream: its stderr is not read.
-        assert!(!quit.is_stream());
-        assert_eq!(quit.machine().as_deref(), Some("100.72.203.120"));
+        for stream in [
+            prepared(&["--quit-after", "stream", "100.72.203.120", "Hades II"]),
+            prepared(&["stream", "100.72.203.120", "Hades II"]),
+        ] {
+            assert!(stream.is_stream());
+            assert_eq!(stream.machine().as_deref(), Some("100.72.203.120"));
+            let quit = stream.stream_quit().expect("a stream has a quit");
+            assert_eq!(
+                quit.arguments,
+                vec![PathBuf::from("quit"), PathBuf::from("100.72.203.120")]
+            );
+            assert_eq!(quit.program, stream.program);
+            // `quit` is not itself a stream: its stderr is not read.
+            assert!(!quit.is_stream());
+            assert_eq!(quit.machine().as_deref(), Some("100.72.203.120"));
+        }
     }
 
     #[test]

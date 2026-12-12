@@ -43,7 +43,7 @@ const ICON_MARKS: Readonly<Record<string, IconName>> = {
   "microsoft-store": "microsoft-store",
   "instant-gaming": "instant-gaming",
   local: "folder",
-  stream: "cast",
+  stream: "cloud",
 };
 
 /** The SVG markup for a segment's mark. Every segment has one. */

@@ -111,6 +111,22 @@ describe("primary action resolution", () => {
     });
     expect(
       resolvePrimaryAction(
+        detailWith({
+          primaryAction: "stream",
+          hostPlatform: "macos",
+          supportedPlatforms: ["windows"],
+        }),
+        "game_1",
+      ),
+    ).toMatchObject({
+      kind: "stream",
+      label: "Stream it",
+      icon: "cloud",
+      intent: "play",
+      disabled: false,
+    });
+    expect(
+      resolvePrimaryAction(
         detailWith({ primaryAction: "configure-wine" }),
         "game_1",
       ),

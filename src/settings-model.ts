@@ -16,11 +16,14 @@ export const MOTION_PREFERENCES = ["full", "system", "reduced"] as const;
  * hidden on macOS, minimised on Windows and Linux — or stay behind it.
  */
 export const GAME_START_ACTIONS = ["step-aside", "stay"] as const;
+/** Which animation plays on the launch splash while a streamed game connects. */
+export const STREAM_ANIMATIONS = ["water", "wormhole", "weave"] as const;
 
 export type StartPage = (typeof START_PAGES)[number];
 export type StoreRegion = (typeof STORE_REGIONS)[number];
 export type MotionPreference = (typeof MOTION_PREFERENCES)[number];
 export type GameStartAction = (typeof GAME_START_ACTIONS)[number];
+export type StreamAnimation = (typeof STREAM_ANIMATIONS)[number];
 
 export interface Preferences {
   startPage: StartPage;
@@ -29,6 +32,7 @@ export interface Preferences {
   storeRegion: StoreRegion;
   motion: MotionPreference;
   onGameStart: GameStartAction;
+  streamAnimation: StreamAnimation;
   /** Debug-only: seed the library with the bundled demo (showcase) games. */
   showShowcaseGames: boolean;
   /** Debug-only: fill detail pages with sample achievements, friends and activity. */
@@ -54,6 +58,7 @@ export interface PreferencesUpdate {
   storeRegion?: StoreRegion;
   motion?: MotionPreference;
   onGameStart?: GameStartAction;
+  streamAnimation?: StreamAnimation;
   showShowcaseGames?: boolean;
   debugSampleSocial?: boolean;
   betaFeatures?: boolean;
@@ -78,6 +83,7 @@ export const DEFAULT_PREFERENCES: Readonly<Preferences> = Object.freeze({
   // part of how it reads. "System" and "Reduced" stay one click away.
   motion: "full",
   onGameStart: "step-aside",
+  streamAnimation: "water",
   showShowcaseGames: false,
   debugSampleSocial: false,
   betaFeatures: false,
@@ -153,6 +159,12 @@ export function normalisePreferences(value: unknown): Preferences {
       ["onGameStart", "on_game_start"],
       GAME_START_ACTIONS,
       DEFAULT_PREFERENCES.onGameStart,
+    ),
+    streamAnimation: readEnum(
+      record,
+      ["streamAnimation", "stream_animation"],
+      STREAM_ANIMATIONS,
+      DEFAULT_PREFERENCES.streamAnimation,
     ),
     showShowcaseGames: record.showShowcaseGames === true || record.show_showcase_games === true,
     debugSampleSocial: record.debugSampleSocial === true || record.debug_sample_social === true,

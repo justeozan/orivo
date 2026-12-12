@@ -382,6 +382,7 @@ export interface GameDetailView extends GameSummary {
   hostPlatform: "windows" | "macos" | "linux" | "other";
   primaryAction:
     | "play"
+    | "stream"
     | "install-steam"
     | "install-epic"
     | "configure-wine"

@@ -300,6 +300,7 @@ const MAC_COMPATIBILITIES: readonly GameDetailView["macCompatibility"][] = [
 ];
 const PRIMARY_ACTIONS: readonly GameDetailPrimaryAction[] = [
   "play",
+  "stream",
   "install-steam",
   "install-epic",
   "configure-wine",
@@ -1133,6 +1134,19 @@ export function resolvePrimaryAction(
     hint: t("detail.action.unavailableHint"),
   };
   if (!detail || !gameId) return base;
+  // A streamed game runs on another machine, so the platform matrix never
+  // blocks it — a Windows-only title streamed to a Mac is playable right here.
+  if (detail.primaryAction === "stream") {
+    return {
+      ...base,
+      kind: "stream",
+      label: t("app.playButton.stream"),
+      icon: "cloud",
+      intent: "play",
+      disabled: false,
+      hint: t("detail.action.streamHint", { title: detail.title }),
+    };
+  }
   // No build for this machine's OS: the button states where the game does
   // run and goes quiet rather than offering a launch or download this
   // machine could never use.

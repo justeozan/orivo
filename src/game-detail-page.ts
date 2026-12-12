@@ -1781,10 +1781,9 @@ export function createGameDetailPage(options: GameDetailPageOptions): AppPage {
    * What the primary action will do, named as the Library's Play button names
    * it (`styles.css`, `.play-button[data-kind]`): the same keys, so the two
    * pages dress the same answer the same way, and the scene's colour is allowed
-   * in only where something can be started. This page never streams or
-   * emulates — those are launch kinds the host resolves in the Library.
+   * in only where something can be started.
    */
-  type PrimaryActionKind = "play" | "install" | "locate" | "downloading" | "unavailable";
+  type PrimaryActionKind = "play" | "stream" | "install" | "locate" | "downloading" | "unavailable";
 
   const primaryActionKind = (descriptor: PrimaryActionDescriptor): PrimaryActionKind => {
     // The button is the bar while a download runs, whatever it is disabled by.
@@ -1793,6 +1792,7 @@ export function createGameDetailPage(options: GameDetailPageOptions): AppPage {
     // unavailable game, a host it cannot run on, a shop with nothing to open.
     if (descriptor.disabled) return "unavailable";
     if (descriptor.kind === "play") return "play";
+    if (descriptor.kind === "stream") return "stream";
     if (descriptor.kind === "locate") return "locate";
     return "install";
   };

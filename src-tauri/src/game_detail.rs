@@ -247,6 +247,8 @@ pub enum MacCompatibilityView {
 #[serde(rename_all = "kebab-case")]
 pub enum PrimaryAction {
     Play,
+    /// Playable only by streaming from another machine (Moonlight / GameStream).
+    Stream,
     InstallSteam,
     /// The Epic Games Launcher is here and this entitlement is not downloaded
     /// yet. Epic is the one connected store that publishes an install URI, so
@@ -914,6 +916,82 @@ pub fn console_game_launchable(catalog: &Catalog, profile_id: &str, game_ref: &s
             .is_some()
 }
 
+fn target_launchable_in_detail(
+    target: &LaunchTarget,
+    game: &Game,
+    catalog: &Catalog,
+    missing: bool,
+) -> bool {
+    match target {
+        LaunchTarget::Steam { .. } => {
+            !missing && (game.installation_path.is_some() || flag(game, SOURCE_INSTALLED_KEY))
+        }
+        LaunchTarget::Direct => !missing && !game.id.starts_with("showcase-"),
+        LaunchTarget::Runner {
+            runner_id,
+            profile_id,
+            game_ref,
+        } if is_wine_runner_id(runner_id) => {
+            !missing
+                && cfg!(target_os = "macos")
+                && !cfg!(feature = "app-store")
+                && catalog
+                    .wine_profile(profile_id)
+                    .is_some_and(|profile| profile.enabled)
+                && catalog.wine_inventory_entry(profile_id, game_ref).is_some()
+        }
+        LaunchTarget::Runner {
+            runner_id,
+            profile_id,
+            game_ref,
+        } if runner_id == WINLATOR_RUNNER_ID => {
+            !missing
+                && cfg!(target_os = "android")
+                && winlator_game_launchable(catalog, profile_id, game_ref)
+        }
+        LaunchTarget::Runner {
+            runner_id,
+            profile_id,
+            game_ref,
+        } if crate::catalog::is_console_runner_id(runner_id) => {
+            !missing
+                && cfg!(target_os = "android")
+                && console_game_launchable(catalog, profile_id, game_ref)
+        }
+        LaunchTarget::Runner {
+            runner_id,
+            profile_id,
+            game_ref,
+        } => {
+            catalog
+                .runner_profile(profile_id)
+                .is_some_and(|profile| profile.enabled && profile.plugin_id == *runner_id)
+                && catalog
+                    .runner_inventory_entry(profile_id, game_ref)
+                    .is_some()
+        }
+        // Epic tells us, through the launcher's own manifests, whether this
+        // game is actually on disk. Having the client is no longer enough:
+        // Play must not be offered for something that is only owned.
+        // Only a store whose client is on this machine gets a live Play
+        // button, and only where that client does not tell us the game is
+        // still missing.
+        LaunchTarget::Provider { provider, .. } => {
+            !missing && provider_game_launchable(game, provider)
+        }
+    }
+}
+
+fn target_is_remote_stream(target: &LaunchTarget, catalog: &Catalog) -> bool {
+    matches!(
+        target,
+        LaunchTarget::Runner { profile_id, .. }
+            if catalog.runner_profile(profile_id).is_some_and(|profile| {
+                profile.settings.launch_mode == crate::catalog::RunnerLaunchMode::Stream
+            })
+    )
+}
+
 fn project_catalog_game(
     game: &Game,
     catalog: &Catalog,
@@ -928,48 +1006,23 @@ fn project_catalog_game(
         _ => GameSourceView::from_catalog_source(game.source).unwrap_or(GameSourceView::Local),
     };
     let missing = crate::moved_games::marked_missing(game);
-    let launchable = !missing && match &game.launch_target {
-        LaunchTarget::Steam { .. } => {
-            game.installation_path.is_some() || flag(game, SOURCE_INSTALLED_KEY)
+    let mut local_launchable = false;
+    let mut remote_launchable = crate::moonlight_android::stream_label(game).is_some();
+    for target in std::iter::once(&game.launch_target).chain(game.alternate_launch_targets.iter()) {
+        if !target_launchable_in_detail(target, game, catalog, missing) {
+            continue;
         }
-        LaunchTarget::Direct => !game.id.starts_with("showcase-"),
-        LaunchTarget::Runner {
-            runner_id,
-            profile_id,
-            game_ref,
-        } if is_wine_runner_id(runner_id) => {
-            cfg!(target_os = "macos")
-                && !cfg!(feature = "app-store")
-                && catalog
-                    .wine_profile(profile_id)
-                    .is_some_and(|profile| profile.enabled)
-                && catalog.wine_inventory_entry(profile_id, game_ref).is_some()
+        if target_is_remote_stream(target, catalog) {
+            remote_launchable = true;
+        } else {
+            local_launchable = true;
         }
-        LaunchTarget::Runner {
-            runner_id,
-            profile_id,
-            game_ref,
-        } if runner_id == WINLATOR_RUNNER_ID => {
-            cfg!(target_os = "android") && winlator_game_launchable(catalog, profile_id, game_ref)
-        }
-        LaunchTarget::Runner {
-            runner_id,
-            profile_id,
-            game_ref,
-        } if crate::catalog::is_console_runner_id(runner_id) => {
-            cfg!(target_os = "android") && console_game_launchable(catalog, profile_id, game_ref)
-        }
-        LaunchTarget::Runner { .. } => false,
-        // Epic tells us, through the launcher's own manifests, whether this
-        // game is actually on disk. Having the client is no longer enough:
-        // Play must not be offered for something that is only owned.
-        // Only a store whose client is on this machine gets a live Play
-        // button, and only where that client does not tell us the game is
-        // still missing.
-        LaunchTarget::Provider { provider, .. } => provider_game_launchable(game, provider),
-    };
-    let primary_action = if launchable {
+    }
+    let launchable = local_launchable || remote_launchable;
+    let primary_action = if local_launchable {
         PrimaryAction::Play
+    } else if remote_launchable {
+        PrimaryAction::Stream
     } else {
         match (&game.launch_target, source) {
             (LaunchTarget::Steam { .. }, _) => PrimaryAction::InstallSteam,
@@ -2098,5 +2151,66 @@ mod tests {
         assert_eq!(saved["role"], "logo");
         let view = serde_json::to_value(with_role.view(false)).unwrap();
         assert_eq!((&view["role"], &view["width"]), (&"logo".into(), &1920.into()));
+    }
+
+    #[test]
+    fn streamed_game_and_streamed_alternate_resolve_to_stream_primary_action() {
+        use crate::catalog::{
+            RunnerGameInventoryEntry, RunnerLaunchMode, RunnerProfile, RunnerProfileSettings,
+            RunnerProfileStatus,
+        };
+
+        let mut catalog = Catalog::default();
+        catalog.runner_profiles.push(RunnerProfile {
+            id: "stream-profile".into(),
+            plugin_id: "com.orivo.gamestream".into(),
+            display_name: "Moonlight".into(),
+            application: PathBuf::from("/Applications/Moonlight.app"),
+            game_directories: Vec::new(),
+            settings: RunnerProfileSettings {
+                launch_mode: RunnerLaunchMode::Stream,
+            },
+            status: RunnerProfileStatus::Valid,
+            status_message: None,
+            enabled: true,
+            import_cursor: None,
+            import_complete: true,
+            last_imported_at: None,
+            package_fingerprint: None,
+        });
+        catalog.runner_inventory.push(RunnerGameInventoryEntry {
+            profile_id: "stream-profile".into(),
+            game_ref: "expedition-33".into(),
+            title: "Clair Obscur: Expedition 33".into(),
+            provider_id: "com.orivo.gamestream".into(),
+            external_id: "expedition-33".into(),
+            game_path: PathBuf::from("/tmp/streaming/Expedition 33.stream"),
+            directory_grant_id: "dir-1".into(),
+            platform: None,
+            imported_at: None,
+        });
+        let stream_target = LaunchTarget::Runner {
+            runner_id: "com.orivo.gamestream".into(),
+            profile_id: "stream-profile".into(),
+            game_ref: "expedition-33".into(),
+        };
+
+        // A Steam game not installed locally, but streamable via an alternate target.
+        let mut steam_streamed = Game::from_executable("/bin/sh").unwrap();
+        steam_streamed.id = "steam:1903340".into();
+        steam_streamed.title = "Clair Obscur: Expedition 33".into();
+        steam_streamed.executable_path = None;
+        steam_streamed.installation_path = None;
+        steam_streamed.source = CatalogGameSource::Steam;
+        steam_streamed.launch_target = LaunchTarget::Steam { app_id: 1903340 };
+        steam_streamed.alternate_launch_targets.push(stream_target);
+        let record = project_catalog_game(&steam_streamed, &catalog, None);
+        assert_eq!(record.primary_action, PrimaryAction::Stream);
+        assert!(record.summary.launchable);
+
+        // Once the same game is also installed locally, local Play wins.
+        steam_streamed.installation_path = Some(PathBuf::from("/Games/Expedition 33"));
+        let local_record = project_catalog_game(&steam_streamed, &catalog, None);
+        assert_eq!(local_record.primary_action, PrimaryAction::Play);
     }
 }

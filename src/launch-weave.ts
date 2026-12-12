@@ -17,6 +17,10 @@
    once, and the seam becomes a plain fade.
    --------------------------------------------------------------------------- */
 
+import type { StreamAnimation } from "./settings-model";
+import { createLaunchWater } from "./launch-water";
+import { createLaunchWormhole } from "./launch-wormhole";
+
 export type WeaveStage = "connecting" | "busy" | "closing" | "launching" | "handshake" | "visible";
 
 export interface LaunchWeave {
@@ -37,6 +41,10 @@ export interface LaunchWeaveOptions {
   /** In front of everything. */
   seam: HTMLCanvasElement;
   reducedMotion: () => boolean;
+  /** Which stream launch animation to draw. Defaults to `"water"`. */
+  style?: StreamAnimation;
+  /** The splash's background artwork element, used by the water surface animation. */
+  artImage?: () => HTMLImageElement | null;
   /** Where the strings run, as a share of the screen's height. */
   line?: number;
 }
@@ -117,6 +125,9 @@ function colourAt(t: number): readonly [number, number, number] {
 }
 
 export function createLaunchWeave(options: LaunchWeaveOptions): LaunchWeave {
+  const style = options.style ?? "water";
+  if (style === "water") return createLaunchWater(options);
+  if (style === "wormhole") return createLaunchWormhole(options);
   const { strings, seam } = options;
   const line = options.line ?? 0.44;
   const loom = threads();
