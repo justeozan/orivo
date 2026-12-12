@@ -273,6 +273,7 @@ enum PbValue<'a> {
     Varint(u64),
     Bytes(&'a [u8]),
     Fixed32([u8; 4]),
+    #[allow(dead_code)]
     Fixed64([u8; 8]),
 }
 

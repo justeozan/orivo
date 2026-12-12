@@ -168,12 +168,11 @@ const STEAM_AUTH_WINDOW_LABEL: &str = "steam-auth";
 /// also reach the capability-free Steam sign-in WebView, which has no business
 /// seeing an account identifier or a launch status.
 const MAIN_WINDOW_LABEL: &str = "main";
-const STEAM_EXPLORE_URL: &str = "https://store.steampowered.com/explore/";
+const STEAM_EXPLORE_URL: &str = "https://store.steampowered.com/login/?redir=points%2Fshop&redir_ssl=1";
 const STEAM_ACCOUNT_CONNECTED_EVENT: &str = "steam-account-authenticated";
 const STEAM_ACCOUNT_LOGIN_CANCELLED_EVENT: &str = "steam-account-login-cancelled";
 const STEAM_ACCOUNT_LOGIN_FAILED_EVENT: &str = "steam-account-login-failed";
 const STEAM_QR_CHALLENGE_EVENT: &str = "steam-qr-challenge";
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
 const STEAM_ACCOUNT_LOGIN_PENDING_EVENT: &str = "steam-account-login-pending";
 const SOURCE_ACCOUNT_CONNECTED_EVENT: &str = "source-account-authenticated";
 const SOURCE_ACCOUNT_LOGIN_CANCELLED_EVENT: &str = "source-account-login-cancelled";
@@ -243,18 +242,101 @@ static DETAIL_PROJECTION: OnceLock<Arc<GameDetailService>> = OnceLock::new();
 // callback keeps both inside Rust so the main WebView never receives a token.
 const STEAM_LOGIN_EXTRACTION_SCRIPT: &str = r#"
 (() => {
+  const isSteamId = (v) => typeof v === 'string' && /^7656\d{13}$/.test(v);
+  const subFromJwt = (token) => {
+    if (typeof token !== 'string') return '';
+    const parts = token.split('.');
+    if (parts.length < 2) return '';
+    try {
+      const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+      const pad = '='.repeat((4 - (b64.length % 4)) % 4);
+      const parsed = JSON.parse(atob(b64 + pad));
+      return isSteamId(parsed && parsed.sub) ? parsed.sub : '';
+    } catch (_) {
+      return '';
+    }
+  };
+  const cached = window.__orivoSteamWebLogin;
+  if (cached && isSteamId(cached.steamId) && cached.accessToken) {
+    return JSON.stringify(cached);
+  }
   const context = window.g_rgAppContextData || {};
-  let steamId = typeof context.steamid === 'string' ? context.steamid : '';
+  let steamId = isSteamId(context.steamid) ? context.steamid : (isSteamId(window.g_steamID) ? window.g_steamID : '');
   let accessToken = typeof context.webapi_token === 'string' ? context.webapi_token : '';
+  const appConfig = document.getElementById('application_config');
+  if (appConfig) {
+    const parseAttr = (name) => {
+      const raw = appConfig.getAttribute(name);
+      if (!raw) return null;
+      try { return JSON.parse(raw); } catch (_) { return raw; }
+    };
+    const userInfo = parseAttr('data-userinfo');
+    if (!steamId && userInfo && isSteamId(userInfo.steamid)) steamId = userInfo.steamid;
+    const storeCfg = parseAttr('data-store_user_config');
+    if (!accessToken && storeCfg && typeof storeCfg.webapi_token === 'string') accessToken = storeCfg.webapi_token;
+    const loyaltyToken = parseAttr('data-loyalty_webapi_token');
+    if (!accessToken && typeof loyaltyToken === 'string' && loyaltyToken.length > 20) accessToken = loyaltyToken;
+  }
   if (!steamId || !accessToken) {
     const html = document.documentElement ? document.documentElement.innerHTML : '';
-    const read = (name) => {
-      const expression = new RegExp('(?:&quot;|\\")' + name + '(?:&quot;|\\")\\s*:\\s*(?:&quot;|\\")([^&\\"<]+)');
-      const match = expression.exec(html);
-      return match ? match[1] : '';
-    };
-    steamId = steamId || read('steamid');
-    accessToken = accessToken || read('webapi_token');
+    if (!steamId) {
+      const idRe = /(?:&quot;|\\"|")steamid(?:&quot;|\\"|")\s*:\s*(?:&quot;|\\"|")(7656\d{13})/g;
+      const m = idRe.exec(html);
+      if (m) steamId = m[1];
+    }
+    if (!accessToken) {
+      const tokRe = /(?:&quot;|\\"|")webapi_token(?:&quot;|\\"|")\s*:\s*(?:&quot;|\\"|")([^&\\"<\s]+)/g;
+      let m;
+      while ((m = tokRe.exec(html)) !== null) {
+        if (m[1] && m[1].length > 20) {
+          accessToken = m[1];
+          break;
+        }
+      }
+    }
+  }
+  if (!steamId && accessToken) steamId = subFromJwt(accessToken);
+  if (isSteamId(steamId) && accessToken) {
+    return JSON.stringify({ steamId, accessToken });
+  }
+  const onLoginPage = (window.location && window.location.pathname || '').startsWith('/login');
+  if (!onLoginPage && !window.__orivoSteamTokenFetching) {
+    window.__orivoSteamTokenFetching = true;
+    const knownId = steamId;
+    const tryPointsConfig = () =>
+      fetch('/pointssummary/ajaxgetasyncconfig', { credentials: 'include' })
+        .then((res) => {
+          const ct = res.headers && res.headers.get('content-type') || '';
+          return res.ok && ct.includes('json') ? res.json() : null;
+        })
+        .then((json) => {
+          const tok = json && json.data && typeof json.data.webapi_token === 'string' ? json.data.webapi_token : '';
+          const sid = isSteamId(knownId) ? knownId : subFromJwt(tok);
+          return isSteamId(sid) && tok ? { steamId: sid, accessToken: tok } : null;
+        });
+    const tryPointsShopHtml = () =>
+      fetch('/points/shop', { credentials: 'include' })
+        .then((res) => (res.ok ? res.text() : ''))
+        .then((text) => {
+          if (!text) return null;
+          const tokM = /data-loyalty_webapi_token="(?:&quot;|")?([^&"<]+)/.exec(text)
+            || /(?:&quot;|")webapi_token(?:&quot;|")\s*:\s*(?:&quot;|")([^&"<\s]+)/.exec(text);
+          const tok = tokM && tokM[1] && tokM[1].length > 20 ? tokM[1] : '';
+          const idM = /(?:&quot;|")steamid(?:&quot;|")\s*:\s*(?:&quot;|")(7656\d{13})/.exec(text);
+          const sid = (idM && idM[1]) || (isSteamId(knownId) ? knownId : subFromJwt(tok));
+          return isSteamId(sid) && tok ? { steamId: sid, accessToken: tok } : null;
+        });
+    tryPointsConfig()
+      .then((found) => found || tryPointsShopHtml())
+      .then((found) => {
+        if (found) {
+          window.__orivoSteamWebLogin = found;
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        setTimeout(() => { window.__orivoSteamTokenFetching = false; }, 2000);
+      });
   }
   return JSON.stringify({ steamId, accessToken });
 })()
@@ -270,30 +352,95 @@ const STEAM_ANDROID_RELAY_SCRIPT: &str = r#"
     return;
   }
   window.__orivoSteamRelay = true;
-  const relay = () => {
-    const context = window.g_rgAppContextData || {};
-    let steamId = typeof context.steamid === 'string' ? context.steamid : '';
-    let accessToken = typeof context.webapi_token === 'string' ? context.webapi_token : '';
-    if (!steamId || !accessToken) {
-      const html = document.documentElement ? document.documentElement.innerHTML : '';
-      const read = (name) => {
-        const expression = new RegExp('(?:&quot;|\\")' + name + '(?:&quot;|\\")\\s*:\\s*(?:&quot;|\\")([^&\\"<]+)');
-        const match = expression.exec(html);
-        return match ? match[1] : '';
-      };
-      steamId = steamId || read('steamid');
-      accessToken = accessToken || read('webapi_token');
+  const isSteamId = (v) => typeof v === 'string' && /^7656\d{13}$/.test(v);
+  const subFromJwt = (token) => {
+    if (typeof token !== 'string') return '';
+    const parts = token.split('.');
+    if (parts.length < 2) return '';
+    try {
+      const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+      const pad = '='.repeat((4 - (b64.length % 4)) % 4);
+      const parsed = JSON.parse(atob(b64 + pad));
+      return isSteamId(parsed && parsed.sub) ? parsed.sub : '';
+    } catch (_) {
+      return '';
     }
-    if (!steamId || !accessToken) {
-      return false;
-    }
+  };
+  const handoff = (steamId, accessToken) => {
     location.replace(
       'https://orivo.invalid/steam-login?steamid=' +
         encodeURIComponent(steamId) +
         '&token=' +
         encodeURIComponent(accessToken)
     );
-    return true;
+  };
+  const relay = () => {
+    const cached = window.__orivoSteamWebLogin;
+    if (cached && isSteamId(cached.steamId) && cached.accessToken) {
+      handoff(cached.steamId, cached.accessToken);
+      return true;
+    }
+    const context = window.g_rgAppContextData || {};
+    let steamId = isSteamId(context.steamid) ? context.steamid : (isSteamId(window.g_steamID) ? window.g_steamID : '');
+    let accessToken = typeof context.webapi_token === 'string' ? context.webapi_token : '';
+    const appConfig = document.getElementById('application_config');
+    if (appConfig) {
+      const parseAttr = (name) => {
+        const raw = appConfig.getAttribute(name);
+        if (!raw) return null;
+        try { return JSON.parse(raw); } catch (_) { return raw; }
+      };
+      const userInfo = parseAttr('data-userinfo');
+      if (!steamId && userInfo && isSteamId(userInfo.steamid)) steamId = userInfo.steamid;
+      const storeCfg = parseAttr('data-store_user_config');
+      if (!accessToken && storeCfg && typeof storeCfg.webapi_token === 'string') accessToken = storeCfg.webapi_token;
+      const loyaltyToken = parseAttr('data-loyalty_webapi_token');
+      if (!accessToken && typeof loyaltyToken === 'string' && loyaltyToken.length > 20) accessToken = loyaltyToken;
+    }
+    if (!steamId || !accessToken) {
+      const html = document.documentElement ? document.documentElement.innerHTML : '';
+      if (!steamId) {
+        const m = /(?:&quot;|\\"|")steamid(?:&quot;|\\"|")\s*:\s*(?:&quot;|\\"|")(7656\d{13})/.exec(html);
+        if (m) steamId = m[1];
+      }
+      if (!accessToken) {
+        const tokRe = /(?:&quot;|\\"|")webapi_token(?:&quot;|\\"|")\s*:\s*(?:&quot;|\\"|")([^&\\"<\s]+)/g;
+        let m;
+        while ((m = tokRe.exec(html)) !== null) {
+          if (m[1] && m[1].length > 20) {
+            accessToken = m[1];
+            break;
+          }
+        }
+      }
+    }
+    if (!steamId && accessToken) steamId = subFromJwt(accessToken);
+    if (isSteamId(steamId) && accessToken) {
+      handoff(steamId, accessToken);
+      return true;
+    }
+    const onLoginPage = (window.location && window.location.pathname || '').startsWith('/login');
+    if (!onLoginPage && !window.__orivoSteamTokenFetching) {
+      window.__orivoSteamTokenFetching = true;
+      const knownId = steamId;
+      fetch('/pointssummary/ajaxgetasyncconfig', { credentials: 'include' })
+        .then((res) => {
+          const ct = res.headers && res.headers.get('content-type') || '';
+          return res.ok && ct.includes('json') ? res.json() : null;
+        })
+        .then((json) => {
+          const tok = json && json.data && typeof json.data.webapi_token === 'string' ? json.data.webapi_token : '';
+          const sid = isSteamId(knownId) ? knownId : subFromJwt(tok);
+          if (isSteamId(sid) && tok) {
+            window.__orivoSteamWebLogin = { steamId: sid, accessToken: tok };
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          setTimeout(() => { window.__orivoSteamTokenFetching = false; }, 2000);
+        });
+    }
+    return false;
   };
   let attempts = 0;
   const timer = setInterval(() => {
@@ -5741,7 +5888,7 @@ fn attempt_steam_web_login_inner(
     app: &AppHandle,
     window: &WebviewWindow,
     settled: Arc<AtomicBool>,
-    #[cfg_attr(not(target_os = "android"), allow(unused_variables))] notify_if_pending: bool,
+    notify_if_pending: bool,
     #[cfg_attr(not(target_os = "android"), allow(unused_variables))] attempt: u32,
 ) -> Result<(), String> {
     let app_for_callback = app.clone();
@@ -5766,7 +5913,9 @@ fn attempt_steam_web_login_inner(
                         let _ =
                             attempt_steam_web_login_inner(&app, &window, settled, false, attempt);
                     });
-                } else if notify_if_pending {
+                    return;
+                }
+                if notify_if_pending {
                     let _ = app_for_callback.emit_to(
                         MAIN_WINDOW_LABEL,
                         STEAM_ACCOUNT_LOGIN_PENDING_EVENT,
@@ -11961,6 +12110,15 @@ pub(crate) mod tests {
             ),
             Err(winlator_runner::WinlatorRunnerError::ProfileDisabled)
         );
+    }
+
+    #[test]
+    fn steam_web_login_opens_login_redirecting_to_points_shop_and_extracts_app_config() {
+        assert!(STEAM_EXPLORE_URL.starts_with("https://store.steampowered.com/login/"));
+        assert!(STEAM_EXPLORE_URL.contains("points%2Fshop"));
+        assert!(STEAM_LOGIN_EXTRACTION_SCRIPT.contains("application_config"));
+        assert!(STEAM_LOGIN_EXTRACTION_SCRIPT.contains("/pointssummary/ajaxgetasyncconfig"));
+        assert!(STEAM_LOGIN_EXTRACTION_SCRIPT.contains("^7656\\d{13}$"));
     }
 
     pub(crate) fn temporary_directory(label: &str) -> PathBuf {
