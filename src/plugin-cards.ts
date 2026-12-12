@@ -47,7 +47,7 @@ export function pluginCategory(
   if (/stream|moonlight|sunshine/.test(key)) return "streaming";
   if (/ryujinx|switch|ppsspp|psp|retroarch|emul|dolphin|pcsx|duckstation/.test(key)) return "emulation";
   if (/winlator|wine|whisky/.test(key)) return "compatibility";
-  if (/wallpaper|artwork|theme/.test(key)) return "visuals";
+  if (/wallpaper|artwork|theme|dlss/.test(key)) return "visuals";
   if (/spotify|music/.test(key)) return "music";
   if (/ludusavi|save/.test(key)) return "saves";
   if (/playnite/.test(key)) return "library";
@@ -70,6 +70,7 @@ const PLUGIN_LOGOS: ReadonlyArray<{ match: RegExp; src: string }> = [
   { match: /\bwine\b/, src: "/media/plugins/wine.png" },
   { match: /moonlight|gamestream/, src: "/media/plugins/moonlight.png" },
   { match: /quiky/, src: "/media/plugins/quiky.png" },
+  { match: /dlss/, src: "/media/plugins/dlss5.png" },
 ];
 
 export function pluginIcon(id: string, name: string, category: PluginCategory): HTMLElement {
@@ -124,6 +125,8 @@ export interface PluginCardOptions {
   id: string;
   name: string;
   category: PluginCategory;
+  /** Optional secondary pill beside the category (e.g. Experimental). */
+  badge?: { text: string; tone?: "ok" | "warn" } | null;
   /**
    * How the plugin stands, in a word or two, coloured by its tone: the first
    * line under the name. Ready is green, something missing is amber.
@@ -171,6 +174,13 @@ export function pluginCard(options: PluginCardOptions): HTMLElement {
   const name = document.createElement("strong");
   name.textContent = options.name;
   title.append(name, pluginPill(options.category));
+  if (options.badge?.text) {
+    const badge = document.createElement("span");
+    badge.className = "plugin-pill";
+    if (options.badge.tone) badge.dataset.tone = options.badge.tone;
+    badge.textContent = options.badge.text;
+    title.append(badge);
+  }
   copy.append(title);
   if (options.status?.text) {
     const status = document.createElement("small");

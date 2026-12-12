@@ -9,6 +9,8 @@ mod compatibility;
 mod console_runner;
 mod console_saf;
 mod crash_reporting;
+mod dlss5;
+mod dlss5_commands;
 mod emulator_commands;
 mod emulators;
 mod epic_android;
@@ -1281,6 +1283,16 @@ pub fn run() {
             nxnative_commands::nxnative_remove,
             nxnative_commands::nxnative_restore,
             nxnative_commands::nxnative_update,
+            dlss5_commands::dlss5_installed,
+            dlss5_commands::dlss5_status,
+            dlss5_commands::dlss5_choose_checkout,
+            dlss5_commands::dlss5_run_setup,
+            dlss5_commands::dlss5_set_config,
+            dlss5_commands::dlss5_set_game,
+            dlss5_commands::dlss5_start_overlay,
+            dlss5_commands::dlss5_stop_overlay,
+            dlss5_commands::dlss5_remove,
+            dlss5_commands::dlss5_restore,
             folder_access::get_store_folder_access,
             folder_access::grant_store_folder_access,
             playport::is_playport_installed,
@@ -7512,6 +7524,9 @@ async fn launch_game(
         launch_game_inner(app.clone(), game_id.clone(), launch_option, state, runners).await;
     if result.is_ok() {
         record_launch(&app, &game_id);
+        if let Some(app_state) = app.try_state::<AppState>() {
+            dlss5_commands::maybe_start_for_game(&app, &app_state, &game_id);
+        }
     }
     result
 }

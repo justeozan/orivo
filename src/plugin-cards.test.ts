@@ -30,6 +30,9 @@ describe("pluginIcon", () => {
     expect(
       pluginIcon("com.orivo.gamestream", "Game streaming", "streaming").querySelector("img")?.getAttribute("src"),
     ).toBe("/media/plugins/moonlight.png");
+    expect(pluginIcon("dlss5", "DLSS 5 Neural Rendering", "visuals").querySelector("img")?.getAttribute("src")).toBe(
+      "/media/plugins/dlss5.png",
+    );
     const glyph = pluginIcon("org.ryujinx.runner", "Ryujinx", "emulation");
     expect(glyph.querySelector("img")).toBeNull();
     expect(glyph.querySelector("svg")).not.toBeNull();
@@ -132,6 +135,20 @@ describe("pluginCard status", () => {
   it("draws no state line when there is nothing to say", () => {
     const card = pluginCard({ id: "x", name: "X", category: "tools", status: null, lines: ["Built in"] });
     expect(card.querySelector(".plugin-card__status")).toBeNull();
+  });
+
+  it("renders an optional secondary badge beside the category pill", () => {
+    const card = pluginCard({
+      id: "dlss5",
+      name: "DLSS 5 Neural Rendering",
+      category: "visuals",
+      badge: { text: "Experimental", tone: "warn" },
+      lines: ["Built in"],
+    });
+    const pills = [...card.querySelectorAll<HTMLElement>(".plugin-card__title .plugin-pill")];
+    expect(pills).toHaveLength(2);
+    expect(pills[1].textContent).toBe("Experimental");
+    expect(pills[1].dataset.tone).toBe("warn");
   });
 });
 

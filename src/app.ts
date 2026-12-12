@@ -24,7 +24,7 @@ import { avatarFromFile, avatarSource, cleanName, loadProfile, saveProfile } fro
 import { brandIcon, icon, type IconName } from "./icons";
 import { renderQrSvg } from "./qr-svg";
 import { catalogCategories, categoryFilterChips, updateBadge, matchesCatalog, pluginCard, pluginCategory, pluginIcon, pluginMoreMenu, pluginPill, type MoreMenuEntry, type PluginCategory } from "./plugin-cards";
-import { defaultPluginView, managedPluginStatus, nxnativeCardStatus, pluginMetaLine, profileCount, wineCardStatus } from "./plugins-model";
+import { defaultPluginView, dlss5CardStatus, managedPluginStatus, nxnativeCardStatus, pluginMetaLine, profileCount, wineCardStatus } from "./plugins-model";
 import { streamingCardStatus } from "./gamestream-setup-model";
 import {
   ALL_GAMES_SEGMENT,
@@ -204,6 +204,7 @@ import {
   mountGameStreamSetup,
 } from "./gamestream-setup";
 import { mountNxnativePanel, type NxnativeStatus } from "./nxnative-panel";
+import { mountDlss5Panel, type Dlss5Status } from "./dlss5-panel";
 import { customCardLine, dolphinCardStatus, mountEmulatorPanels, switchCardLine, switchCardStatus, type EmulatorsView } from "./emulators-panel";
 import { createDefaultQuikyClient } from "./quiky-install";
 import { grantStoreFolder, loadStoreFolderAccess, renderStoreFolders } from "./store-folders";
@@ -305,7 +306,7 @@ interface WineSettingsState {
 }
 
 /** The built-in plugins Orivo ships with; the chevron opens their detail view. */
-type PluginId = "wine" | "wallpaper-searcher" | "game-streaming" | "nxnative" | "switch-emulator" | "dolphin" | "custom-emulator";
+type PluginId = "wine" | "wallpaper-searcher" | "game-streaming" | "nxnative" | "dlss5" | "switch-emulator" | "dolphin" | "custom-emulator";
 /**
  * `list` is the browser with nothing open beside it; a PluginId opens a
  * built-in's detail, and `plugin:<id>` the detail of one the registry
@@ -792,6 +793,8 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
     wineSettingsBody: get<HTMLElement>("#wine-settings-body"),
     nxnativePanel: get<HTMLElement>("#nxnative-panel"),
     nxnativeBody: get<HTMLElement>("#nxnative-body"),
+    dlss5Panel: get<HTMLElement>("#dlss5-panel"),
+    dlss5Body: get<HTMLElement>("#dlss5-body"),
     switchEmulatorPanel: get<HTMLElement>("#switch-emulator-panel"),
     switchEmulatorBody: get<HTMLElement>("#switch-emulator-body"),
     dolphinPanel: get<HTMLElement>("#dolphin-panel"),
@@ -3040,6 +3043,7 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
   let pluginsSectionShown = false;
   /** What Switch's checklist said last; its card shows how it stands. */
   let nxnativeStatus: NxnativeStatus | null = null;
+  let dlss5Status: Dlss5Status | null = null;
   /** The saved gaming PC, for the streaming card before its setup is opened. */
   let streamingHost = "";
   // The streaming card counts the games an import brings in as they land.
@@ -3077,6 +3081,24 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
           state.pluginView = "list";
           renderPluginList();
           showToast(t("nxnative.removedToast"));
+        },
+      })
+    : null;
+  const dlss5Available = nxnativeAvailable;
+  const dlss5Panel = dlss5Available
+    ? mountDlss5Panel(refs.dlss5Body, {
+        invoke: (command, args) => invoke(command, args),
+        listen: (event, handler) => listen(event, handler),
+        toast: (message) => showToast(message),
+        statusChanged: (status) => {
+          dlss5Status = status;
+          renderDiscoveredPlugins();
+        },
+        removed: () => {
+          dlss5Installed = false;
+          state.pluginView = "list";
+          renderPluginList();
+          showToast(t("dlss5.removedToast"));
         },
       })
     : null;
@@ -3124,6 +3146,24 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
       await invoke("nxnative_restore");
       nxnativeInstalled = true;
       openPluginDetail("nxnative");
+    } catch (error) {
+      showToast(String(error));
+    }
+  };
+  let dlss5Installed = true;
+  if (dlss5Available) {
+    void invoke<boolean>("dlss5_installed")
+      .then((installed) => {
+        dlss5Installed = installed;
+        renderPluginList();
+      })
+      .catch(() => undefined);
+  }
+  const restoreDlss5 = async (): Promise<void> => {
+    try {
+      await invoke("dlss5_restore");
+      dlss5Installed = true;
+      openPluginDetail("dlss5");
     } catch (error) {
       showToast(String(error));
     }
@@ -3302,10 +3342,32 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
     return card;
   };
 
+  const renderRemovedDlss5Card = (): HTMLElement => {
+    const add = document.createElement("button");
+    add.type = "button";
+    add.className = "plugin-install-button";
+    add.dataset.dlss5Add = "";
+    add.textContent = t("dlss5.add");
+    add.setAttribute("aria-label", `${t("dlss5.add")} ${t("dlss5.name")}`);
+    add.addEventListener("click", () => void restoreDlss5());
+    const card = pluginCard({
+      id: "dlss5",
+      name: t("dlss5.name"),
+      category: pluginCategory("dlss5", t("dlss5.name")),
+      badge: { text: t("dlss5.experimental"), tone: "warn" },
+      lines: [t("app.plugins.builtIn")],
+      open: null,
+      action: add,
+    });
+    card.classList.add("plugin-card--catalog");
+    return card;
+  };
+
   interface BuiltInCard {
     id: PluginId | "winlator";
     name: string;
     label: string;
+    badge?: { text: string; tone?: "ok" | "warn" } | null;
     status?: ReturnType<typeof wineCardStatus>;
     line?: string;
     /** Why the status is amber, when there is more to say than its words. */
@@ -3339,6 +3401,16 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
         label: t("nxnative.open"),
         status: nxnativeCardStatus(nxnativeStatus),
         line: nxnativeStatus?.checkout ?? t("app.plugins.builtIn"),
+      });
+    }
+    if (dlss5Available && dlss5Installed && !winlator) {
+      cards.push({
+        id: "dlss5",
+        name: t("dlss5.name"),
+        label: t("dlss5.open"),
+        badge: { text: t("dlss5.experimental"), tone: "warn" },
+        status: dlss5CardStatus(dlss5Status),
+        line: dlss5Status?.activeApp ?? dlss5Status?.checkout ?? t("app.plugins.builtIn"),
       });
     }
     if (emulatorsSupported() && !winlator) {
@@ -3385,6 +3457,7 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
       id: entry.id,
       name: entry.name,
       category: pluginCategory(entry.id, entry.name),
+      badge: entry.badge ?? null,
       status: entry.status ?? null,
       lines: [entry.line ?? ""],
       open: { view: entry.id, label: entry.label },
@@ -3907,6 +3980,7 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
     refs.wallpaperPluginPanel.hidden = view !== "wallpaper-searcher";
     refs.wineSettingsPanel.hidden = view !== "wine";
     refs.nxnativePanel.hidden = view !== "nxnative" || !nxnativePanel || !nxnativeInstalled;
+    refs.dlss5Panel.hidden = view !== "dlss5" || !dlss5Panel || !dlss5Installed;
     refs.switchEmulatorPanel.hidden = view !== "switch-emulator" || !emulatorsSupported();
     refs.dolphinPanel.hidden = view !== "dolphin" || !emulatorsSupported();
     refs.customEmulatorPanel.hidden = view !== "custom-emulator" || !emulatorsSupported();
@@ -3936,6 +4010,7 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
       playPluginDetailEntrance();
       // Opened, by a pick or by default: Switch reads the Mac again.
       if (view === "nxnative") nxnativePanel?.open();
+      if (view === "dlss5") dlss5Panel?.open();
       if (view === "switch-emulator" || view === "dolphin" || view === "custom-emulator") void emulatorPanels?.refresh();
     }
 
@@ -3949,10 +4024,13 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
     renderCategoryFilters(catalogCategories(available));
     renderUpdateBadge();
     const soon = renderComingSoonPlugins(term);
-    const removedBuiltIn =
-      nxnativeAvailable && !nxnativeInstalled && (!term || t("nxnative.name").toLocaleLowerCase().includes(term))
-        ? [renderRemovedNxnativeCard()]
-        : [];
+    const removedBuiltIn: HTMLElement[] = [];
+    if (nxnativeAvailable && !nxnativeInstalled && (!term || t("nxnative.name").toLocaleLowerCase().includes(term))) {
+      removedBuiltIn.push(renderRemovedNxnativeCard());
+    }
+    if (dlss5Available && !dlss5Installed && (!term || t("dlss5.name").toLocaleLowerCase().includes(term))) {
+      removedBuiltIn.push(renderRemovedDlss5Card());
+    }
     refs.pluginsCatalogList.replaceChildren(...removedBuiltIn, ...matches.map(renderPluginCatalogCard), ...soon);
     refs.pluginsCatalogEmpty.hidden = matches.length + soon.length + removedBuiltIn.length > 0;
     // An empty registry and a search that matched nothing are different
@@ -3969,15 +4047,19 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
    * uses, and Switch's checklist. Both are reads; nothing is set up here.
    */
   const loadPluginCardFacts = async (signal: AbortSignal): Promise<void> => {
-    const [stream, nxnative] = await Promise.all([
+    const [stream, nxnative, dlss5] = await Promise.all([
       gameStreamClient.load(signal).catch(() => null),
       nxnativeAvailable && nxnativeInstalled
         ? invoke<NxnativeStatus>("nxnative_status").catch(() => null)
+        : Promise.resolve(null),
+      dlss5Available && dlss5Installed
+        ? invoke<Dlss5Status>("dlss5_status").catch(() => null)
         : Promise.resolve(null),
     ]);
     if (signal.aborted) return;
     if (stream && !gamestreamSetup.snapshot().opened) streamingHost = stream.host.trim();
     if (nxnative) nxnativeStatus = nxnative;
+    if (dlss5) dlss5Status = dlss5;
     void emulatorPanels?.refresh();
     renderDiscoveredPlugins();
   };
@@ -4023,6 +4105,7 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
     renderPluginList();
     renderWineSettingsPanel();
     if (id === "nxnative" && again) nxnativePanel?.open();
+    if (id === "dlss5" && again) dlss5Panel?.open();
     if (id === "wine" && state.wineSettings.runner === null && !state.wineSettings.loading) {
       void refreshWineRunnerSettings();
     }
@@ -7967,6 +8050,7 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
     if (
       pluginId === "wine" ||
       pluginId === "nxnative" ||
+      pluginId === "dlss5" ||
       pluginId === "wallpaper-searcher" ||
       pluginId === "game-streaming" ||
       pluginId?.startsWith(MANAGED_PLUGIN_VIEW)
@@ -9803,6 +9887,20 @@ function shell(): string {
                         <div class="plugin-detail__actions"></div>
                       </header>
                       <div id="nxnative-body"></div>
+                    </section>
+
+                    <section id="dlss5-panel" class="plugin-detail" aria-labelledby="dlss5-panel-title" hidden>
+                      <header class="plugin-detail__header">
+                        <button type="button" class="plugin-back-button" data-plugin-back aria-label="${t("app.plugins.backAria")}">${icon("chevron-left")}</button>
+                        <span class="plugin-icon plugin-icon--logo" data-category="visuals" aria-hidden="true"><img src="/media/plugins/dlss5.png" alt="" decoding="async" draggable="false" /></span>
+                        <div class="plugin-detail__title">
+                          <strong id="dlss5-panel-title">${t("dlss5.name")}</strong>
+                          <span class="plugin-pill" data-category="visuals">${t("app.pluginCategory.visuals")}</span>
+                          <span class="plugin-pill" data-tone="warn">${t("dlss5.experimental")}</span>
+                        </div>
+                        <div class="plugin-detail__actions"></div>
+                      </header>
+                      <div id="dlss5-body"></div>
                     </section>
 
                     <section id="switch-emulator-panel" class="plugin-detail" aria-labelledby="switch-emulator-panel-title" hidden>
