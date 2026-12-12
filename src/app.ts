@@ -14,6 +14,7 @@ import {
   blockedRunsOnLabel,
   isBlockedForHost,
   isEpicMacPcInstallable,
+  isSteamMacPcInstallable,
 } from "./game-detail-model";
 import { ambientPalette } from "./ambient-colour";
 import { displayTitle } from "./game-title";
@@ -213,6 +214,11 @@ import {
   fillEpicPcInstallMenu,
   type EpicPcRunnerStatus,
 } from "./epic-pc-install";
+import {
+  createSteamPcInstallClient,
+  fillSteamPcInstallMenu,
+  type SteamPcRunnerStatus,
+} from "./steam-pc-install";
 import { loadPlayportInstalled, playportTakes } from "./playport";
 import {
   NAV_STEP_EVENT,
@@ -614,6 +620,7 @@ const IOS_APP_OPTION = "ios-app";
 const PHONE_GAMES_INTERVAL_MS = 20_000;
 /** How a download Orivo runs itself ends — an Epic game on a phone (`epic_android.rs`). */
 const EPIC_INSTALL_STATUS_EVENT = "epic-install-status";
+const STEAM_INSTALL_STATUS_EVENT = "steam-install-status";
 /**
  * The stores whose logo ships as its own file, under their own brand, for the
  * rows that have no account to show: buying games and reading store data are
@@ -658,6 +665,7 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
   let gameFolders: GameFolderView[] = [];
   const storeChoices = createStoreChoicesClient();
   const epicPcInstall = createEpicPcInstallClient();
+  const steamPcInstall = createSteamPcInstallClient();
   /**
    * Whether Playport is installed (`playport.ts`). Only iOS asks, and it asks
    * again each time Orivo comes back to the front.
@@ -1649,7 +1657,10 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
    * fallback on a Mac — so the hero and the detail page can never disagree.
    */
   const blockedOnThisMachine = (game: LibraryGame): boolean =>
-    isBlockedForHost(game, { epicSelfDownload: platformFeatures.epicSelfDownload });
+    isBlockedForHost(game, {
+      epicSelfDownload: platformFeatures.epicSelfDownload,
+      steamWindowsMacos: platformFeatures.steamWindowsMacos,
+    });
 
   /**
    * What the button says instead of Play. It names what the game *does* run on
@@ -1969,6 +1980,35 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
       showToast(t("app.launch.startingDownload", { title: game.title }));
       void epicPcInstall
         .install(game.id, chooseFolder)
+        .then(() => {
+          startInstallWatch(INSTALL_WATCH_GRACE_TICKS);
+        })
+        .catch((error) => {
+          if (String(error).toLowerCase() === "cancelled") return;
+          showToast(messageFromError(error, t("app.launch.failed", { title: game.title })));
+        });
+    });
+    menu.hidden = false;
+    menu.querySelector<HTMLButtonElement>("button")?.focus();
+  };
+
+  const offerSteamPcInstall = async (
+    game: LibraryGame,
+    menu: HTMLElement,
+    closeMenu: () => void,
+  ): Promise<void> => {
+    let status: SteamPcRunnerStatus;
+    try {
+      status = await steamPcInstall.status();
+    } catch (error) {
+      showToast(messageFromError(error, t("app.epicPc.statusFailed")));
+      return;
+    }
+    fillSteamPcInstallMenu(menu, status, () => {
+      closeMenu();
+      showToast(t("app.launch.startingDownload", { title: game.title }));
+      void steamPcInstall
+        .install(game.id)
         .then(() => {
           startInstallWatch(INSTALL_WATCH_GRACE_TICKS);
         })
@@ -6002,6 +6042,13 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
           await locateGame(game);
         } else if (hasStoreChoices(game)) {
           await offerStoreChoices(game.id, refs.playLaunchMenu, closeLaunchMenu);
+        } else if (game.source === "steam" && game.installState === "installing") {
+          showToast(t("app.launch.alreadyDownloading", { title: game.title }));
+        } else if (
+          game.source === "steam" &&
+          isSteamMacPcInstallable(game, platformFeatures.steamWindowsMacos)
+        ) {
+          await offerSteamPcInstall(game, refs.playLaunchMenu, closeLaunchMenu);
         } else if (game.source === "steam") {
           showToast(t("app.launch.openingSteam", { title: game.title }));
           await invoke("install_steam_game", { gameId: game.id });
@@ -7436,6 +7483,17 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
       showToast(payload.message);
       void refreshLibrary();
     });
+    void listen<{ state?: string; message?: string }>(STEAM_INSTALL_STATUS_EVENT, (event) => {
+      const payload = event.payload;
+      if (!payload || typeof payload.message !== "string" || !payload.message) return;
+      if (payload.state === "installing") {
+        void refreshLibrary();
+        return;
+      }
+      if (payload.state !== "installed" && payload.state !== "failed" && payload.state !== "cancelled") return;
+      showToast(payload.message);
+      void refreshLibrary();
+    });
   }
 
   const loadAboutVersions = async (request = settingsRequest): Promise<void> => {
@@ -7821,6 +7879,7 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
         playportInstalled: () => playportInstalled,
         appStoreVersions: () => platformFeatures.appStoreVersions,
         epicPcInstall: () => (platformFeatures.epicSelfDownload ? epicPcInstall : null),
+        steamPcInstall: () => (platformFeatures.steamWindowsMacos ? steamPcInstall : null),
         emulator: isTauriRuntime()
           ? {
               get: (gameId) => invoke("game_emulator", { gameId }),

@@ -24,6 +24,7 @@ describe("platform features", () => {
         selfUpdates: false,
         showsDataFolder: false,
         epicSelfDownload: false,
+        steamWindowsMacos: false,
       }),
     ).toEqual({
       downloadablePlugins: false,
@@ -34,13 +35,16 @@ describe("platform features", () => {
       selfUpdates: false,
       showsDataFolder: false,
       epicSelfDownload: false,
+      steamWindowsMacos: false,
     });
   });
 
-  it("reads epicSelfDownload when a direct macOS host enables it", () => {
+  it("reads epicSelfDownload and steamWindowsMacos when a direct macOS host enables them", () => {
     expect(readPlatformFeatures({ epicSelfDownload: true }).epicSelfDownload).toBe(true);
     expect(readPlatformFeatures({ epicSelfDownload: false }).epicSelfDownload).toBe(false);
     expect(readPlatformFeatures({}).epicSelfDownload).toBe(false);
+    expect(readPlatformFeatures({ steamWindowsMacos: true }).steamWindowsMacos).toBe(true);
+    expect(readPlatformFeatures({}).steamWindowsMacos).toBe(false);
   });
 
   // Like every other flag, an answer the host did not give is the desktop's.

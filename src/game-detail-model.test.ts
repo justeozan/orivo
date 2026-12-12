@@ -30,6 +30,8 @@ import {
   formatReleaseDate,
   groupMediaByKind,
   heroImageUrl,
+  isBlockedForHost,
+  isSteamMacPcInstallable,
   normaliseGameDetail,
   normaliseGameMedia,
   normaliseWallpaperSearch,
@@ -2173,5 +2175,39 @@ describe("offer rows: every shop that sells a store game", () => {
   it("has no rows for a game no shop sells", () => {
     expect(offerRows(detailWith({ primaryAction: "unavailable", offers: [] }))).toEqual([]);
     expect(offerRows(null)).toEqual([]);
+  });
+
+  it("unblocks Windows-only Steam games on direct macOS builds and resolves PC install + progress", () => {
+    const winSteam = detailWith({
+      id: "steam:1329500",
+      title: "SpiderHeck",
+      source: "steam",
+      hostPlatform: "macos",
+      supportedPlatforms: ["windows"],
+      macCompatibility: "not-native",
+      primaryAction: "install-steam",
+      installState: "unknown",
+    });
+
+    expect(isSteamMacPcInstallable(winSteam, true)).toBe(true);
+    expect(isSteamMacPcInstallable(winSteam, false)).toBe(false);
+    expect(isBlockedForHost(winSteam, { steamWindowsMacos: true })).toBe(false);
+    expect(isBlockedForHost(winSteam, { steamWindowsMacos: false })).toBe(true);
+
+    const action = resolvePrimaryAction(winSteam, winSteam.id, null, {
+      steamWindowsMacos: true,
+    });
+    expect(action.intent).toBe("install-steam-pc-menu");
+    expect(action.disabled).toBe(false);
+
+    const downloading = resolvePrimaryAction(
+      { ...winSteam, installState: "installing", installPercent: 42 },
+      winSteam.id,
+      null,
+      { steamWindowsMacos: true },
+    );
+    expect(downloading.intent).toBe("none");
+    expect(downloading.disabled).toBe(true);
+    expect(downloading.progress).toBe(42);
   });
 });
