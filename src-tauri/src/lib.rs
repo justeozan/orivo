@@ -8116,11 +8116,15 @@ async fn launch_game_inner(
         && let LaunchTarget::Steam { app_id } = game.launch_target
         && steam_macos::record(app_id).is_some()
     {
-        let game_id_for_monitor = game.id.clone();
-        let app_for_monitor = app.clone();
         let launched_title = tauri::async_runtime::spawn_blocking(move || {
-            let (title, child) = steam_macos::launch(app_id)?;
-            monitor_wine_startup(app_for_monitor, game_id_for_monitor, "D3DMetal", child);
+            let (title, mut child) = steam_macos::launch(app_id)?;
+            // Reap the launcher process in the background. `Steam.exe -applaunch`
+            // legitimately exits with status 0 right away when handing off to an
+            // already-running Steam instance in the same prefix, so do not treat
+            // a clean early exit as a Wine launch crash.
+            thread::spawn(move || {
+                let _ = child.wait();
+            });
             Ok::<_, String>(title)
         })
         .await
@@ -8658,7 +8662,7 @@ async fn get_steam_pc_install_status(
 }
 
 /// Download the Windows build of an owned Steam game on macOS inside Orivo's
-/// managed Whisky prefix using headless `steamcmd.exe`.
+/// managed Whisky prefix using silent `Steam.exe -silent`.
 #[tauri::command]
 async fn install_steam_pc_game(
     app: AppHandle,
@@ -9415,7 +9419,14 @@ fn target_launchable(target: &LaunchTarget, game: &Game, catalog: &Catalog) -> b
         // would hand users a dead-end client error. The source refresh is
         // the cheap, authoritative state boundary; no filesystem stat per
         // rendered card is needed here.
-        LaunchTarget::Steam { .. } => game.installation_path.is_some(),
+        LaunchTarget::Steam { .. } => {
+            game.installation_path.is_some()
+                || game
+                    .extra
+                    .get(catalog::SOURCE_INSTALLED_KEY)
+                    .and_then(serde_json::Value::as_bool)
+                    == Some(true)
+        }
         // The background pass marks a card whose program is gone; the mark is
         // read here instead of the disk.
         LaunchTarget::Direct => {
@@ -9588,7 +9599,16 @@ fn launch_target_for_option(game: &Game, option_id: &str) -> Option<LaunchTarget
 fn launch_option_label(target: &LaunchTarget, catalog: &Catalog) -> String {
     match target {
         LaunchTarget::Direct => "This computer".into(),
-        LaunchTarget::Steam { .. } => "Steam".into(),
+        LaunchTarget::Steam { app_id } => {
+            if cfg!(target_os = "macos")
+                && platform::CURRENT.steam_windows_macos
+                && steam_macos::record(*app_id).is_some()
+            {
+                "Whisky · D3DMetal".into()
+            } else {
+                "Steam".into()
+            }
+        }
         // On a phone, an Epic game Orivo installed runs right here, through
         // Winlator; on macOS, only games Orivo installed as Windows builds run
         // through Whisky / D3DMetal (native Mac Epic games still use Epic).
@@ -12369,6 +12389,20 @@ pub(crate) mod tests {
         assert!(STEAM_LOGIN_EXTRACTION_SCRIPT.contains("application_config"));
         assert!(STEAM_LOGIN_EXTRACTION_SCRIPT.contains("/pointssummary/ajaxgetasyncconfig"));
         assert!(STEAM_LOGIN_EXTRACTION_SCRIPT.contains("^7656\\d{13}$"));
+    }
+
+    #[test]
+    fn steam_game_marked_source_installed_is_launchable_without_native_path() {
+        let mut game = owned_steam_game_to_catalog_game(owned_game_fixture(), None);
+        let catalog = Catalog::default();
+
+        assert!(!target_launchable(&game.launch_target, &game, &catalog));
+
+        game.extra.insert(
+            catalog::SOURCE_INSTALLED_KEY.into(),
+            serde_json::Value::Bool(true),
+        );
+        assert!(target_launchable(&game.launch_target, &game, &catalog));
     }
 
     pub(crate) fn temporary_directory(label: &str) -> PathBuf {

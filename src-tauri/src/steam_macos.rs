@@ -3,8 +3,8 @@
 //! On direct macOS builds (never the Mac App Store edition), Orivo provisions a
 //! private Whisky prefix (`orivo-steam-whisky`), seeds Steam's Windows session
 //! from the single Steam QR login stored in `steam_account` using Wine's DPAPI
-//! format (`ConnectCache`), downloads Windows builds headlessly via Valve's
-//! official `steamcmd.exe`, and launches games via `Steam.exe -silent -applaunch`
+//! format (`ConnectCache`), queues and downloads Windows builds silently via
+//! `Steam.exe -silent`, and launches games via `Steam.exe -silent -applaunch`
 //! with Whisky · D3DMetal — never showing Steam's black CEF login window and
 //! never opening a remote debugging port.
 
@@ -15,7 +15,7 @@ use sha1::{Digest, Sha1};
 use std::{
     collections::{BTreeMap, HashMap},
     fs,
-    io::{BufRead, BufReader},
+    io::{Read, Seek, SeekFrom},
     path::{Component, Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
@@ -33,8 +33,8 @@ const RECORDS_FILE: &str = "steam-macos-installs.json";
 const MAIN_WINDOW_LABEL: &str = "main";
 const STEAM_SETUP_URL: &str =
     "https://cdn.fastly.steamstatic.com/client/installer/SteamSetup.exe";
-const STEAMCMD_ZIP_URL: &str = "https://steamcdn-a.akamaihd.net/client/installer/steamcmd.zip";
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(120);
+const INSTALL_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// Closed runner status returned to the WebView for the Steam "PC version"
 /// install menu on macOS. Never carries binary paths or secrets.
@@ -73,7 +73,7 @@ pub struct SteamInstallStatus {
 pub struct SteamMacosInstallRecord {
     pub app_id: u32,
     pub title: String,
-    /// Relative folder inside `drive_c/SteamCMD/steamapps/common/`.
+    /// Relative folder inside `drive_c/Program Files (x86)/Steam/steamapps/common/`.
     pub install_dir_name: String,
     pub wine_prefix: PathBuf,
     pub install_bytes: u64,
@@ -163,10 +163,7 @@ pub fn record(app_id: u32) -> Option<SteamMacosInstallRecord> {
 }
 
 fn game_dir_for(entry: &SteamMacosInstallRecord) -> PathBuf {
-    entry
-        .wine_prefix
-        .join("drive_c")
-        .join("SteamCMD")
+    steam_client_dir(&entry.wine_prefix)
         .join("steamapps")
         .join("common")
         .join(&entry.install_dir_name)
@@ -259,7 +256,7 @@ fn publish(
 }
 
 /// Start installing the Windows build of an owned Steam game on macOS inside
-/// Orivo's managed Whisky prefix via headless `steamcmd.exe`.
+/// Orivo's managed Whisky prefix via silent `Steam.exe -silent`.
 pub fn start_install(
     app: tauri::AppHandle,
     app_id: u32,
@@ -285,12 +282,9 @@ pub fn start_install(
 
     // Reuse an already-seeded prefix session without opening the OS Keychain.
     // Only ask `steam_account` on first setup (or if no session exists yet).
-    let (account_name, pending_session) = match seeded_account_name(&wine_prefix) {
-        Some(existing) => (existing, None),
-        None => {
-            let session = require_client_session()?;
-            (session.account_name.clone(), Some(session))
-        }
+    let pending_session = match seeded_account_name(&wine_prefix) {
+        Some(_) => None,
+        None => Some(require_client_session()?),
     };
 
     let progress = Arc::new(DownloadProgress::default());
@@ -322,7 +316,6 @@ pub fn start_install(
         let outcome = run_install_pipeline(
             app_id,
             &task_title,
-            &account_name,
             pending_session.as_ref(),
             &wine_binary,
             &wine_prefix,
@@ -378,7 +371,6 @@ fn require_client_session() -> Result<SteamClientSession, String> {
 async fn run_install_pipeline(
     app_id: u32,
     title: &str,
-    account_name: &str,
     pending_session: Option<&SteamClientSession>,
     wine_binary: &Path,
     wine_prefix: &Path,
@@ -388,8 +380,7 @@ async fn run_install_pipeline(
 ) -> Result<(), String> {
     fs::create_dir_all(cache_dir).map_err(|error| error.to_string())?;
 
-    // 1. Ensure SteamCMD and the Windows Steam client exist in the prefix.
-    ensure_steamcmd_present(wine_binary, wine_prefix, cache_dir, cancel).await?;
+    // 1. Ensure Steam.exe is installed silently in the managed Whisky prefix.
     ensure_steam_client_present(wine_binary, wine_prefix, cache_dir, cancel).await?;
 
     // 2. Seed ConnectCache + loginusers.vdf once when needed (zero black window).
@@ -402,21 +393,18 @@ async fn run_install_pipeline(
             .map_err(|error| error.to_string())??;
     }
 
-    // 3. Register C:\SteamCMD as a Steam library folder for Steam.exe -applaunch.
-    ensure_steamcmd_library_folder(wine_prefix)?;
-
-    // 4. Download the Windows build headlessly via steamcmd.exe.
+    // 3. Queue and download the Windows build silently via `Steam.exe -silent`.
     let wine = wine_binary.to_path_buf();
     let prefix = wine_prefix.to_path_buf();
-    let account = account_name.to_string();
+    let title_owned = title.to_string();
     let progress_clone = Arc::clone(progress);
     let cancel_clone = Arc::clone(cancel);
     let manifest_info = tauri::async_runtime::spawn_blocking(move || {
-        run_steamcmd_app_update(
+        run_steam_silent_install(
             &wine,
             &prefix,
-            &account,
             app_id,
+            &title_owned,
             &progress_clone,
             &cancel_clone,
         )
@@ -467,61 +455,6 @@ async fn download_to_cache(url: &str, dest: &Path) -> Result<(), String> {
     fs::rename(&tmp, dest).map_err(|error| error.to_string())
 }
 
-async fn ensure_steamcmd_present(
-    wine_binary: &Path,
-    wine_prefix: &Path,
-    cache_dir: &Path,
-    cancel: &AtomicBool,
-) -> Result<(), String> {
-    if cancel.load(Ordering::Acquire) {
-        return Err("Cancelled".into());
-    }
-    let steamcmd_dir = wine_prefix.join("drive_c").join("SteamCMD");
-    let steamcmd_exe = steamcmd_dir.join("steamcmd.exe");
-    if !steamcmd_exe.is_file() {
-        let zip_path = cache_dir.join("steamcmd.zip");
-        download_to_cache(STEAMCMD_ZIP_URL, &zip_path).await?;
-        fs::create_dir_all(&steamcmd_dir).map_err(|error| error.to_string())?;
-        let zip_clone = zip_path.clone();
-        let dir_clone = steamcmd_dir.clone();
-        tauri::async_runtime::spawn_blocking(move || {
-            let status = Command::new("/usr/bin/unzip")
-                .args(["-oq"])
-                .arg(&zip_clone)
-                .arg("-d")
-                .arg(&dir_clone)
-                .status()
-                .map_err(|error| format!("Could not unpack SteamCMD: {error}"))?;
-            if !status.success() {
-                return Err("Could not unpack SteamCMD archive.".into());
-            }
-            Ok::<_, String>(())
-        })
-        .await
-        .map_err(|error| error.to_string())??;
-    }
-    // Let SteamCMD self-update once if `package/` does not exist yet.
-    if !steamcmd_dir.join("steamclient.dll").is_file() {
-        let wine = wine_binary.to_path_buf();
-        let prefix = wine_prefix.to_path_buf();
-        let exe = steamcmd_exe.clone();
-        tauri::async_runtime::spawn_blocking(move || {
-            let _ = Command::new(&wine)
-                .arg(&exe)
-                .arg("+quit")
-                .env("WINEPREFIX", &prefix)
-                .env("WINEDEBUG", "-all")
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
-            Ok::<_, String>(())
-        })
-        .await
-        .map_err(|error| error.to_string())??;
-    }
-    Ok(())
-}
-
 async fn ensure_steam_client_present(
     wine_binary: &Path,
     wine_prefix: &Path,
@@ -556,49 +489,6 @@ async fn ensure_steam_client_present(
         .await
         .map_err(|error| error.to_string())??;
     }
-    // Wait for initial 64-bit Steam bootstrap once when `steamwebhelper.exe` is missing.
-    let helper = steam_dir
-        .join("bin")
-        .join("cef")
-        .join("cef.win64")
-        .join("steamwebhelper.exe");
-    if !helper.is_file() {
-        let wine = wine_binary.to_path_buf();
-        let prefix = wine_prefix.to_path_buf();
-        let exe = steam_exe.clone();
-        tauri::async_runtime::spawn_blocking(move || {
-            let mut child = Command::new(&wine)
-                .arg(&exe)
-                .args([
-                    "-silent",
-                    "-cef-disable-gpu",
-                    "-cef-disable-gpu-compositing",
-                    "-no-cef-sandbox",
-                ])
-                .env("WINEPREFIX", &prefix)
-                .env("WINEDEBUG", "-all")
-                .env("CEF_DISABLE_SANDBOX", "1")
-                .env("STEAM_DISABLE_CEF_SANDBOX", "1")
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .map_err(|error| format!("Could not bootstrap Steam Windows client: {error}"))?;
-            let deadline = Instant::now() + Duration::from_secs(75);
-            while Instant::now() < deadline {
-                if helper.is_file() {
-                    std::thread::sleep(Duration::from_secs(3));
-                    break;
-                }
-                std::thread::sleep(Duration::from_secs(1));
-            }
-            let _ = child.kill();
-            let _ = child.wait();
-            kill_prefix_wineserver(&wine, &prefix);
-            Ok::<_, String>(())
-        })
-        .await
-        .map_err(|error| error.to_string())??;
-    }
     Ok(())
 }
 
@@ -607,92 +497,169 @@ struct ParsedManifest {
     state_flags: u32,
     bytes_downloaded: u64,
     bytes_to_download: u64,
+    bytes_staged: u64,
+    bytes_to_stage: u64,
     size_on_disk: u64,
 }
 
-fn run_steamcmd_app_update(
+fn read_tail_since(path: &Path, offset: u64) -> String {
+    let Ok(mut file) = fs::File::open(path) else {
+        return String::new();
+    };
+    let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+    if len <= offset {
+        return String::new();
+    }
+    if file.seek(SeekFrom::Start(offset)).is_err() {
+        return String::new();
+    }
+    let mut buf = String::new();
+    let _ = file.read_to_string(&mut buf);
+    buf
+}
+
+fn file_len_or_zero(path: &Path) -> u64 {
+    fs::metadata(path).map(|m| m.len()).unwrap_or(0)
+}
+
+fn run_steam_silent_install(
     wine_binary: &Path,
     wine_prefix: &Path,
-    account_name: &str,
     app_id: u32,
+    title: &str,
     progress: &DownloadProgress,
     cancel: &AtomicBool,
 ) -> Result<ParsedManifest, String> {
-    let steamcmd_dir = wine_prefix.join("drive_c").join("SteamCMD");
-    let steamcmd_exe = steamcmd_dir.join("steamcmd.exe");
-    let manifest_path = steamcmd_dir
-        .join("steamapps")
-        .join(format!("appmanifest_{app_id}.acf"));
+    let steam_dir = steam_client_dir(wine_prefix);
+    let steam_exe = steam_dir.join("steam.exe");
+    let steamapps_dir = steam_dir.join("steamapps");
+    let common_dir = steamapps_dir.join("common");
+    let manifest_path = steamapps_dir.join(format!("appmanifest_{app_id}.acf"));
+    let content_log_path = steam_dir.join("logs").join("content_log.txt");
+    let connection_log_path = steam_dir.join("logs").join("connection_log.txt");
+
+    fs::create_dir_all(&common_dir).map_err(|error| error.to_string())?;
+
+    // Stop any idle Steam process in this prefix first so Steam reads the newly
+    // queued `appmanifest_<appid>.acf` cleanly on startup.
+    kill_prefix_wineserver(wine_binary, wine_prefix);
+
+    let existing_dir = read_app_manifest(&manifest_path)
+        .map(|m| m.install_dir)
+        .filter(|d| !d.is_empty());
+    let install_dir = existing_dir.unwrap_or_else(|| sanitize_install_dir(title, app_id));
+
+    let pending_vdf = format_pending_app_manifest(app_id, title, &install_dir);
+    fs::write(&manifest_path, pending_vdf).map_err(|error| error.to_string())?;
+
+    let content_log_start = file_len_or_zero(&content_log_path);
+    let connection_log_start = file_len_or_zero(&connection_log_path);
 
     let mut child = Command::new(wine_binary)
-        .arg(&steamcmd_exe)
+        .arg(&steam_exe)
         .args([
-            "+login",
-            account_name,
-            "+app_update",
-            &app_id.to_string(),
-            "validate",
-            "+quit",
+            "-silent",
+            "-cef-disable-gpu",
+            "-cef-disable-gpu-compositing",
+            "-no-cef-sandbox",
         ])
-        .current_dir(&steamcmd_dir)
+        .current_dir(&steam_dir)
         .env("WINEPREFIX", wine_prefix)
         .env("WINEDEBUG", "-all")
         .env("WINEESYNC", "1")
         .env("WINEMSYNC", "1")
+        .env("CEF_DISABLE_SANDBOX", "1")
+        .env("STEAM_DISABLE_CEF_SANDBOX", "1")
         .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
         .spawn()
-        .map_err(|error| format!("Could not start SteamCMD: {error}"))?;
+        .map_err(|error| format!("Could not start Steam Windows client: {error}"))?;
 
-    let mut auth_failed = false;
-    if let Some(stdout) = child.stdout.take() {
-        let reader = BufReader::new(stdout);
-        for line in reader.lines().map_while(Result::ok) {
-            if cancel.load(Ordering::Acquire) {
-                let _ = child.kill();
-                break;
-            }
-            if line.contains("FAILED") && (line.contains("Password") || line.contains("Login")) {
-                auth_failed = true;
-            }
-            if let Some((pct, done, total)) = parse_steamcmd_progress_line(&line) {
-                progress.update(pct, done, total);
-            } else if let Some(manifest) = read_app_manifest(&manifest_path)
-                && manifest.bytes_to_download > 0
-            {
-                let pct = ((manifest.bytes_downloaded.saturating_mul(100))
-                    / manifest.bytes_to_download)
-                    .min(99) as u8;
-                progress.update(pct, manifest.bytes_downloaded, manifest.bytes_to_download);
-            }
+    let mut best_pct: u8 = 1;
+    progress.update(best_pct, 0, 0);
+    let mut last_activity = Instant::now();
+    let mut last_log_len = content_log_start;
+    let mut last_bytes_downloaded = 0_u64;
+
+    let result = loop {
+        if cancel.load(Ordering::Acquire) {
+            let _ = child.kill();
+            let _ = child.wait();
+            kill_prefix_wineserver(wine_binary, wine_prefix);
+            let _ = fs::remove_file(&manifest_path);
+            let _ = fs::remove_dir_all(steamapps_dir.join("downloading").join(app_id.to_string()));
+            break Err("Cancelled".into());
         }
-    }
 
-    let status = child
-        .wait()
-        .map_err(|error| format!("SteamCMD did not finish cleanly: {error}"))?;
-    if cancel.load(Ordering::Acquire) {
-        return Err("Cancelled".into());
-    }
-    if auth_failed {
-        return Err(
-            "Steam rejected the cached session. Sign in again with Steam QR in Settings › Libraries."
-                .into(),
-        );
-    }
+        let content_delta = read_tail_since(&content_log_path, content_log_start);
+        let cur_log_len = file_len_or_zero(&content_log_path);
+        if cur_log_len != last_log_len {
+            last_log_len = cur_log_len;
+            last_activity = Instant::now();
+        }
 
-    let manifest = read_app_manifest(&manifest_path).ok_or_else(|| {
-        format!(
-            "SteamCMD finished (status {}) without writing the game manifest.",
-            status.code().unwrap_or(-1)
-        )
-    })?;
-    if manifest.state_flags != 4 || manifest.install_dir.is_empty() {
-        return Err("The Steam download did not finish completely. Try installing again.".into());
-    }
-    progress.update(100, manifest.size_on_disk, manifest.size_on_disk);
-    Ok(manifest)
+        if let Some(auth_err) = detect_connection_log_auth_error(&read_tail_since(
+            &connection_log_path,
+            connection_log_start,
+        )) {
+            break Err(auth_err);
+        }
+
+        if let Some(content_err) = detect_content_log_error(&content_delta, app_id) {
+            break Err(content_err);
+        }
+
+        let log_pct = estimate_content_log_percent(&content_delta, app_id);
+        if let Some(manifest) = read_app_manifest(&manifest_path) {
+            if manifest.bytes_downloaded != last_bytes_downloaded {
+                last_bytes_downloaded = manifest.bytes_downloaded;
+                last_activity = Instant::now();
+            }
+
+            let resolved_dir = if manifest.install_dir.is_empty() {
+                install_dir.clone()
+            } else {
+                manifest.install_dir.clone()
+            };
+
+            if manifest.state_flags == 4 && common_dir.join(&resolved_dir).is_dir() {
+                progress.update(
+                    100,
+                    manifest.size_on_disk.max(manifest.bytes_downloaded),
+                    manifest.size_on_disk.max(manifest.bytes_to_download),
+                );
+                break Ok(ParsedManifest {
+                    install_dir: resolved_dir,
+                    ..manifest
+                });
+            }
+
+            let manifest_pct = compute_manifest_percent(&manifest);
+            let next_pct = best_pct.max(manifest_pct).max(log_pct).min(99);
+            best_pct = next_pct;
+            progress.update(best_pct, manifest.bytes_downloaded, manifest.bytes_to_download);
+        } else if log_pct > best_pct {
+            best_pct = log_pct.min(99);
+            progress.update(best_pct, 0, 0);
+        }
+
+        if last_activity.elapsed() > INSTALL_IDLE_TIMEOUT {
+            break Err(
+                "Steam stopped making progress while downloading. Check your connection and try again."
+                    .into(),
+            );
+        }
+
+        std::thread::sleep(Duration::from_secs(1));
+    };
+
+    // Always tear down the background Steam client after download completes or
+    // fails so it does not keep consuming memory while idle.
+    let _ = child.kill();
+    let _ = child.wait();
+    kill_prefix_wineserver(wine_binary, wine_prefix);
+    result
 }
 
 /// Launch an installed Windows Steam game on macOS silently through Steam.exe
@@ -713,7 +680,6 @@ pub fn launch(app_id: u32) -> Result<(String, Child), String> {
         let session = require_client_session()?;
         seed_prefix_session(&entry.wine_prefix, &wine_binary, &session)?;
     }
-    ensure_steamcmd_library_folder(&entry.wine_prefix)?;
 
     let steam_dir = steam_client_dir(&entry.wine_prefix);
     let steam_exe = steam_dir.join("steam.exe");
@@ -768,23 +734,14 @@ pub fn uninstall(app_id: u32) -> Result<(), String> {
         return Err("This Steam game is not installed in Orivo.".into());
     };
     let entry = all[pos].clone();
-    let common_root = entry
-        .wine_prefix
-        .join("drive_c")
-        .join("SteamCMD")
-        .join("steamapps")
-        .join("common");
+    let steamapps = steam_client_dir(&entry.wine_prefix).join("steamapps");
+    let common_root = steamapps.join("common");
     let target = game_dir_for(&entry);
     if is_safe_child_dir(&common_root, &target) && target.is_dir() {
         fs::remove_dir_all(&target).map_err(|error| error.to_string())?;
     }
-    let manifest = entry
-        .wine_prefix
-        .join("drive_c")
-        .join("SteamCMD")
-        .join("steamapps")
-        .join(format!("appmanifest_{app_id}.acf"));
-    let _ = fs::remove_file(manifest);
+    let _ = fs::remove_file(steamapps.join(format!("appmanifest_{app_id}.acf")));
+    let _ = fs::remove_dir_all(steamapps.join("downloading").join(app_id.to_string()));
     all.remove(pos);
     save_records(&all)
 }
@@ -857,7 +814,6 @@ fn seed_prefix_session(
     let blob_hex = hex_encode(&protected_blob);
 
     let steam_cfg_dir = steam_client_dir(prefix).join("config");
-    let steamcmd_cfg_dir = prefix.join("drive_c").join("SteamCMD").join("config");
     let local_steam_dir = prefix
         .join("drive_c")
         .join("users")
@@ -866,7 +822,6 @@ fn seed_prefix_session(
         .join("Local")
         .join("Steam");
     fs::create_dir_all(&steam_cfg_dir).map_err(|error| error.to_string())?;
-    fs::create_dir_all(&steamcmd_cfg_dir).map_err(|error| error.to_string())?;
     fs::create_dir_all(&local_steam_dir).map_err(|error| error.to_string())?;
 
     let now_secs = crate::sources::unix_millis() / 1000;
@@ -884,8 +839,6 @@ fn seed_prefix_session(
         &blob_hex,
     );
     fs::write(steam_cfg_dir.join("config.vdf"), &config_vdf).map_err(|error| error.to_string())?;
-    fs::write(steamcmd_cfg_dir.join("config.vdf"), &config_vdf)
-        .map_err(|error| error.to_string())?;
 
     // Set AutoLoginUser and RememberPassword in the Wine HKCU registry.
     let _ = Command::new(wine_binary)
@@ -928,17 +881,37 @@ fn seed_prefix_session(
     Ok(())
 }
 
-fn ensure_steamcmd_library_folder(prefix: &Path) -> Result<(), String> {
-    let steamapps = steam_client_dir(prefix).join("steamapps");
-    fs::create_dir_all(&steamapps).map_err(|error| error.to_string())?;
-    let path = steamapps.join("libraryfolders.vdf");
-    let vdf = format_libraryfolders_vdf();
-    fs::write(path, vdf).map_err(|error| error.to_string())
-}
-
 // ---------------------------------------------------------------------------
 // VDF formatting & parsing helpers
 // ---------------------------------------------------------------------------
+
+pub fn sanitize_install_dir(title: &str, app_id: u32) -> String {
+    let mut out = String::with_capacity(title.len());
+    let mut last_space = false;
+    for ch in title.chars() {
+        if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_') {
+            out.push(ch);
+            last_space = false;
+        } else if ch == ' ' && !out.is_empty() && !last_space {
+            out.push(' ');
+            last_space = true;
+        }
+    }
+    let trimmed = out.trim();
+    if trimmed.is_empty() {
+        format!("App_{app_id}")
+    } else {
+        trimmed.to_string()
+    }
+}
+
+pub fn format_pending_app_manifest(app_id: u32, title: &str, install_dir: &str) -> String {
+    let name = vdf_escape(title);
+    let dir = vdf_escape(install_dir);
+    format!(
+        "\"AppState\"\n{{\n\t\"appid\"\t\t\"{app_id}\"\n\t\"Universe\"\t\t\"1\"\n\t\"name\"\t\t\"{name}\"\n\t\"StateFlags\"\t\t\"1026\"\n\t\"installdir\"\t\t\"{dir}\"\n}}\n"
+    )
+}
 
 pub fn connect_cache_key(account_name: &str) -> String {
     let mut crc = flate2::Crc::new();
@@ -977,11 +950,6 @@ pub fn format_config_vdf(
     )
 }
 
-pub fn format_libraryfolders_vdf() -> String {
-    "\"libraryfolders\"\n{\n\t\"0\"\n\t{\n\t\t\"path\"\t\t\"C:\\\\Program Files (x86)\\\\Steam\"\n\t\t\"label\"\t\t\"\"\n\t}\n\t\"1\"\n\t{\n\t\t\"path\"\t\t\"C:\\\\SteamCMD\"\n\t\t\"label\"\t\t\"Orivo\"\n\t}\n}\n"
-        .to_string()
-}
-
 fn extract_vdf_value(content: &str, key: &str) -> Option<String> {
     let needle = format!("\"{key}\"");
     for line in content.lines() {
@@ -1012,30 +980,87 @@ fn read_app_manifest(path: &Path) -> Option<ParsedManifest> {
         bytes_to_download: extract_vdf_value(&text, "BytesToDownload")
             .and_then(|v| v.parse().ok())
             .unwrap_or(0),
+        bytes_staged: extract_vdf_value(&text, "BytesStaged")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0),
+        bytes_to_stage: extract_vdf_value(&text, "BytesToStage")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0),
         size_on_disk: extract_vdf_value(&text, "SizeOnDisk")
             .and_then(|v| v.parse().ok())
             .unwrap_or(0),
     })
 }
 
-/// Parse SteamCMD progress lines such as:
-/// `Update state (0x61) downloading, progress: 42.15 (12345678 / 29289012)`
-pub fn parse_steamcmd_progress_line(line: &str) -> Option<(u8, u64, u64)> {
-    let after = line.split("progress:").nth(1)?.trim();
-    let pct_str = after.split_whitespace().next()?;
-    let pct = pct_str.parse::<f64>().ok()?.clamp(0.0, 100.0).round() as u8;
-    let (done, total) = if let Some(paren_start) = after.find('(')
-        && let Some(paren_end) = after[paren_start + 1..].find(')')
-    {
-        let inner = &after[paren_start + 1..paren_start + 1 + paren_end];
-        let mut parts = inner.split('/');
-        let d = parts.next().and_then(|s| s.trim().parse::<u64>().ok()).unwrap_or(0);
-        let t = parts.next().and_then(|s| s.trim().parse::<u64>().ok()).unwrap_or(0);
-        (d, t)
-    } else {
-        (0, 0)
-    };
-    Some((pct, done, total))
+fn compute_manifest_percent(manifest: &ParsedManifest) -> u8 {
+    if manifest.bytes_to_download > 0 && manifest.bytes_downloaded > 0 {
+        return ((manifest.bytes_downloaded.saturating_mul(95)) / manifest.bytes_to_download)
+            .clamp(1, 95) as u8;
+    }
+    if manifest.bytes_to_stage > 0 && manifest.bytes_staged > 0 {
+        return ((manifest.bytes_staged.saturating_mul(95)) / manifest.bytes_to_stage)
+            .clamp(1, 95) as u8;
+    }
+    if manifest.bytes_to_download > 0 {
+        return 8;
+    }
+    0
+}
+
+pub fn estimate_content_log_percent(log: &str, app_id: u32) -> u8 {
+    let prefix = format!("AppID {app_id} ");
+    let mut pct = 0_u8;
+    for line in log.lines() {
+        if !line.contains(&prefix) {
+            continue;
+        }
+        if line.contains("Committing") {
+            pct = pct.max(98);
+        } else if line.contains("Verifying Staged") {
+            pct = pct.max(96);
+        } else if line.contains("Downloading") {
+            pct = pct.max(12);
+        } else if line.contains("Preallocating") {
+            pct = pct.max(6);
+        } else if line.contains("Reconfiguring") {
+            pct = pct.max(4);
+        }
+    }
+    pct
+}
+
+pub fn detect_content_log_error(log: &str, app_id: u32) -> Option<String> {
+    let prefix = format!("AppID {app_id} ");
+    for line in log.lines() {
+        if !line.contains(&prefix) {
+            continue;
+        }
+        if line.contains("No subscription") {
+            return Some("This Steam account does not own a license for this game.".into());
+        }
+        if line.contains("Not enough disk space") {
+            return Some("Not enough free disk space to install this Steam game.".into());
+        }
+        if line.contains("Disk write failure") || line.contains("Corrupt disk") {
+            return Some("Steam hit a disk write error while installing.".into());
+        }
+    }
+    None
+}
+
+pub fn detect_connection_log_auth_error(log: &str) -> Option<String> {
+    for line in log.lines() {
+        if line.contains("RecvMsgClientLogOnResponse()")
+            && !line.contains("'OK'")
+            && !line.contains("processing complete")
+        {
+            return Some(
+                "Steam rejected the cached session. Sign in again with Steam QR in Settings › Libraries."
+                    .into(),
+            );
+        }
+    }
+    None
 }
 
 // ---------------------------------------------------------------------------
@@ -1190,28 +1215,37 @@ mod tests {
     }
 
     #[test]
-    fn parses_steamcmd_progress_lines_with_and_without_byte_counts() {
+    fn sanitizes_install_dir_and_formats_pending_manifest() {
+        assert_eq!(sanitize_install_dir("SpiderHeck", 1329500), "SpiderHeck");
         assert_eq!(
-            parse_steamcmd_progress_line(
-                " Update state (0x61) downloading, progress: 42.60 (12345678 / 29289012)"
-            ),
-            Some((43, 12_345_678, 29_289_012))
+            sanitize_install_dir("Watch_Dogs® 2: Deluxe!", 447040),
+            "Watch_Dogs 2 Deluxe"
         );
-        assert_eq!(
-            parse_steamcmd_progress_line(
-                " Update state (0x81) verifying update, progress: 99.9 (0 / 0)"
-            ),
-            Some((100, 0, 0))
-        );
-        assert_eq!(parse_steamcmd_progress_line("Connecting anonymously..."), None);
+        assert_eq!(sanitize_install_dir("///", 42), "App_42");
+
+        let vdf = format_pending_app_manifest(1329500, "SpiderHeck", "SpiderHeck");
+        assert_eq!(extract_vdf_value(&vdf, "StateFlags").as_deref(), Some("1026"));
+        assert_eq!(extract_vdf_value(&vdf, "installdir").as_deref(), Some("SpiderHeck"));
     }
 
     #[test]
-    fn formats_libraryfolders_and_loginusers_cleanly() {
-        let libs = format_libraryfolders_vdf();
-        assert!(libs.contains("C:\\\\SteamCMD"));
-        assert!(libs.contains("C:\\\\Program Files (x86)\\\\Steam"));
+    fn estimates_progress_and_detects_errors_from_steam_logs() {
+        let log = "[2026] AppID 1329500 App update changed : Running Update,Preallocating,\n\
+                   [2026] AppID 1329500 App update changed : Running Update,Downloading,Staging,\n\
+                   [2026] AppID 1329500 App update changed : Running Update,Verifying Staged,\n";
+        assert_eq!(estimate_content_log_percent(log, 1329500), 96);
+        assert_eq!(estimate_content_log_percent(log, 999), 0);
 
+        assert!(detect_content_log_error("AppID 1329500 failed (No subscription)", 1329500).is_some());
+        assert!(detect_connection_log_auth_error("RecvMsgClientLogOnResponse() : [U:1:1] 'OK'").is_none());
+        assert!(
+            detect_connection_log_auth_error("RecvMsgClientLogOnResponse() : [U:1:1] 'InvalidPassword'")
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn formats_loginusers_cleanly() {
         let users = format_loginusers_vdf("76561199620100869", "sizo_ho", 1_700_000_000);
         assert_eq!(extract_vdf_value(&users, "AccountName").as_deref(), Some("sizo_ho"));
         assert_eq!(extract_vdf_value(&users, "AllowAutoLogin").as_deref(), Some("1"));
@@ -1219,7 +1253,7 @@ mod tests {
 
     #[test]
     fn uninstall_path_guard_blocks_traversal_and_nested_paths() {
-        let root = Path::new("/tmp/prefix/drive_c/SteamCMD/steamapps/common");
+        let root = Path::new("/tmp/prefix/drive_c/Program Files (x86)/Steam/steamapps/common");
         assert!(is_safe_child_dir(root, &root.join("SpiderHeck")));
         assert!(!is_safe_child_dir(root, root));
         assert!(!is_safe_child_dir(root, &root.join("a/b")));
