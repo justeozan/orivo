@@ -247,6 +247,7 @@ export interface PrimaryActionDescriptor {
     | "open-plugin-page"
     | "install-epic"
     | "install-epic-pc-menu"
+    | "install-steam-pc-menu"
     | "store-choices"
     | "locate"
     | "none";
@@ -1016,6 +1017,22 @@ export function isEpicMacPcInstallable(
 }
 
 /**
+ * Whether an owned Steam game with no native macOS build can be installed and
+ * launched silently as its Windows build on this Mac (via Whisky / D3DMetal).
+ */
+export function isSteamMacPcInstallable(
+  game: HostFitInput,
+  steamWindowsMacos: boolean,
+): boolean {
+  if (!steamWindowsMacos) return false;
+  if (game.source !== "steam" || game.hostPlatform !== "macos") return false;
+  if (game.installState === "installed") return false;
+  const platforms = desktopPlatformsOf(game.supportedPlatforms ?? []);
+  if (platforms.includes("macos")) return false;
+  return platforms.includes("windows") || game.macCompatibility === "not-native";
+}
+
+/**
  * Whether the store has said this game ships no build for the machine the
  * question is about. The platform matrix decides when one exists; the
  * macOS-specific answer only speaks when there is none, and only for a Mac.
@@ -1032,7 +1049,7 @@ export function isEpicMacPcInstallable(
  */
 export function isBlockedForHost(
   game: HostFitInput,
-  options: { epicSelfDownload?: boolean } = {},
+  options: { epicSelfDownload?: boolean; steamWindowsMacos?: boolean } = {},
 ): boolean {
   if (game.source === "wine") return false;
   if (game.launchOptions?.some((option) => option.remote && option.launchable)) return false;
@@ -1041,6 +1058,16 @@ export function isBlockedForHost(
     game.source === "epic" &&
     game.hostPlatform === "macos" &&
     (isEpicMacPcInstallable(game, true) ||
+      game.installState === "installed" ||
+      game.installState === "installing")
+  ) {
+    return false;
+  }
+  if (
+    options.steamWindowsMacos &&
+    game.source === "steam" &&
+    game.hostPlatform === "macos" &&
+    (isSteamMacPcInstallable(game, true) ||
       game.installState === "installed" ||
       game.installState === "installing")
   ) {
@@ -1091,6 +1118,8 @@ export function resolvePrimaryAction(
     appStoreVersions?: boolean;
     /** Whether direct macOS Epic Windows downloads (Whisky / D3DMetal) are allowed. */
     epicSelfDownload?: boolean;
+    /** Whether direct macOS Steam Windows installs/launches (Whisky / D3DMetal) are allowed. */
+    steamWindowsMacos?: boolean;
   } = {},
 ): PrimaryActionDescriptor {
   const base: PrimaryActionDescriptor = {
@@ -1107,7 +1136,12 @@ export function resolvePrimaryAction(
   // No build for this machine's OS: the button states where the game does
   // run and goes quiet rather than offering a launch or download this
   // machine could never use.
-  if (isBlockedForHost(detail, { epicSelfDownload: options.epicSelfDownload })) {
+  if (
+    isBlockedForHost(detail, {
+      epicSelfDownload: options.epicSelfDownload,
+      steamWindowsMacos: options.steamWindowsMacos,
+    })
+  ) {
     return {
       ...base,
       label: blockedRunsOnLabel(detail),
@@ -1126,6 +1160,34 @@ export function resolvePrimaryAction(
         hint: t("detail.action.playHint", { title: detail.title }),
       };
     case "install-steam": {
+      if (detail.installState === "installing" || liveInstallPercent !== null) {
+        const percent = liveInstallPercent ?? detail.installPercent;
+        return {
+          ...base,
+          kind: "install-steam",
+          label:
+            typeof percent === "number"
+              ? t("detail.action.downloadingPercent", { percent })
+              : t("detail.action.downloading"),
+          progress: percent ?? 0,
+          icon: "download",
+          intent: "none",
+          disabled: true,
+          hint: t("detail.action.steamDownloadingHint", { title: detail.title }),
+        };
+      }
+      if (isSteamMacPcInstallable(detail, options.steamWindowsMacos === true)) {
+        return {
+          ...base,
+          kind: "install-steam",
+          label: t("detail.action.install"),
+          progress: null,
+          icon: "download",
+          intent: "install-steam-pc-menu",
+          disabled: false,
+          hint: t("detail.action.steamPcInstallHint", { title: detail.title }),
+        };
+      }
       // Steam cannot install anything on a phone. The same word the Library
       // hero uses opens where this device can get the game instead.
       if (options.storeChoices) {

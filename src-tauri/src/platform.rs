@@ -42,6 +42,10 @@ pub struct PlatformFeatures {
     /// the Epic Games Launcher: Android (for Winlator) and direct macOS (for
     /// Whisky / D3DMetal). Off on iOS and the Mac App Store edition.
     pub epic_self_download: bool,
+    /// Orivo can install and launch Windows-only Steam games silently on
+    /// direct macOS builds via Whisky / D3DMetal. Off on Mac App Store, iOS,
+    /// Android, Windows, and Linux.
+    pub steam_windows_macos: bool,
 }
 
 pub const CURRENT: PlatformFeatures = for_target(
@@ -75,6 +79,7 @@ pub const fn for_target(
         self_updates: !mobile && !app_store,
         shows_data_folder: !mobile,
         epic_self_download: (!ios && mobile) || (macos && !app_store),
+        steam_windows_macos: macos && !app_store,
     }
 }
 
@@ -100,6 +105,7 @@ mod tests {
                 self_updates: false,
                 shows_data_folder: false,
                 epic_self_download: false,
+                steam_windows_macos: false,
             }
         );
     }
@@ -117,6 +123,7 @@ mod tests {
                 self_updates: false,
                 shows_data_folder: false,
                 epic_self_download: true,
+                steam_windows_macos: false,
             }
         );
     }
@@ -134,6 +141,7 @@ mod tests {
                 self_updates: true,
                 shows_data_folder: true,
                 epic_self_download: true,
+                steam_windows_macos: true,
             }
         );
     }
@@ -151,6 +159,7 @@ mod tests {
                 self_updates: true,
                 shows_data_folder: true,
                 epic_self_download: false,
+                steam_windows_macos: false,
             }
         );
     }
@@ -168,6 +177,7 @@ mod tests {
                 self_updates: false,
                 shows_data_folder: true,
                 epic_self_download: false,
+                steam_windows_macos: false,
             }
         );
     }
@@ -186,6 +196,7 @@ mod tests {
                 "selfUpdates": false,
                 "showsDataFolder": false,
                 "epicSelfDownload": false,
+                "steamWindowsMacos": false,
             })
         );
     }

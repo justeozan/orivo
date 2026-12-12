@@ -75,6 +75,7 @@ mod source_ubisoft;
 mod sources;
 mod steam;
 mod steam_account;
+mod steam_macos;
 mod steam_qr;
 mod store;
 mod store_choices;
@@ -1061,6 +1062,9 @@ pub fn run() {
             // Windows Epic builds Orivo installs on macOS share the app data
             // directory for records and Orivo's private Wine prefix root.
             epic_macos::configure(app_data.clone(), app_data.join(WINE_PREFIXES_DIRECTORY));
+            // Windows Steam builds Orivo installs on macOS share the same data
+            // directory for records and Orivo's private Wine prefix root.
+            steam_macos::configure(app_data.clone(), app_data.join(WINE_PREFIXES_DIRECTORY));
             // The PC a phone streams from through Moonlight, once named.
             moonlight_android::configure(app_data.clone());
             ios_app::configure(app_data.clone());
@@ -1284,6 +1288,10 @@ pub fn run() {
             install_epic_pc_game,
             get_epic_pc_runner_status,
             uninstall_epic_game,
+            get_steam_pc_runner_status,
+            install_steam_pc_game,
+            get_steam_pc_install_status,
+            uninstall_steam_pc_game,
             sync_android_games,
             get_moonlight_stream_settings,
             set_moonlight_stream_settings,
@@ -1401,18 +1409,27 @@ fn get_game_detail(
 ) -> Result<Option<GameDetailView>, String> {
     // Reopening an Epic game's detail page mid-download must see the live
     // installing state and percentage rather than a stale catalog snapshot.
-    let is_owned_epic = state
+    let (is_owned_epic, is_owned_steam) = state
         .catalog
         .read()
         .ok()
-        .is_some_and(|catalog| {
-            catalog
+        .map(|catalog| {
+            let epic = catalog
                 .games
                 .iter()
-                .any(|game| game.id == game_id && game.source == GameSource::Epic)
-        });
+                .any(|game| game.id == game_id && game.source == GameSource::Epic);
+            let steam = catalog
+                .games
+                .iter()
+                .any(|game| game.id == game_id && game.source == GameSource::Steam);
+            (epic, steam)
+        })
+        .unwrap_or((false, false));
     if is_owned_epic {
         let _ = refresh_epic_install_state(&state);
+    }
+    if is_owned_steam {
+        let _ = refresh_steam_macos_install_state(&state);
     }
     let mut owned = game_detail::get_game_detail(detail.inner(), game_id.clone())
         .map_err(game_detail_message)?;
@@ -3647,6 +3664,7 @@ fn get_library(app: AppHandle, state: State<'_, AppState>) -> Result<LibraryStat
     // without waiting for the next account sync, so the manifests are re-read
     // on every Library load.
     refresh_epic_install_state(&state)?;
+    refresh_steam_macos_install_state(&state)?;
     let catalog = state
         .catalog
         .read()
@@ -3734,6 +3752,79 @@ fn apply_epic_install_state(catalog: &mut Catalog) -> bool {
             installing.map(|_| serde_json::Value::Bool(true)),
         );
         changed |= set_or_remove_extra(game, catalog::SOURCE_INSTALL_PERCENT_KEY, installing_value);
+    }
+    changed
+}
+
+/// Overlay Orivo's managed macOS Steam Windows installs onto Steam catalog
+/// records without churning `catalog.json` when nothing changed.
+fn refresh_steam_macos_install_state(state: &State<'_, AppState>) -> Result<(), String> {
+    if !cfg!(target_os = "macos") || !platform::CURRENT.steam_windows_macos {
+        return Ok(());
+    }
+    let has_steam_games = state
+        .catalog
+        .read()
+        .map_err(|_| "The game catalog is temporarily unavailable".to_string())?
+        .games
+        .iter()
+        .any(|game| game.source == GameSource::Steam);
+    if !has_steam_games {
+        return Ok(());
+    }
+    let _mutation = state
+        .catalog_mutation
+        .lock()
+        .map_err(|_| "The game catalog is temporarily unavailable".to_string())?;
+    let mut next_catalog = state
+        .catalog
+        .read()
+        .map_err(|_| "The game catalog is temporarily unavailable".to_string())?
+        .clone();
+    if !apply_steam_macos_install_state(&mut next_catalog) {
+        return Ok(());
+    }
+    if let Err(error) = persist_catalog(&next_catalog, &state.catalog_path) {
+        eprintln!("orivo: the Steam macOS install state could not be persisted: {error}");
+        return Ok(());
+    }
+    let mut catalog = state
+        .catalog
+        .write()
+        .map_err(|_| "The game catalog is temporarily unavailable".to_string())?;
+    *catalog = next_catalog;
+    Ok(())
+}
+
+fn apply_steam_macos_install_state(catalog: &mut Catalog) -> bool {
+    let statuses = steam_macos::statuses();
+    let mut changed = false;
+
+    for game in catalog.games.iter_mut() {
+        let LaunchTarget::Steam { app_id } = game.launch_target else {
+            continue;
+        };
+        let status = statuses.get(&app_id);
+        let installed = status
+            .is_some_and(|status| status.state == steam_macos::SteamInstallState::Installed);
+        changed |= set_or_remove_extra(
+            game,
+            catalog::SOURCE_INSTALLED_KEY,
+            installed.then_some(serde_json::Value::Bool(true)),
+        );
+
+        let installing =
+            status.filter(|status| status.state == steam_macos::SteamInstallState::Installing);
+        changed |= set_or_remove_extra(
+            game,
+            catalog::SOURCE_INSTALLING_KEY,
+            installing.map(|_| serde_json::Value::Bool(true)),
+        );
+        changed |= set_or_remove_extra(
+            game,
+            catalog::SOURCE_INSTALL_PERCENT_KEY,
+            installing.map(|status| serde_json::Value::from(status.percent)),
+        );
     }
     changed
 }
@@ -8017,6 +8108,33 @@ async fn launch_game_inner(
         });
     }
 
+    // A Steam game Orivo installed as a Windows build on macOS starts silently
+    // through Steam.exe inside Whisky's D3DMetal prefix without showing
+    // Steam's black CEF login window.
+    if cfg!(target_os = "macos")
+        && platform::CURRENT.steam_windows_macos
+        && let LaunchTarget::Steam { app_id } = game.launch_target
+        && steam_macos::record(app_id).is_some()
+    {
+        let launched_title = tauri::async_runtime::spawn_blocking(move || {
+            let (title, mut child) = steam_macos::launch(app_id)?;
+            // Reap the launcher process in the background. `Steam.exe -applaunch`
+            // legitimately exits with status 0 right away when handing off to an
+            // already-running Steam instance in the same prefix, so do not treat
+            // a clean early exit as a Wine launch crash.
+            thread::spawn(move || {
+                let _ = child.wait();
+            });
+            Ok::<_, String>(title)
+        })
+        .await
+        .map_err(|error| format!("Launch request did not finish: {error}"))??;
+        return Ok(LaunchResult {
+            status: format!("Launching {launched_title} with Whisky · D3DMetal"),
+            handoff: Some(LaunchHandoff::Process),
+        });
+    }
+
     // A game file, or an emulator with its game beside it, starts through the
     // emulator chosen for it (`emulators.rs`). The program and the game file
     // come from the host's own settings and the card, never from the page.
@@ -8476,6 +8594,140 @@ async fn install_epic_pc_game(
     })
 }
 
+/// Report whether Whisky / D3DMetal is ready to install and launch Windows
+/// Steam builds on this Mac. Returns only a closed status enum, never a path.
+#[tauri::command]
+async fn get_steam_pc_runner_status() -> steam_macos::SteamPcRunnerStatus {
+    tauri::async_runtime::spawn_blocking(steam_macos::runner_status)
+        .await
+        .unwrap_or(steam_macos::SteamPcRunnerStatus {
+            state: steam_macos::SteamPcRunnerState::Unavailable,
+            ready: false,
+        })
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SteamPcInstallStatusView {
+    state: &'static str,
+    percent: u8,
+    installed_bytes: u64,
+    total_bytes: u64,
+}
+
+#[tauri::command]
+async fn get_steam_pc_install_status(
+    game_id: String,
+    state: State<'_, AppState>,
+) -> Result<SteamPcInstallStatusView, String> {
+    let app_id = {
+        state
+            .catalog
+            .read()
+            .map_err(|_| "The game catalog is temporarily unavailable".to_string())?
+            .games
+            .iter()
+            .find(|game| game.id == game_id)
+            .and_then(|game| match game.launch_target {
+                LaunchTarget::Steam { app_id } => Some(app_id),
+                _ => None,
+            })
+    };
+    let Some(app_id) = app_id else {
+        return Ok(SteamPcInstallStatusView {
+            state: "not-installed",
+            percent: 0,
+            installed_bytes: 0,
+            total_bytes: 0,
+        });
+    };
+    let statuses = steam_macos::statuses();
+    let Some(status) = statuses.get(&app_id) else {
+        return Ok(SteamPcInstallStatusView {
+            state: "not-installed",
+            percent: 0,
+            installed_bytes: 0,
+            total_bytes: 0,
+        });
+    };
+    Ok(SteamPcInstallStatusView {
+        state: match status.state {
+            steam_macos::SteamInstallState::Installed => "installed",
+            steam_macos::SteamInstallState::Installing => "installing",
+        },
+        percent: status.percent,
+        installed_bytes: status.installed_bytes,
+        total_bytes: status.total_bytes,
+    })
+}
+
+/// Download the Windows build of an owned Steam game on macOS inside Orivo's
+/// managed Whisky prefix using silent `Steam.exe -silent`.
+#[tauri::command]
+async fn install_steam_pc_game(
+    app: AppHandle,
+    game_id: String,
+    state: State<'_, AppState>,
+) -> Result<LaunchResult, String> {
+    if !cfg!(target_os = "macos") || !platform::CURRENT.steam_windows_macos {
+        return Err("Windows Steam installs on macOS are not available on this build.".into());
+    }
+    let game = {
+        state
+            .catalog
+            .read()
+            .map_err(|_| "The game catalog is temporarily unavailable".to_string())?
+            .games
+            .iter()
+            .find(|game| game.id == game_id)
+            .cloned()
+            .ok_or_else(|| {
+                "This game is no longer in your library. Refresh Steam and try again.".to_string()
+            })?
+    };
+    let title = game.title.clone();
+    let LaunchTarget::Steam { app_id } = game.launch_target else {
+        return Err("Only Steam library entries can be installed this way.".into());
+    };
+    let status = steam_macos::start_install(app, app_id, title)?;
+    let _ = refresh_steam_macos_install_state(&state);
+    Ok(LaunchResult {
+        status,
+        handoff: None,
+    })
+}
+
+/// Remove a Windows Steam game Orivo installed in its managed macOS prefix.
+#[tauri::command]
+async fn uninstall_steam_pc_game(
+    game_id: String,
+    state: State<'_, AppState>,
+) -> Result<LaunchResult, String> {
+    let game = {
+        state
+            .catalog
+            .read()
+            .map_err(|_| "The game catalog is temporarily unavailable".to_string())?
+            .games
+            .iter()
+            .find(|game| game.id == game_id)
+            .cloned()
+            .ok_or_else(|| "This game is no longer in your library.".to_string())?
+    };
+    let title = game.title.clone();
+    let LaunchTarget::Steam { app_id } = game.launch_target else {
+        return Err("Only Steam library entries can be uninstalled this way.".into());
+    };
+    tauri::async_runtime::spawn_blocking(move || steam_macos::uninstall(app_id))
+        .await
+        .map_err(|error| format!("Uninstall did not finish: {error}"))??;
+    let _ = refresh_steam_macos_install_state(&state);
+    Ok(LaunchResult {
+        status: format!("Uninstalled {title}"),
+        handoff: None,
+    })
+}
+
 /// Remove one installed Epic game.
 ///
 /// Epic publishes no uninstall URI — the launcher ignores one — so unlike
@@ -8518,6 +8770,7 @@ async fn uninstall_epic_game(
             .await
             .map_err(|error| format!("Epic uninstall request did not finish: {error}"))??;
         refresh_epic_install_state(&state)?;
+    refresh_steam_macos_install_state(&state)?;
         return Ok(LaunchResult {
             status: format!("{title} has been removed from this phone"),
             handoff: None,
@@ -8531,6 +8784,7 @@ async fn uninstall_epic_game(
     // The catalog still says "installed" until the manifests are re-read, and
     // the Library is what re-reads them.
     refresh_epic_install_state(&state)?;
+    refresh_steam_macos_install_state(&state)?;
     Ok(LaunchResult {
         status: format!("{title} has been uninstalled"),
         handoff: None,
@@ -9165,7 +9419,14 @@ fn target_launchable(target: &LaunchTarget, game: &Game, catalog: &Catalog) -> b
         // would hand users a dead-end client error. The source refresh is
         // the cheap, authoritative state boundary; no filesystem stat per
         // rendered card is needed here.
-        LaunchTarget::Steam { .. } => game.installation_path.is_some(),
+        LaunchTarget::Steam { .. } => {
+            game.installation_path.is_some()
+                || game
+                    .extra
+                    .get(catalog::SOURCE_INSTALLED_KEY)
+                    .and_then(serde_json::Value::as_bool)
+                    == Some(true)
+        }
         // The background pass marks a card whose program is gone; the mark is
         // read here instead of the disk.
         LaunchTarget::Direct => {
@@ -9338,7 +9599,16 @@ fn launch_target_for_option(game: &Game, option_id: &str) -> Option<LaunchTarget
 fn launch_option_label(target: &LaunchTarget, catalog: &Catalog) -> String {
     match target {
         LaunchTarget::Direct => "This computer".into(),
-        LaunchTarget::Steam { .. } => "Steam".into(),
+        LaunchTarget::Steam { app_id } => {
+            if cfg!(target_os = "macos")
+                && platform::CURRENT.steam_windows_macos
+                && steam_macos::record(*app_id).is_some()
+            {
+                "Whisky · D3DMetal".into()
+            } else {
+                "Steam".into()
+            }
+        }
         // On a phone, an Epic game Orivo installed runs right here, through
         // Winlator; on macOS, only games Orivo installed as Windows builds run
         // through Whisky / D3DMetal (native Mac Epic games still use Epic).
@@ -12119,6 +12389,20 @@ pub(crate) mod tests {
         assert!(STEAM_LOGIN_EXTRACTION_SCRIPT.contains("application_config"));
         assert!(STEAM_LOGIN_EXTRACTION_SCRIPT.contains("/pointssummary/ajaxgetasyncconfig"));
         assert!(STEAM_LOGIN_EXTRACTION_SCRIPT.contains("^7656\\d{13}$"));
+    }
+
+    #[test]
+    fn steam_game_marked_source_installed_is_launchable_without_native_path() {
+        let mut game = owned_steam_game_to_catalog_game(owned_game_fixture(), None);
+        let catalog = Catalog::default();
+
+        assert!(!target_launchable(&game.launch_target, &game, &catalog));
+
+        game.extra.insert(
+            catalog::SOURCE_INSTALLED_KEY.into(),
+            serde_json::Value::Bool(true),
+        );
+        assert!(target_launchable(&game.launch_target, &game, &catalog));
     }
 
     pub(crate) fn temporary_directory(label: &str) -> PathBuf {

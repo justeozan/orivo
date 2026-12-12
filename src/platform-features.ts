@@ -39,6 +39,12 @@ export interface PlatformFeatures {
    * Off on iOS and the Mac App Store edition.
    */
   epicSelfDownload: boolean;
+  /**
+   * Orivo can install and launch Windows-only Steam games silently on direct
+   * macOS builds via Whisky / D3DMetal. Off on Mac App Store, mobile, Windows
+   * and Linux.
+   */
+  steamWindowsMacos: boolean;
 }
 
 export const DESKTOP_FEATURES: PlatformFeatures = {
@@ -50,6 +56,7 @@ export const DESKTOP_FEATURES: PlatformFeatures = {
   selfUpdates: true,
   showsDataFolder: true,
   epicSelfDownload: false,
+  steamWindowsMacos: false,
 };
 
 function isTauriRuntime(): boolean {
@@ -71,6 +78,7 @@ export function readPlatformFeatures(value: unknown): PlatformFeatures {
     selfUpdates: flag("selfUpdates"),
     showsDataFolder: flag("showsDataFolder"),
     epicSelfDownload: flag("epicSelfDownload"),
+    steamWindowsMacos: flag("steamWindowsMacos"),
   };
 }
 

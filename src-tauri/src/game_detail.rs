@@ -825,6 +825,17 @@ pub fn install_state_of(game: &Game) -> InstallStateView {
     if crate::moved_games::marked_missing(game) {
         return InstallStateView::NotInstalled;
     }
+    // Epic's client manifests and Orivo's managed Steam Windows installs on
+    // macOS both record live install state through these flags.
+    if matches!(game.launch_target, LaunchTarget::Steam { .. }) {
+        if flag(game, SOURCE_INSTALLED_KEY) {
+            return InstallStateView::Installed;
+        }
+        if flag(game, SOURCE_INSTALLING_KEY) {
+            return InstallStateView::Installing;
+        }
+        return InstallStateView::Unknown;
+    }
     // Only a store whose client this machine can be asked about has a real
     // answer. Epic is that store today; everything else is honestly unknown.
     let asks_a_local_client = matches!(
@@ -918,7 +929,9 @@ fn project_catalog_game(
     };
     let missing = crate::moved_games::marked_missing(game);
     let launchable = !missing && match &game.launch_target {
-        LaunchTarget::Steam { .. } => game.installation_path.is_some(),
+        LaunchTarget::Steam { .. } => {
+            game.installation_path.is_some() || flag(game, SOURCE_INSTALLED_KEY)
+        }
         LaunchTarget::Direct => !game.id.starts_with("showcase-"),
         LaunchTarget::Runner {
             runner_id,

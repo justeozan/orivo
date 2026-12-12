@@ -72,6 +72,11 @@ import {
   type EpicPcInstallClient,
   type EpicPcRunnerStatus,
 } from "./epic-pc-install";
+import {
+  fillSteamPcInstallMenu,
+  type SteamPcInstallClient,
+  type SteamPcRunnerStatus,
+} from "./steam-pc-install";
 import { takeOpenOrigin, type OpenOrigin } from "./detail-origin";
 import { prefersReducedMotion } from "./motion";
 import { shopMark } from "./shop-marks";
@@ -321,6 +326,11 @@ export interface GameDetailPageOptions {
    * when this build does not allow Epic self-download (e.g. Mac App Store).
    */
   epicPcInstall?(): EpicPcInstallClient | null;
+  /**
+   * Direct Windows Steam install menu on macOS (`steam-pc-install.ts`), or
+   * null when this build does not allow Steam Windows installs via Whisky.
+   */
+  steamPcInstall?(): SteamPcInstallClient | null;
   /**
    * The installer a repack is offered through (`quiky-install.ts`). Absent means
    * the real host; a test hands it a recorder.
@@ -790,6 +800,10 @@ export function createGameDetailPage(options: GameDetailPageOptions): AppPage {
       if (detail) {
         void loadStoreMedia(context, gameId);
         void loadCompatibility(context, detail);
+        if (detail.source === "steam" && detail.installState === "installing") {
+          const steamClient = steamPcInstallClient();
+          if (steamClient) trackSteamInstall(steamClient, context, gameId);
+        }
       }
     } catch (error) {
       if (!isFresh(context, gameId)) return;
@@ -862,13 +876,103 @@ export function createGameDetailPage(options: GameDetailPageOptions): AppPage {
 
   const storeChoicesClient = (): StoreChoicesClient | null => options.storeChoices?.() ?? null;
   const epicPcInstallClient = (): EpicPcInstallClient | null => options.epicPcInstall?.() ?? null;
+  const steamPcInstallClient = (): SteamPcInstallClient | null =>
+    options.steamPcInstall?.() ?? null;
   /** What the device lets Install do, read afresh for every resolution. */
   const actionOptions = () => ({
     storeChoices: storeChoicesClient() !== null,
     playport: options.playportInstalled?.() ?? false,
     appStoreVersions: options.appStoreVersions?.() ?? false,
     epicSelfDownload: epicPcInstallClient() !== null,
+    steamWindowsMacos: steamPcInstallClient() !== null,
   });
+
+  const trackSteamInstall = (
+    pcClient: SteamPcInstallClient,
+    context: PageActivation,
+    gameId: string,
+  ): void => {
+    stopEpicProgress();
+    let lastActiveAt = Date.now();
+    const tick = async (): Promise<void> => {
+      if (!isFresh(context, gameId)) return stopEpicProgress();
+      let status;
+      try {
+        status = await pcClient.installStatus(gameId);
+      } catch {
+        return stopEpicProgress();
+      }
+      if (!isFresh(context, gameId)) return stopEpicProgress();
+      const settled =
+        status.state === "installed" ||
+        (status.state === "not-installed" &&
+          Date.now() - lastActiveAt > EPIC_START_GRACE_MS);
+      if (settled) {
+        stopEpicProgress();
+        void loadDetail(context, gameId).then(() => {
+          if (isFresh(context, gameId)) clearTransientStatus();
+        });
+        return;
+      }
+      if (status.state === "installing") {
+        lastActiveAt = Date.now();
+        if (statusTimer) {
+          clearTimeout(statusTimer);
+          statusTimer = null;
+        }
+        const percent = Math.min(100, Math.max(0, status.percent));
+        const previousPercent = epicProgressPercent;
+        epicProgressPercent = percent;
+        const message = t("detail.downloadingProgress", { percent });
+        if (patchEpicInstallProgress(percent, message)) {
+          if (previousPercent !== percent || state.statusMessage !== message) {
+            state = reduceGameDetailState(state, {
+              type: "status-changed",
+              message,
+            });
+          }
+        } else {
+          dispatch({ type: "status-changed", message });
+        }
+      }
+      epicProgressTimer = setTimeout(() => void tick(), EPIC_PROGRESS_INTERVAL_MS);
+    };
+    epicProgressTimer = setTimeout(() => void tick(), EPIC_PROGRESS_INTERVAL_MS);
+  };
+
+  const offerSteamPcInstall = async (
+    pcClient: SteamPcInstallClient,
+    context: PageActivation,
+    gameId: GameId,
+    button: HTMLElement,
+    menu: HTMLElement,
+  ): Promise<void> => {
+    let status: SteamPcRunnerStatus;
+    try {
+      status = await pcClient.status();
+    } catch (error) {
+      if (isFresh(context, gameId)) {
+        showTransientStatus(requestErrorMessage(error, t("app.epicPc.statusFailed")));
+      }
+      return;
+    }
+    if (!isFresh(context, gameId)) return;
+    fillSteamPcInstallMenu(menu, status, () => {
+      closeMoreMenu(button, menu);
+      void pcClient
+        .install(gameId)
+        .then(() => {
+          if (!isFresh(context, gameId)) return;
+          showTransientStatus(t("detail.steam.starting"));
+          trackSteamInstall(pcClient, context, gameId);
+        })
+        .catch((error) => {
+          if (!isFresh(context, gameId) || isUserCancellation(error)) return;
+          showTransientStatus(requestErrorMessage(error, t("detail.steam.startFailed")));
+        });
+    });
+    openMoreMenu(button, menu);
+  };
 
   const offerEpicPcInstall = async (
     pcClient: EpicPcInstallClient,
@@ -1104,6 +1208,13 @@ export function createGameDetailPage(options: GameDetailPageOptions): AppPage {
       }
       return;
     }
+    if (action.intent === "install-steam-pc-menu") {
+      const pcClient = steamPcInstallClient();
+      if (pcClient && button && menu) {
+        await offerSteamPcInstall(pcClient, context, gameId, button, menu);
+      }
+      return;
+    }
     if (action.intent === "play") {
       options.play(gameId);
       return;
@@ -1254,7 +1365,13 @@ export function createGameDetailPage(options: GameDetailPageOptions): AppPage {
     const title = state.detail?.title ?? t("detail.thisGame");
     if (!isActive(context) || !gameId) return;
     try {
-      await client.uninstallEpicGame(gameId, context.signal);
+      if (state.detail?.source === "steam") {
+        const pcClient = steamPcInstallClient();
+        if (!pcClient) return;
+        await pcClient.uninstall(gameId);
+      } else {
+        await client.uninstallEpicGame(gameId, context.signal);
+      }
       if (!isFresh(context, gameId)) return;
       showTransientStatus(t("detail.uninstall.done", { title }));
       // The files are gone by the time this returns, so the page can repaint
@@ -1756,7 +1873,11 @@ export function createGameDetailPage(options: GameDetailPageOptions): AppPage {
     button.append(glyph, element("span", "play-button__label", descriptor.label));
     if (descriptor.price) button.append(element("span", "gd-button__price", descriptor.price));
     applyPrimaryAmbient(button);
-    if (descriptor.intent !== "store-choices" && descriptor.intent !== "install-epic-pc-menu") {
+    if (
+      descriptor.intent !== "store-choices" &&
+      descriptor.intent !== "install-epic-pc-menu" &&
+      descriptor.intent !== "install-steam-pc-menu"
+    ) {
       button.addEventListener("click", () => void handlePrimaryAction());
       return button;
     }
@@ -2007,7 +2128,11 @@ export function createGameDetailPage(options: GameDetailPageOptions): AppPage {
     );
     // Only a store that can actually be asked to remove the files gets the
     // entry, and only when there is something installed to remove.
-    if (detail.source === "epic" && detail.installState === "installed") {
+    const canUninstallSteamPc =
+      detail.source === "steam" &&
+      detail.installState === "installed" &&
+      steamPcInstallClient() !== null;
+    if ((detail.source === "epic" && detail.installState === "installed") || canUninstallSteamPc) {
       // This really does delete the game's files, so it arms first — the same
       // two-step the library removal uses, for the same reason.
       const uninstall = element("button", "gd-menu__item gd-menu__item--danger");

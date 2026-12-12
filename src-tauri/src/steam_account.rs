@@ -128,6 +128,37 @@ pub struct SavedSteamLogin {
     pub persisted_in_keychain: bool,
 }
 
+/// Host-only Steam client session returned solely to `steam_macos` when
+/// seeding Orivo's managed Wine prefix. Never serialized to IPC or logged.
+#[derive(Debug, Clone)]
+pub struct SteamClientSession {
+    pub steam_id: String,
+    pub account_name: String,
+    pub refresh_token: String,
+}
+
+/// Read the active Steam Client QR session from the in-memory cache first
+/// (zero keychain prompts when signed in or already loaded this run), falling
+/// back to one keychain read only when needed.
+pub fn client_session_credential() -> Result<Option<SteamClientSession>, SteamAccountError> {
+    let Some(credential) = load_credential()? else {
+        return Ok(None);
+    };
+    Ok(match credential {
+        StoredSteamCredential::Client {
+            steam_id,
+            account_name,
+            refresh_token,
+            ..
+        } => Some(SteamClientSession {
+            steam_id,
+            account_name,
+            refresh_token,
+        }),
+        StoredSteamCredential::Web { .. } | StoredSteamCredential::ApiKey { .. } => None,
+    })
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(tag = "method", rename_all = "snake_case")]
 enum StoredSteamCredential {
