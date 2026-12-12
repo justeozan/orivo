@@ -21,6 +21,7 @@ import { hostDeviceLabel, stepAsideCopy } from "./host-device";
 import { applyLogoFit, prepareLogo, type PreparedLogo } from "./logo-fit";
 import { avatarFromFile, avatarSource, cleanName, loadProfile, saveProfile } from "./profile";
 import { brandIcon, icon, type IconName } from "./icons";
+import { renderQrSvg } from "./qr-svg";
 import { catalogCategories, categoryFilterChips, updateBadge, matchesCatalog, pluginCard, pluginCategory, pluginIcon, pluginMoreMenu, pluginPill, type MoreMenuEntry, type PluginCategory } from "./plugin-cards";
 import { defaultPluginView, managedPluginStatus, nxnativeCardStatus, pluginMetaLine, profileCount, wineCardStatus } from "./plugins-model";
 import { streamingCardStatus } from "./gamestream-setup-model";
@@ -238,6 +239,7 @@ type SteamAccountPhase =
   | "idle"
   | "loading"
   | "disconnected"
+  | "qr"
   | "connecting"
   | "api-key"
   | "saving-api-key"
@@ -248,7 +250,7 @@ type SteamAccountPhase =
 interface SteamAccountStatus {
   connected: boolean;
   steamId: string;
-  method: "web" | "api_key" | "";
+  method: "qr" | "web" | "api_key" | "";
   /** The profile's display name; empty when Steam showed none, so the id stands in. */
   personaName: string;
 }
@@ -314,6 +316,12 @@ interface LaunchFeedback {
 
 interface SteamAccountConnectedEvent {
   steamId: string;
+  method?: string;
+  persistedInKeychain?: boolean;
+}
+
+interface SteamQrChallengeEvent {
+  challengeUrl: string;
 }
 
 interface WineLaunchStatusEvent {
@@ -347,6 +355,7 @@ interface SteamAccountState {
   noticeTone: SteamNoticeTone;
   lastSync: SteamAccountSyncResult | null;
   apiKeySteamId: string;
+  qrChallengeUrl: string;
 }
 
 /**
@@ -530,6 +539,7 @@ const STEAM_ACCOUNT_CONNECTED_EVENT = "steam-account-authenticated";
 const STEAM_ACCOUNT_LOGIN_CANCELLED_EVENT = "steam-account-login-cancelled";
 const STEAM_ACCOUNT_LOGIN_FAILED_EVENT = "steam-account-login-failed";
 const STEAM_ACCOUNT_LOGIN_PENDING_EVENT = "steam-account-login-pending";
+const STEAM_QR_CHALLENGE_EVENT = "steam-qr-challenge";
 const SOURCE_ACCOUNT_CONNECTED_EVENT = "source-account-authenticated";
 const SOURCE_ACCOUNT_LOGIN_CANCELLED_EVENT = "source-account-login-cancelled";
 const SOURCE_ACCOUNT_LOGIN_FAILED_EVENT = "source-account-login-failed";
@@ -679,6 +689,7 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
       noticeTone: "info",
       lastSync: null,
       apiKeySteamId: "",
+      qrChallengeUrl: "",
     },
     sourceAccounts: {
       loading: false,
@@ -4226,8 +4237,10 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
         return;
       }
       const primaryAction =
+        refs.steamAccountPanel.querySelector<HTMLElement>("[data-steam-account-action='connect-qr']") ??
         refs.steamAccountPanel.querySelector<HTMLElement>("[data-steam-account-action='connect']") ??
         refs.steamAccountPanel.querySelector<HTMLElement>("[data-steam-account-action='sync']") ??
+        refs.steamAccountPanel.querySelector<HTMLElement>("[data-steam-account-action='cancel-qr']") ??
         refs.steamAccountPanel.querySelector<HTMLElement>("[data-steam-account-action='cancel-wait']") ??
         refs.steamAccountPanel.querySelector<HTMLElement>("[data-steam-account-action='back']");
       (primaryAction ?? refs.steamAccountPanel).focus();
@@ -4263,6 +4276,7 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
     // row has no room to say.
     const signedIn = account.status?.connected === true;
     const signingIn =
+      account.phase === "qr" ||
       account.phase === "connecting" ||
       account.phase === "api-key" ||
       account.phase === "saving-api-key";
@@ -4270,7 +4284,7 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
       !account.open || (signedIn && !signingIn && account.noticeTone !== "error");
     refs.steamAccountPanel.setAttribute(
       "aria-busy",
-      String(account.phase === "loading" || account.phase === "connecting" || account.phase === "syncing" || account.phase === "saving-api-key"),
+      String(account.phase === "loading" || account.phase === "qr" || account.phase === "connecting" || account.phase === "syncing" || account.phase === "saving-api-key"),
     );
     if (refs.steamAccountPanel.hidden) {
       return;
@@ -4303,6 +4317,40 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
       message.textContent = t("app.steam.detailsStay", { device: hostDeviceLabel() });
       loading.append(spinner, heading, message);
       body.append(loading);
+      if (restoreFocus) {
+        focusSteamAccountPanel();
+      }
+      return;
+    }
+
+    if (account.phase === "qr") {
+      const qrSection = document.createElement("section");
+      qrSection.className = "steam-state steam-state--loading";
+      qrSection.setAttribute("aria-live", "polite");
+      if (account.qrChallengeUrl) {
+        const frame = document.createElement("div");
+        frame.className = "steam-qr-frame";
+        frame.innerHTML = renderQrSvg(account.qrChallengeUrl, t("app.steam.qrLabel"));
+        qrSection.append(frame);
+      } else {
+        const spinner = document.createElement("span");
+        spinner.className = "steam-spinner";
+        spinner.setAttribute("aria-hidden", "true");
+        qrSection.append(spinner);
+      }
+      const heading = document.createElement("h2");
+      heading.textContent = t("app.steam.qrTitle");
+      const message = document.createElement("p");
+      message.textContent = t("app.steam.qrBody");
+      const qrActions = document.createElement("div");
+      qrActions.className = "steam-qr-actions";
+      qrActions.append(
+        accountActionButton("connect", t("app.steam.useBrowser"), "steam-secondary-button", "steam"),
+        accountActionButton("cancel-qr", t("app.common.cancel"), "steam-secondary-button", "close"),
+      );
+      qrSection.append(heading, message, qrActions);
+      body.append(qrSection);
+      appendNotice();
       if (restoreFocus) {
         focusSteamAccountPanel();
       }
@@ -4409,7 +4457,9 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
     }
 
     appendNotice();
-    if (signedIn) {
+    // When an error occurred (for example, the user cancelled the OS Keychain
+    // prompt on sync), still offer the fallback sign-in actions below the notice.
+    if (signedIn && account.phase !== "error") {
       if (restoreFocus) {
         focusSteamAccountPanel();
       }
@@ -4419,7 +4469,8 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
     const actions = document.createElement("div");
     actions.className = "steam-account-actions";
     actions.append(
-      accountActionButton("connect", t("app.steam.continueWith"), "steam-import-button", "steam"),
+      accountActionButton("connect-qr", t("app.steam.scanQr"), "steam-import-button", "steam"),
+      accountActionButton("connect", t("app.steam.continueWith"), "steam-secondary-button", "steam"),
       accountActionButton("api-key", t("app.steam.useApiKey"), "steam-secondary-button", "settings"),
     );
     body.append(actions);
@@ -4610,7 +4661,7 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
   const renderSteamSourceRow = (): void => {
     const account = state.steamAccount;
     const connected = account.status?.connected === true;
-    const busy = account.phase === "connecting" || account.phase === "syncing";
+    const busy = account.phase === "qr" || account.phase === "connecting" || account.phase === "syncing";
     // Steam's price-data health rides on its row, the same way every other
     // store's does, instead of being repeated under "Store data only".
     const health = state.providerStatuses.find((provider) => provider.provider === "steam");
@@ -4633,7 +4684,12 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
       const waiting = document.createElement("span");
       waiting.className = "source-account-row__waiting";
       waiting.setAttribute("role", "status");
-      waiting.textContent = account.phase === "syncing" ? t("app.common.syncing") : t("app.common.continueInWindow");
+      waiting.textContent =
+        account.phase === "syncing"
+          ? t("app.common.syncing")
+          : account.phase === "qr"
+            ? t("app.steam.qrWaiting")
+            : t("app.common.continueInWindow");
       actions.append(spinner, waiting);
     } else if (connected) {
       actions.append(
@@ -4660,6 +4716,9 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
     if (!open) {
       if (state.steamAccount.phase === "connecting" && isTauriRuntime()) {
         void invoke("cancel_steam_web_login");
+      }
+      if (state.steamAccount.phase === "qr" && isTauriRuntime()) {
+        void invoke("cancel_steam_qr_login");
       }
       state.steamAccount.open = false;
       renderSteamAccountPanel();
@@ -4695,11 +4754,40 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
       await refreshLibrary();
       showToast(state.steamAccount.notice);
     } catch (error) {
+      state.steamAccount.open = true;
       state.steamAccount.phase = "error";
       state.steamAccount.notice = messageFromError(error, t("app.steam.syncFailed"));
       state.steamAccount.noticeTone = "error";
     }
     renderSteamAccountPanel();
+  };
+
+  const startSteamQrLogin = async (): Promise<void> => {
+    if (!isTauriRuntime()) {
+      state.steamAccount.phase = "disconnected";
+      state.steamAccount.notice = t("app.steam.desktopOnly");
+      state.steamAccount.noticeTone = "info";
+      renderSteamAccountPanel();
+      return;
+    }
+    state.steamAccount.open = true;
+    state.steamAccount.phase = "qr";
+    state.steamAccount.qrChallengeUrl = "";
+    state.steamAccount.notice = "";
+    renderSteamAccountPanel();
+    try {
+      const payload = await invoke<SteamQrChallengeEvent>("begin_steam_qr_login");
+      if (state.steamAccount.phase !== "qr") return;
+      state.steamAccount.qrChallengeUrl =
+        typeof payload?.challengeUrl === "string" ? payload.challengeUrl : "";
+      renderSteamAccountPanel();
+    } catch (error) {
+      state.steamAccount.qrChallengeUrl = "";
+      state.steamAccount.phase = state.steamAccount.status?.connected ? "connected" : "disconnected";
+      state.steamAccount.notice = messageFromError(error, t("app.steam.qrFailed"));
+      state.steamAccount.noticeTone = "error";
+      renderSteamAccountPanel();
+    }
   };
 
   const startSteamWebLogin = async (): Promise<void> => {
@@ -7047,8 +7135,18 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
       return;
     }
 
-    if (action === "connect") {
+    if (action === "connect-qr") {
+      void startSteamQrLogin();
+    } else if (action === "connect") {
       void startSteamWebLogin();
+    } else if (action === "cancel-qr") {
+      state.steamAccount.qrChallengeUrl = "";
+      if (isTauriRuntime()) {
+        void invoke("cancel_steam_qr_login").catch(() => {
+          state.steamAccount.phase = state.steamAccount.status?.connected ? "connected" : "disconnected";
+          renderSteamAccountPanel();
+        });
+      }
     } else if (action === "cancel-wait") {
       if (isTauriRuntime()) {
         void invoke("cancel_steam_web_login").catch(() => {
@@ -7130,10 +7228,25 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
   });
 
   if (isTauriRuntime()) {
+    void listen<SteamQrChallengeEvent>(STEAM_QR_CHALLENGE_EVENT, (event) => {
+      if (state.steamAccount.phase !== "qr") {
+        return;
+      }
+      const nextUrl = typeof event.payload?.challengeUrl === "string" ? event.payload.challengeUrl : "";
+      if (nextUrl && nextUrl !== state.steamAccount.qrChallengeUrl) {
+        state.steamAccount.qrChallengeUrl = nextUrl;
+        renderSteamAccountPanel();
+      }
+    });
     void listen<SteamAccountConnectedEvent>(STEAM_ACCOUNT_CONNECTED_EVENT, (event) => {
       const steamId = typeof event.payload?.steamId === "string" ? event.payload.steamId : "";
+      const rawMethod = typeof event.payload?.method === "string" ? event.payload.method : "web";
+      const method: SteamAccountStatus["method"] =
+        rawMethod === "qr" || rawMethod === "web" || rawMethod === "api_key" ? rawMethod : "web";
+      const sessionOnly = event.payload?.persistedInKeychain === false;
       state.steamAccount.open = true;
-      state.steamAccount.status = { connected: true, steamId, method: "web", personaName: "" };
+      state.steamAccount.qrChallengeUrl = "";
+      state.steamAccount.status = { connected: true, steamId, method, personaName: "" };
       // Let `syncSteamAccountLibrary` own the in-flight state. Setting this to
       // `syncing` here would make its guard treat the fresh login as an
       // existing sync and leave the panel waiting forever.
@@ -7143,18 +7256,26 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
       // The status report carries the persona name the row wants; read it once
       // the sync has released the panel, or a slow status would clear the
       // "Syncing…" state underneath it.
-      void syncSteamAccountLibrary().finally(() => void refreshSteamAccountStatus());
+      void syncSteamAccountLibrary()
+        .then(() => {
+          if (sessionOnly) {
+            showToast(t("app.steam.sessionOnlyNotice"));
+          }
+        })
+        .finally(() => void refreshSteamAccountStatus());
     });
     void listen(STEAM_ACCOUNT_LOGIN_CANCELLED_EVENT, () => {
-      if (state.steamAccount.phase !== "connecting") {
+      if (state.steamAccount.phase !== "connecting" && state.steamAccount.phase !== "qr") {
         return;
       }
+      state.steamAccount.qrChallengeUrl = "";
       state.steamAccount.phase = state.steamAccount.status?.connected ? "connected" : "disconnected";
       state.steamAccount.notice = t("app.steam.cancelled");
       state.steamAccount.noticeTone = "info";
       renderSteamAccountPanel();
     });
     void listen<string>(STEAM_ACCOUNT_LOGIN_FAILED_EVENT, (event) => {
+      state.steamAccount.qrChallengeUrl = "";
       state.steamAccount.phase = state.steamAccount.status?.connected ? "connected" : "disconnected";
       state.steamAccount.notice = messageFromError(event.payload, t("app.steam.signInSaveFailed"));
       state.steamAccount.noticeTone = "error";
@@ -8904,7 +9025,7 @@ function normaliseSteamAccountStatus(result: unknown): SteamAccountStatus | null
   const steamId = readString(result, "steamId", "steam_id");
   const personaName = readString(result, "personaName", "persona_name");
   const rawMethod = readString(result, "method");
-  const method = rawMethod === "web" || rawMethod === "api_key" ? rawMethod : "";
+  const method = rawMethod === "qr" || rawMethod === "web" || rawMethod === "api_key" ? rawMethod : "";
   if (connected && (!steamId || !method)) {
     return null;
   }

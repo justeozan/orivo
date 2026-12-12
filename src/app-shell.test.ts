@@ -1329,6 +1329,62 @@ describe("application shell against the desktop backend", () => {
     expect(accountName()).toBe("76561198000000000");
   });
 
+  it("renders a native Steam QR code and keeps browser/API-key fallbacks reachable", async () => {
+    backend.steamStatus = { connected: false, steamId: "", method: "", personaName: "" };
+    const origImpl = tauri.invoke.getMockImplementation()!;
+    tauri.invoke.mockImplementation(async (command, args) => {
+      if (command === "begin_steam_qr_login") {
+        return { challengeUrl: "https://s.team/q/1/9413575111121840937" };
+      }
+      return origImpl(command, args);
+    });
+
+    mount();
+    await goto("#/settings/libraries");
+    root.querySelector<HTMLButtonElement>("[data-steam-row-action='connect']")!.click();
+    await settle();
+
+    const qrBtn = root.querySelector<HTMLButtonElement>("[data-steam-account-action='connect-qr']");
+    expect(qrBtn).not.toBeNull();
+    qrBtn!.click();
+    await settle();
+
+    expect(root.querySelector(".steam-qr-frame svg")).not.toBeNull();
+    expect(root.querySelector("[data-steam-account-action='connect']")).not.toBeNull();
+
+    root.querySelector<HTMLButtonElement>("[data-steam-account-action='cancel-qr']")!.click();
+    await settle();
+    expect(tauri.invoke.mock.calls.some(([cmd]) => cmd === "cancel_steam_qr_login")).toBe(true);
+  });
+
+  it("shows fallback sign-in actions when a Steam sync fails on keychain access", async () => {
+    backend.steamStatus = {
+      connected: true,
+      steamId: "76561198000000000",
+      method: "qr",
+      personaName: "Robin",
+    };
+    const origImpl = tauri.invoke.getMockImplementation()!;
+    tauri.invoke.mockImplementation(async (command, args) => {
+      if (command === "sync_steam_account_library") {
+        throw new Error("Keychain access cancelled");
+      }
+      return origImpl(command, args);
+    });
+
+    mount();
+    await goto("#/settings/libraries");
+    root.querySelector<HTMLButtonElement>("[data-steam-row-action='sync']")!.click();
+    await settle();
+
+    const panel = root.querySelector<HTMLElement>("#steam-account-panel")!;
+    expect(panel.hidden).toBe(false);
+    expect(panel.textContent).toContain("Keychain access cancelled");
+    expect(panel.querySelector("[data-steam-account-action='connect-qr']")).not.toBeNull();
+    expect(panel.querySelector("[data-steam-account-action='connect']")).not.toBeNull();
+    expect(panel.querySelector("[data-steam-account-action='api-key']")).not.toBeNull();
+  });
+
   it("presents each store in its own colours in Settings and in white in the library", async () => {
     backend.library = [
       { ...alpha, id: "microsoft-store:1", title: "Minecraft", source: "microsoft-store" },
