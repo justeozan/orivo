@@ -218,6 +218,13 @@ pub fn build_overlay_args(
         args.push("--approximate".into());
         args.push("--nr-rate".into());
         args.push(cfg.nr_rate.to_string());
+        // NROverlay ignores `--internal-height` in approximate mode unless
+        // `--scale` is explicitly given (otherwise it runs at native 1.0).
+        if cfg.internal_height > 0 {
+            let scale = ((cfg.internal_height as f32) / 1920.0).clamp(0.25, 1.0);
+            args.push("--scale".into());
+            args.push(format!("{scale:.2}"));
+        }
     }
     args
 }
@@ -788,6 +795,8 @@ mod tests {
                 "--approximate",
                 "--nr-rate",
                 "30",
+                "--scale",
+                "0.25",
             ]
         );
     }

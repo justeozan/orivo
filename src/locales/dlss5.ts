@@ -1,6 +1,7 @@
 /** Settings › Plugins › DLSS 5 Neural Rendering, built on dlss5-metal. Words, not sentences: see docs/DESIGN.md §4.4. */
 export const en = {
   "dlss5.name": "DLSS 5 Neural Rendering",
+  "dlss5.experimental": "Experimental",
   "dlss5.open": "Metal neural overlay for Mac games",
   "dlss5.unsupported": "Needs Orivo for Mac, on Apple silicon.",
   "dlss5.loading": "Checking…",
@@ -58,11 +59,12 @@ export const en = {
   "dlss5.startedToast": "DLSS 5 overlay attached to {target}",
   "dlss5.stoppedToast": "DLSS 5 overlay stopped",
   "dlss5.chipM5": "Neural Accelerators",
-  "dlss5.chipMetal": "Metal simdgroup fallback",
+  "dlss5.chipMetal": "M5 recommended",
 } as const;
 
 export const fr: Partial<Record<keyof typeof en, string>> = {
   "dlss5.name": "DLSS 5 Neural Rendering",
+  "dlss5.experimental": "Expérimental",
   "dlss5.open": "Overlay neuronal Metal pour jeux Mac",
   "dlss5.unsupported": "Demande Orivo pour Mac, sur Apple silicon.",
   "dlss5.loading": "Vérification…",
@@ -120,5 +122,5 @@ export const fr: Partial<Record<keyof typeof en, string>> = {
   "dlss5.startedToast": "Overlay DLSS 5 attaché à {target}",
   "dlss5.stoppedToast": "Overlay DLSS 5 arrêté",
   "dlss5.chipM5": "Accélérateurs neuronaux",
-  "dlss5.chipMetal": "Mode Metal simdgroup",
+  "dlss5.chipMetal": "M5 recommandé",
 };

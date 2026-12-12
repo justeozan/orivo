@@ -3354,6 +3354,7 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
       id: "dlss5",
       name: t("dlss5.name"),
       category: pluginCategory("dlss5", t("dlss5.name")),
+      badge: { text: t("dlss5.experimental"), tone: "warn" },
       lines: [t("app.plugins.builtIn")],
       open: null,
       action: add,
@@ -3366,6 +3367,7 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
     id: PluginId | "winlator";
     name: string;
     label: string;
+    badge?: { text: string; tone?: "ok" | "warn" } | null;
     status?: ReturnType<typeof wineCardStatus>;
     line?: string;
     /** Why the status is amber, when there is more to say than its words. */
@@ -3406,6 +3408,7 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
         id: "dlss5",
         name: t("dlss5.name"),
         label: t("dlss5.open"),
+        badge: { text: t("dlss5.experimental"), tone: "warn" },
         status: dlss5CardStatus(dlss5Status),
         line: dlss5Status?.activeApp ?? dlss5Status?.checkout ?? t("app.plugins.builtIn"),
       });
@@ -3454,6 +3457,7 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
       id: entry.id,
       name: entry.name,
       category: pluginCategory(entry.id, entry.name),
+      badge: entry.badge ?? null,
       status: entry.status ?? null,
       lines: [entry.line ?? ""],
       open: { view: entry.id, label: entry.label },
@@ -9888,10 +9892,11 @@ function shell(): string {
                     <section id="dlss5-panel" class="plugin-detail" aria-labelledby="dlss5-panel-title" hidden>
                       <header class="plugin-detail__header">
                         <button type="button" class="plugin-back-button" data-plugin-back aria-label="${t("app.plugins.backAria")}">${icon("chevron-left")}</button>
-                        <span class="plugin-icon" data-category="visuals" aria-hidden="true">${icon("landscape")}</span>
+                        <span class="plugin-icon plugin-icon--logo" data-category="visuals" aria-hidden="true"><img src="/media/plugins/dlss5.png" alt="" decoding="async" draggable="false" /></span>
                         <div class="plugin-detail__title">
                           <strong id="dlss5-panel-title">${t("dlss5.name")}</strong>
                           <span class="plugin-pill" data-category="visuals">${t("app.pluginCategory.visuals")}</span>
+                          <span class="plugin-pill" data-tone="warn">${t("dlss5.experimental")}</span>
                         </div>
                         <div class="plugin-detail__actions"></div>
                       </header>

@@ -123,6 +123,8 @@ describe("mountDlss5Panel", () => {
       expect(body.querySelector("[data-dlss5-game='epic:Boga']")).not.toBeNull();
     });
 
+    expect(body.textContent).toContain("Apple M4 Pro · M5 recommended");
+
     const row = body.querySelector<HTMLElement>("[data-dlss5-game='epic:Boga']")!;
     const buttons = row.querySelectorAll("button");
     expect(buttons).toHaveLength(2);
