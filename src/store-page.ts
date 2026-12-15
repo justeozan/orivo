@@ -164,6 +164,19 @@ export function createDefaultStorePageClient(): StorePageClient {
           providerStatuses: home.providerStatuses,
         };
       }
+      if (request.query.trim()) {
+        // The shelf only knows its bundled games. A query asks the host to
+        // search the storefronts live: it coalesces identical requests, caches
+        // the answer and throttles itself before a store can return 429.
+        // Results are remembered host-side, so an opened card has a detail.
+        const provider = request.provider ? { provider: request.provider } : {};
+        const page = await invokeWhileActive<StoreBrowsePage>(
+          "search_store",
+          { query: request.query.trim(), limit: Math.min(request.limit, 48), ...provider },
+          signal,
+        );
+        return { ...page, games: page.games.slice(0, request.limit) };
+      }
       return invokeWhileActive<StoreBrowsePage>(
         "browse_store_games",
         { request: { ...request, providers: [] } },
@@ -403,14 +416,27 @@ export function createStorePage(options: StorePageOptions): AppPage {
     }
   };
 
-  /** A search on "Tout" asks the host, which can reach games the shelf does not carry. */
+  /** A search on "Tout" or Nintendo asks the host, which can reach games the shelf does not carry. */
   const search = async (context: PageActivation, cursor: string | null, append: boolean): Promise<void> => {
-    if (!isActive(context) || !state.query.trim() || state.store !== "all") return;
+    if (
+      !isActive(context) ||
+      !state.query.trim() ||
+      (state.store !== "all" && state.store !== "nintendo")
+    ) {
+      return;
+    }
     const requestId = ++requestSequence;
     dispatch({ type: "request-started", requestId, refresh: true });
     try {
       const page = await client.browse(
-        { category: "all-games", platforms: [], query: state.query.trim(), cursor, limit: STORE_QUERY_LIMIT },
+        {
+          category: "all-games",
+          platforms: [],
+          query: state.query.trim(),
+          cursor,
+          limit: STORE_QUERY_LIMIT,
+          ...(state.store === "nintendo" ? { provider: "nintendo" as const } : {}),
+        },
         context.signal,
       );
       if (!isActive(context)) return;
@@ -1061,23 +1087,36 @@ export function createStorePage(options: StorePageOptions): AppPage {
     // carries the wordmark. The wide banner is the detail's job. Each fallback
     // is tried once.
     const artSources = [game.landscapeUrl, game.heroUrl, game.coverUrl].filter(Boolean);
+    const titleNode = element("span", "store-card__title", game.title);
+    const showTitle = (): void => {
+      if (!titleNode.isConnected) media.append(titleNode);
+    };
     let artIndex = 0;
-    art.src = artSources[0] ?? "";
     art.alt = "";
     art.loading = index < 6 ? "eager" : "lazy";
     art.decoding = "async";
     art.addEventListener("error", () => {
       artIndex += 1;
       if (artIndex < artSources.length) art.src = artSources[artIndex];
-      else media.classList.add("store-card__media--missing");
+      else {
+        // No source answered. The name is the only thing that can still say
+        // which game this card is, even when the first source had a wordmark.
+        media.classList.add("store-card__media--missing");
+        showTitle();
+      }
     });
     media.append(art, element("span", "store-card__veil"));
     // Store art carries the game's name — that is what it is for. The shelf's
     // own files are `capsule.jpg`; a game that arrives live from Steam brings
     // `capsule_616x353.jpg`, or `header.jpg`. Printing a title over any of them
-    // shows the name twice.
+    // shows the name twice while the art is there to be read.
     const artHasWordmark = /\/(capsule[^/]*|header)\.jpg(\?|$)/.test(artSources[0] ?? "");
-    if (!artHasWordmark) media.append(element("span", "store-card__title", game.title));
+    if (!artHasWordmark) showTitle();
+    if (artSources.length === 0) {
+      media.classList.add("store-card__media--missing");
+    } else {
+      art.src = artSources[0];
+    }
     if (rank) {
       const numeral = element("span", "store-card__rank", String(rank));
       numeral.setAttribute("aria-hidden", "true");

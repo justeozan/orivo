@@ -38,6 +38,8 @@ export interface StoreBrowseRequest {
   query: string;
   cursor: string | null;
   limit: number;
+  /** A brand tab asks for its own storefront; `all` leaves the host to choose. */
+  provider?: StoreProvider;
 }
 
 export interface StoreBrowsePage {
@@ -332,7 +334,7 @@ export function selectStoreGames(
   const isOwned = (game: GameSummary): boolean =>
     owned.has(game.id) || owned.has(ownershipKey(game.title)) || game.owned;
   const query = state.query.trim();
-  if (query && state.store === "all") {
+  if (query && (state.store === "all" || state.store === "nintendo")) {
     // A browse page arrives already searched, so it is kept whole rather than
     // run through the local match again. Ownership still filters, because the
     // library can change after the page was fetched.

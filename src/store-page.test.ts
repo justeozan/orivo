@@ -401,6 +401,35 @@ describe("Store search", () => {
     expect(mounted.container.querySelector(".store-section__title")?.textContent).toBe("Results");
   });
 
+  it("asks the host for Nintendo search on the Nintendo tab", async () => {
+    const zelda = game({
+      id: "nintendo:70010000063715",
+      title: "The Legend of Zelda: Tears of the Kingdom",
+      exclusiveTo: "nintendo",
+    });
+    const fake = createFakeClient({
+      getHome: async () => homeView({ games: [] }),
+      browse: async () => browsePage({ games: [zelda] }),
+    });
+    const mounted = mountStore(fake.client);
+    await mounted.host.activate(storeRoute({ store: "nintendo", query: "zelda" }));
+    await flush();
+
+    expect(fake.browseRequests).toEqual([
+      {
+        category: "all-games",
+        platforms: [],
+        query: "zelda",
+        cursor: null,
+        limit: 48,
+        provider: "nintendo",
+      },
+    ]);
+    expect(cardTitles(mounted.container)).toEqual([
+      "The Legend of Zelda: Tears of the Kingdom",
+    ]);
+  });
+
   it("never paints a search answer that a newer one already superseded", async () => {
     const first = deferred<StoreBrowsePage>();
     const second = deferred<StoreBrowsePage>();
@@ -761,5 +790,61 @@ describe("Store page lifecycle", () => {
     await mounted.host.activate(storeRoute());
     await flush();
     expect(card?.querySelector(".store-card__compat")?.textContent).toBe("Perfect · CrossOver");
+  });
+});
+
+describe("Store card artwork", () => {
+  it("names a live game whose only capsule 404s instead of painting an empty card", async () => {
+    // A live row cached before the artwork fallback existed has one source:
+    // the capsule. Steam does not publish one for every app id, including
+    // Marvel's Spider-Man 2 (2651280).
+    const deadCapsule =
+      "https://cdn.cloudflare.steamstatic.com/steam/apps/2651280/capsule_616x353.jpg";
+    const live = game({
+      id: "steam:2651280",
+      title: "Marvel's Spider-Man 2",
+      landscapeUrl: deadCapsule,
+      heroUrl: "",
+      coverUrl: "",
+    });
+    const fake = createFakeClient({ getHome: async () => homeView({ games: [live] }) });
+    const mounted = mountStore(fake.client);
+    await mounted.host.activate(storeRoute());
+    await flush();
+
+    const card = cardFor(mounted.container, "steam:2651280");
+    const art = card.querySelector<HTMLImageElement>(".store-card__art");
+    expect(art?.getAttribute("src")).toBe(deadCapsule);
+    // The capsule carries a wordmark, so the title is held back while it loads.
+    expect(cardTitles(card)).toEqual([]);
+
+    art?.dispatchEvent(new Event("error"));
+    await flush();
+
+    expect(card.querySelector(".store-card__media")?.classList.contains("store-card__media--missing")).toBe(true);
+    expect(cardTitles(card)).toEqual(["Marvel's Spider-Man 2"]);
+  });
+
+  it("uses the later artwork sources before giving up on a live game", async () => {
+    const live = game({
+      id: "steam:2651280",
+      title: "Marvel's Spider-Man 2",
+      landscapeUrl: "https://cdn.cloudflare.steamstatic.com/steam/apps/2651280/capsule_616x353.jpg",
+      heroUrl: "https://cdn.cloudflare.steamstatic.com/steam/apps/2651280/header.jpg",
+      coverUrl: "https://cdn.cloudflare.steamstatic.com/steam/apps/2651280/library_600x900.jpg",
+    });
+    const fake = createFakeClient({ getHome: async () => homeView({ games: [live] }) });
+    const mounted = mountStore(fake.client);
+    await mounted.host.activate(storeRoute());
+    await flush();
+
+    const art = cardFor(mounted.container, "steam:2651280").querySelector<HTMLImageElement>(".store-card__art");
+    art?.dispatchEvent(new Event("error"));
+    await flush();
+    expect(art?.getAttribute("src")).toBe(live.heroUrl);
+
+    art?.dispatchEvent(new Event("error"));
+    await flush();
+    expect(art?.getAttribute("src")).toBe(live.coverUrl);
   });
 });
