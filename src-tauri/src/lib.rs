@@ -82,6 +82,7 @@ mod steam_qr;
 mod store;
 mod store_choices;
 mod store_media;
+mod store_search;
 mod stream_session;
 mod wallpaper_credentials;
 mod wallpaper_search;
@@ -1312,6 +1313,7 @@ pub fn run() {
             set_game_wishlist,
             store::get_store_home,
             store::browse_store_games,
+            store_search::search_store,
             store::refresh_store_sources,
             store::open_store_offer,
             compatibility::get_host_machine,

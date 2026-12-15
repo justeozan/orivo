@@ -91,6 +91,11 @@ const STEAM_REFRESH_GIVE_UP_AFTER: usize = 5;
 /// ranked, so this is a depth into a queue that is already sorted by how much
 /// of an audience a release found — not a slice of everything published, which
 /// on any given week is mostly asset flips.
+/// How many live search results Orivo remembers at once. A search is a
+/// projection, not a library: the cap keeps it from becoming a full catalogue
+/// download, while still letting a found card open its detail and its offer.
+pub(crate) const MAX_LIVE_SEARCH_GAMES: usize = 120;
+
 const STEAM_NEW_RELEASES_LIMIT: usize = 24;
 
 /// How old a release may be before the shelf stops calling it new. The listing
@@ -132,7 +137,7 @@ const ALLOWED_OFFER_HOSTS: &[&str] = &[
 /// The only remote image origin in the application CSP. A provider artwork URL
 /// on any other host cannot render anyway, and persisting it would let a store
 /// response choose an origin the WebView contacts.
-const ALLOWED_ARTWORK_HOSTS: &[&str] = &["cdn.cloudflare.steamstatic.com"];
+const ALLOWED_ARTWORK_HOSTS: &[&str] = &["cdn.cloudflare.steamstatic.com", "www.nintendo.com"];
 
 // ---------------------------------------------------------------------------
 // Contract types. Field names and enum spellings mirror `src/contracts.ts`.
@@ -634,6 +639,12 @@ struct CachedGame {
         skip_serializing_if = "Option::is_none"
     )]
     critic_score: Option<u8>,
+    /// Set on rows a live Store search contributed. They are evicted on the
+    /// next search rather than treated as part of the reader's collection.
+    #[serde(default)]
+    live_search: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    live_search_at_epoch_ms: Option<u64>,
 }
 
 /// The platforms a data source says a game ships on, and when it said so.
@@ -853,6 +864,164 @@ fn cache_error(error: impl std::fmt::Display) -> String {
 }
 
 // ---------------------------------------------------------------------------
+// Live search rows. A search writes only what the reader actually looked at,
+// through the same cache as every other derived fact, so a found card already
+// has a detail and an offer when it is clicked. The rows are marked and
+// bounded: they are a projection of one query, not a library the reader owns.
+// ---------------------------------------------------------------------------
+
+/// One hit the host resolved to a storefront product. The WebView never
+/// supplies a URL, an offer id or an artwork origin, so a search result cannot
+/// smuggle a destination into the cache or into a card.
+#[derive(Debug, Clone)]
+pub(crate) struct LiveSearchGame {
+    pub provider: StoreProviderId,
+    pub external_id: String,
+    pub title: String,
+    pub cover_url: String,
+    pub hero_url: String,
+    pub landscape_url: String,
+    /// Host-built, validated destination. Empty when the storefront gave no
+    /// product path Orivo can name.
+    pub offer_url: String,
+    pub price_minor: Option<i64>,
+    pub currency: Option<String>,
+    pub region: String,
+    pub verified_at_epoch_ms: Option<u64>,
+    pub availability: OfferAvailability,
+}
+
+/// Replace the previous search's rows with these, write them, and return their
+/// view models in the same order. Curated and exclusive rows always win when a
+/// live hit names a game Orivo already carries.
+pub(crate) fn remember_live_search_games(
+    directory: &Path,
+    games: Vec<LiveSearchGame>,
+    now_ms: u64,
+) -> Result<Vec<GameSummary>, String> {
+    let cache = StoreCache::new(directory);
+    let mut document = cache.read();
+    document.games.retain(|game| !game.live_search);
+    let known: BTreeSet<String> = document.games.iter().map(|game| game.id.clone()).collect();
+
+    let mut ids = Vec::new();
+    for live in games {
+        if live.external_id.is_empty() || !live.external_id.chars().all(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        let namespace = match live.provider {
+            StoreProviderId::Steam => "steam",
+            StoreProviderId::Nintendo => "nintendo",
+            _ => continue,
+        };
+        let id = format!("{}:{}", namespace, live.external_id);
+        if known.contains(&id) || ids.contains(&id) {
+            continue;
+        }
+        // A Nintendo hit has no product url when the index gave no path Orivo
+        // can validate: it keeps its quoted price but no destination, like
+        // every other storefront Orivo cannot name precisely.
+        let url = match validate_store_url(&live.offer_url) {
+            Ok(url) => url,
+            Err(_) if live.provider == StoreProviderId::Nintendo => String::new(),
+            Err(_) => continue,
+        };
+        let supported_platforms = match live.provider {
+            StoreProviderId::Nintendo => Vec::new(),
+            _ => vec![GamePlatform::Windows],
+        };
+        document.games.push(CachedGame {
+            id: id.clone(),
+            title: live.title,
+            short_description: String::new(),
+            cover_url: live.cover_url,
+            hero_url: live.hero_url,
+            landscape_url: live.landscape_url,
+            genres: Vec::new(),
+            tags: Vec::new(),
+            supported_platforms,
+            editorial_reasons: Vec::new(),
+            offers: vec![CachedOffer {
+                id: format!("offer_{}_{}", namespace, live.external_id),
+                game_id: id.clone(),
+                provider: live.provider,
+                price_minor: live.price_minor,
+                currency: live.currency,
+                region: live.region,
+                verified_at_epoch_ms: live.verified_at_epoch_ms,
+                availability: live.availability,
+                discount_percent: 0,
+                url,
+            }],
+            curation: None,
+            availability: PlatformAvailability::default(),
+            exclusive_to: None,
+            gallery: Vec::new(),
+            critic_score: None,
+            live_search: true,
+            live_search_at_epoch_ms: Some(now_ms),
+        });
+        ids.push(id);
+    }
+
+    // Keep the most recently searched rows when one query brought back more
+    // than the cap. Ties are broken by game id so the cut is deterministic.
+    let mut live_rows: Vec<(String, u64)> = document
+        .games
+        .iter()
+        .filter(|game| game.live_search)
+        .map(|game| {
+            (
+                game.id.clone(),
+                game.live_search_at_epoch_ms.unwrap_or_default(),
+            )
+        })
+        .collect();
+    if live_rows.len() > MAX_LIVE_SEARCH_GAMES {
+        live_rows.sort_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(&right.0)));
+        let evicted: BTreeSet<String> = live_rows
+            .into_iter()
+            .skip(MAX_LIVE_SEARCH_GAMES)
+            .map(|(id, _)| id)
+            .collect();
+        document.games.retain(|game| !evicted.contains(&game.id));
+    }
+
+    let added = document
+        .games
+        .iter()
+        .filter(|game| game.live_search && ids.contains(&game.id))
+        .map(|game| game.to_summary(now_ms, Vec::new()))
+        .collect::<Vec<_>>();
+    cache.write(&document)?;
+    Ok(added)
+}
+
+/// What the shelf can answer without a network call, used when a storefront is
+/// throttled or offline. It is deliberately the bundled catalogue only, so a
+/// failed search never presents stale live prices as current.
+pub(crate) fn bundled_search_fallback(query: &str, limit: usize) -> Vec<GameSummary> {
+    bundled_search_fallback_for(query, limit, None)
+}
+
+/// The offline answer can be narrowed to one storefront: a failed Nintendo
+/// search must not refill a Nintendo tab with Steam games.
+pub(crate) fn bundled_search_fallback_for(
+    query: &str,
+    limit: usize,
+    provider: Option<StoreProviderId>,
+) -> Vec<GameSummary> {
+    let wanted = normalize(query);
+    let providers = provider.into_iter().collect::<Vec<_>>();
+    bundled_games()
+        .iter()
+        .filter(|game| matches_request(game, StoreCategory::AllGames, &providers, &[], &wanted))
+        .take(limit)
+        .map(|game| game.to_summary(now_epoch_ms(), Vec::new()))
+        .collect()
+}
+
+// ---------------------------------------------------------------------------
 // The catalogue. One curated list, generated once by
 // `utils/scripts/build-store-catalog.mjs`, written to `src/generated/store-catalog.ts`
 // for the WebView and to the JSON sibling embedded here for the shell. Neither
@@ -998,6 +1167,8 @@ impl CatalogSeed {
             // A score is a percentage as published; anything past 100 is not
             // one, and the Store ranks on it.
             critic_score: self.critic_score.filter(|score| *score <= 100),
+            live_search: false,
+            live_search_at_epoch_ms: None,
         })
     }
 }
@@ -1201,7 +1372,7 @@ fn unconfigured_status(provider: StoreProviderId) -> CachedProviderStatus {
         ),
         StoreProviderId::Nintendo => (
             ProviderHealth::NotConfigured,
-            "Registered Nintendo eShop partner access is required; no public catalog feed exists.",
+            "Nintendo eShop prices are quoted live only when the search answers; no partner account is needed.",
         ),
     };
     CachedProviderStatus {
@@ -2569,6 +2740,8 @@ fn steam_new_release_from_payload(
         exclusive_to: None,
         gallery: Vec::new(),
         critic_score: None,
+        live_search: false,
+        live_search_at_epoch_ms: None,
     };
     Some((game, offer))
 }
@@ -2765,6 +2938,8 @@ fn apple_entry(
         exclusive_to: None,
         gallery: Vec::new(),
         critic_score: None,
+        live_search: false,
+        live_search_at_epoch_ms: None,
     };
     Some((game, offer))
 }
@@ -3685,7 +3860,164 @@ mod tests {
             exclusive_to: None,
             gallery: Vec::new(),
             critic_score: None,
+            live_search: false,
+            live_search_at_epoch_ms: None,
         }
+    }
+
+    #[test]
+    fn live_search_rows_replace_the_previous_query_and_stay_bounded() {
+        let directory = TestDirectory::new("live-search");
+        let hit = |id: &str| LiveSearchGame {
+            provider: StoreProviderId::Steam,
+            external_id: id.to_string(),
+            title: format!("Game {id}"),
+            cover_url: String::new(),
+            hero_url: String::new(),
+            landscape_url: String::new(),
+            offer_url: format!("https://store.steampowered.com/app/{id}/"),
+            price_minor: Some(999),
+            currency: Some("USD".to_string()),
+            region: "US".to_string(),
+            verified_at_epoch_ms: Some(NOW_MS),
+            availability: OfferAvailability::Available,
+        };
+
+        let batch: Vec<_> = (1..=MAX_LIVE_SEARCH_GAMES + 5)
+            .map(|index| hit(&index.to_string()))
+            .collect();
+        let summaries = remember_live_search_games(&directory.root, batch, NOW_MS).unwrap();
+        assert_eq!(summaries.len(), MAX_LIVE_SEARCH_GAMES);
+        let document = directory.cache().read();
+        assert_eq!(
+            document.games.iter().filter(|game| game.live_search).count(),
+            MAX_LIVE_SEARCH_GAMES
+        );
+
+        let next = remember_live_search_games(&directory.root, vec![hit("9999")], NOW_MS + 1)
+            .unwrap();
+        assert_eq!(next.len(), 1);
+        let document = directory.cache().read();
+        let live: Vec<_> = document.games.iter().filter(|game| game.live_search).collect();
+        assert_eq!(live.len(), 1);
+        assert_eq!(live[0].id, "steam:9999");
+    }
+
+    #[test]
+    fn live_search_rows_carry_fallback_artwork() {
+        let directory = TestDirectory::new("live-art");
+        let summaries = remember_live_search_games(
+            &directory.root,
+            vec![LiveSearchGame {
+                provider: StoreProviderId::Steam,
+                external_id: "2651280".to_string(),
+                title: "Marvel's Spider-Man 2".to_string(),
+                cover_url: "https://cdn.cloudflare.steamstatic.com/steam/apps/2651280/library_600x900.jpg".to_string(),
+                hero_url: "https://cdn.cloudflare.steamstatic.com/steam/apps/2651280/header.jpg".to_string(),
+                landscape_url: "https://cdn.cloudflare.steamstatic.com/steam/apps/2651280/capsule_616x353.jpg".to_string(),
+                offer_url: "https://store.steampowered.com/app/2651280/".to_string(),
+                price_minor: Some(5_999),
+                currency: Some("USD".to_string()),
+                region: "US".to_string(),
+                verified_at_epoch_ms: Some(NOW_MS),
+                availability: OfferAvailability::Available,
+            }],
+            NOW_MS,
+        )
+        .unwrap();
+        assert_eq!(summaries.len(), 1);
+        let game = &summaries[0];
+        for (url, asset) in [
+            (&game.landscape_url, "capsule_616x353.jpg"),
+            (&game.hero_url, "header.jpg"),
+            (&game.cover_url, "library_600x900.jpg"),
+        ] {
+            assert!(url.ends_with(asset), "{url} is not the {asset} source");
+            assert_eq!(validated_artwork_url(url), *url, "{url} would be dropped");
+        }
+    }
+
+    #[test]
+    fn nintendo_live_rows_keep_validated_artwork_and_offer() {
+        let directory = TestDirectory::new("live-nintendo");
+        let art = "https://www.nintendo.com/eu/media/images/11_square_images/games_18/nintendo_switch_5/1x1.jpg";
+        let hit = |id: &str, url: &str| LiveSearchGame {
+            provider: StoreProviderId::Nintendo,
+            external_id: id.to_string(),
+            title: "The Legend of Zelda: Tears of the Kingdom".to_string(),
+            cover_url: art.to_string(),
+            hero_url: String::new(),
+            landscape_url: String::new(),
+            offer_url: url.to_string(),
+            price_minor: Some(6_999),
+            currency: Some("EUR".to_string()),
+            region: "FR".to_string(),
+            verified_at_epoch_ms: Some(NOW_MS),
+            availability: OfferAvailability::Available,
+        };
+
+        let summaries = remember_live_search_games(
+            &directory.root,
+            vec![
+                hit("70010000063715", "https://www.nintendo.com/en-gb/Games/Zelda-1576884.html"),
+                hit("70010000000001", "https://evil.example/game"),
+            ],
+            NOW_MS,
+        )
+        .unwrap();
+        assert_eq!(summaries.len(), 2);
+        let game = &summaries[0];
+        assert_eq!(game.id, "nintendo:70010000063715");
+        assert_eq!(game.cover_url, art);
+        assert!(game.available_platforms.contains(&StorePlatformId::Switch));
+        let document = directory.cache().read();
+        let cached = |id: &str| {
+            document
+                .games
+                .iter()
+                .find(|row| row.id == id)
+                .expect("live row")
+        };
+        assert_eq!(
+            cached("nintendo:70010000063715").offers[0].url,
+            "https://www.nintendo.com/en-gb/Games/Zelda-1576884.html"
+        );
+        assert_eq!(cached("nintendo:70010000000001").offers[0].url, "");
+    }
+
+    #[test]
+    fn live_search_does_not_duplicate_a_curated_game() {
+        let directory = TestDirectory::new("live-dup");
+        let mut curated = game_fixture(Vec::new());
+        curated.id = "steam:1".to_string();
+        let mut document = StoreCacheDocument::default();
+        document.games.push(curated);
+        directory.cache().write(&document).unwrap();
+
+        let summaries = remember_live_search_games(
+            &directory.root,
+            vec![LiveSearchGame {
+                provider: StoreProviderId::Steam,
+                external_id: "1".to_string(),
+                title: "A different name from the storefront".to_string(),
+                cover_url: String::new(),
+                hero_url: String::new(),
+                landscape_url: String::new(),
+                offer_url: "https://store.steampowered.com/app/1/".to_string(),
+                price_minor: Some(1),
+                currency: Some("USD".to_string()),
+                region: "US".to_string(),
+                verified_at_epoch_ms: Some(NOW_MS),
+                availability: OfferAvailability::Available,
+            }],
+            NOW_MS,
+        )
+        .unwrap();
+        assert!(summaries.is_empty());
+        let document = directory.cache().read();
+        assert_eq!(document.games.len(), 1);
+        assert_eq!(document.games[0].title, "Fixture");
+        assert!(!document.games[0].live_search);
     }
 
     /// A library the store must not sell back to the user.
