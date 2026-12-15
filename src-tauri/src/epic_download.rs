@@ -1285,7 +1285,7 @@ pub async fn install_build(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use flate2::{Compression, write::ZlibEncoder};
     use std::sync::Mutex;
@@ -1326,16 +1326,16 @@ mod tests {
         encoder.finish().unwrap()
     }
 
-    struct Build {
-        manifest: Vec<u8>,
-        chunks: HashMap<String, Vec<u8>>,
-        files: Vec<(String, Vec<u8>)>,
+    pub(crate) struct Build {
+        pub(crate) manifest: Vec<u8>,
+        pub(crate) chunks: HashMap<String, Vec<u8>>,
+        pub(crate) files: Vec<(String, Vec<u8>)>,
     }
 
     /// Cut `files` into chunks of `window` bytes the way Epic does — files
     /// back to back, so one chunk can hold the end of one file and the start
     /// of the next — and lay out a manifest and the chunk files for them.
-    fn build(files: &[(&str, &[u8])], window: usize) -> Build {
+    pub(crate) fn build(files: &[(&str, &[u8])], window: usize) -> Build {
         let stream: Vec<u8> = files.iter().flat_map(|(_, data)| data.iter().copied()).collect();
         let windows: Vec<Vec<u8>> = stream.chunks(window).map(<[u8]>::to_vec).collect();
         let guids: Vec<Guid> = (0..windows.len())

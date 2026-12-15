@@ -14,6 +14,7 @@ mod dlss5_commands;
 mod emulator_commands;
 mod emulators;
 mod epic_android;
+mod epic_cloud_save;
 mod epic_download;
 mod epic_install;
 mod epic_macos;
@@ -25,6 +26,8 @@ mod game_media;
 mod gamestream;
 mod launcher;
 mod ios_app;
+#[cfg(target_os = "macos")]
+mod macos_keychain;
 mod moonlight_android;
 mod moved_games;
 mod nxnative;
@@ -1093,6 +1096,8 @@ pub fn run() {
             }
             #[cfg(target_os = "ios")]
             set_ios_credential_store();
+            #[cfg(target_os = "macos")]
+            macos_keychain::install();
             // The same credential store backs both the Settings commands and
             // the wallpaper search, so a saved key is used without a restart.
             let wallpaper_credentials =
@@ -7438,6 +7443,7 @@ fn monitor_wine_startup(
     game_id: String,
     graphics_label: &'static str,
     mut child: std::process::Child,
+    epic_cloud_sync: Option<epic_cloud_save::PreparedCloudSync>,
 ) {
     let started = Instant::now();
     thread::spawn(move || {
@@ -7498,6 +7504,22 @@ fn monitor_wine_startup(
                             message: String::new(),
                         },
                     );
+                    if let Some(prepared) = epic_cloud_sync {
+                        tauri::async_runtime::spawn(async move {
+                            let app_name = prepared.app_name.clone();
+                            match epic_cloud_save::upload_for_exit(&prepared).await {
+                                Ok(epic_cloud_save::UploadOutcome::Uploaded { files, chunks }) => {
+                                    eprintln!(
+                                        "Uploaded {files} Epic cloud save file(s) ({chunks} chunk(s)) for {app_name}"
+                                    );
+                                }
+                                Ok(_) => {}
+                                Err(error) => {
+                                    eprintln!("Epic cloud save upload for {app_name} skipped: {error}");
+                                }
+                            }
+                        });
+                    }
                     return;
                 }
                 Ok(None) => thread::sleep(Duration::from_millis(75)),
@@ -8029,6 +8051,7 @@ async fn launch_game_inner(
                     game_id_for_monitor,
                     wine_graphics_backend_label(selected_backend),
                     child,
+                    None,
                 );
                 Ok((selected_backend, macos_retina_mode_enabled))
             })
@@ -8108,11 +8131,41 @@ async fn launch_game_inner(
         && epic_macos::record(&app_name).is_some()
     {
         let auth = source_epic::request_launch_auth().await.ok();
+        // The launcher is what normally syncs a player's cloud saves, and Orivo
+        // starts the game without it. Before launch, restore if the local save
+        // folder is empty; after exit, upload if this session wrote new saves.
+        // Never blocks the launch: any failure is only logged.
+        let mut prepared_cloud_sync = None;
+        if let Some(record) = epic_macos::record(&app_name) {
+            match epic_cloud_save::prepare_for_launch(
+                &record.namespace,
+                &record.catalog_item_id,
+                &record.app_name,
+                &record.install_dir,
+                &record.wine_prefix,
+            )
+            .await
+            {
+                Ok((outcome, prepared)) => {
+                    if let epic_cloud_save::RestoreOutcome::Restored { files } = outcome {
+                        eprintln!("Restored {files} Epic cloud save file(s) for {app_name}");
+                    }
+                    prepared_cloud_sync = prepared;
+                }
+                Err(error) => eprintln!("Epic cloud save restore for {app_name} skipped: {error}"),
+            }
+        }
         let game_id_for_monitor = game.id.clone();
         let app_for_monitor = app.clone();
         let launched_title = tauri::async_runtime::spawn_blocking(move || {
             let (title, child) = epic_macos::launch(&app_name, auth.as_ref(), false)?;
-            monitor_wine_startup(app_for_monitor, game_id_for_monitor, "D3DMetal", child);
+            monitor_wine_startup(
+                app_for_monitor,
+                game_id_for_monitor,
+                "D3DMetal",
+                child,
+                prepared_cloud_sync,
+            );
             Ok::<_, String>(title)
         })
         .await

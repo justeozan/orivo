@@ -225,36 +225,43 @@ async fn request_token(form: &[(&str, &str)]) -> Result<StoredSourceCredential, 
     })
 }
 
+async fn active_oauth() -> Result<(String, String), SourceError> {
+    let credential = sources::require_credential(PROVIDER)?;
+    let current = if !credential.needs_refresh() {
+        credential
+    } else {
+        let refresh_token = credential
+            .refresh_token()
+            .ok_or(SourceError::SessionExpired(PROVIDER))?
+            .to_owned();
+        let refreshed = request_token(&[
+            ("grant_type", "refresh_token"),
+            ("refresh_token", refresh_token.as_str()),
+            ("token_type", "eg1"),
+        ])
+        .await
+        .map_err(|error| match error {
+            SourceError::InvalidCredential(provider) => SourceError::SessionExpired(provider),
+            other => other,
+        })?;
+        sources::save_credential(PROVIDER, &refreshed)?;
+        refreshed
+    };
+    match current {
+        StoredSourceCredential::OAuth {
+            access_token,
+            account_id,
+            ..
+        } if !access_token.is_empty() => Ok((access_token, account_id)),
+        _ => Err(SourceError::InvalidCredential(PROVIDER)),
+    }
+}
+
 /// Return a usable access token, refreshing first when the stored one is close
 /// to expiry. A refresh that Epic rejects is reported as an expired session so
 /// the user is told to reconnect rather than shown a generic failure.
 async fn access_token() -> Result<String, SourceError> {
-    let credential = sources::require_credential(PROVIDER)?;
-    if !credential.needs_refresh() {
-        return credential
-            .access_token()
-            .map(str::to_owned)
-            .ok_or(SourceError::InvalidCredential(PROVIDER));
-    }
-    let refresh_token = credential
-        .refresh_token()
-        .ok_or(SourceError::SessionExpired(PROVIDER))?
-        .to_owned();
-    let refreshed = request_token(&[
-        ("grant_type", "refresh_token"),
-        ("refresh_token", refresh_token.as_str()),
-        ("token_type", "eg1"),
-    ])
-    .await
-    .map_err(|error| match error {
-        SourceError::InvalidCredential(provider) => SourceError::SessionExpired(provider),
-        other => other,
-    })?;
-    sources::save_credential(PROVIDER, &refreshed)?;
-    refreshed
-        .access_token()
-        .map(str::to_owned)
-        .ok_or(SourceError::InvalidCredential(PROVIDER))
+    Ok(active_oauth().await?.0)
 }
 
 /// One-time launch credentials issued by Epic's OAuth exchange endpoint.
@@ -380,6 +387,126 @@ pub async fn build_location(
     crate::epic_download::parse_build_location(&body).map_err(|_| SourceError::UnexpectedResponse(PROVIDER))
 }
 
+const DATA_STORAGE_HOST: &str = "https://datastorage-public-service-liveegs.live.use1a.on.epicgames.com";
+
+/// Authenticated Epic session held in memory for one cloud-save sync so the
+/// system keychain is read once rather than once per API call. Never exposed
+/// across IPC; `Debug` redacts the bearer token.
+#[derive(Clone)]
+pub struct CloudSaveSession {
+    token: String,
+    account_id: String,
+    client: reqwest::Client,
+}
+
+impl std::fmt::Debug for CloudSaveSession {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("CloudSaveSession")
+            .field("token", &"[REDACTED]")
+            .field("account_id", &self.account_id)
+            .finish()
+    }
+}
+
+impl CloudSaveSession {
+    pub async fn open() -> Result<Self, SourceError> {
+        let (token, account_id) = active_oauth().await?;
+        if account_id.is_empty() || !account_id.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+            return Err(SourceError::InvalidCredential(PROVIDER));
+        }
+        let client = sources::http_client(PROVIDER)?;
+        Ok(Self {
+            token,
+            account_id,
+            client,
+        })
+    }
+
+    pub fn account_id(&self) -> &str {
+        &self.account_id
+    }
+
+    /// The folder template Epic's catalog gives a game's cloud saves, such as
+    /// `{appdata}/../locallow/Studio/Game/{EpicID}/`. `None` when the game has
+    /// no cloud saves.
+    pub async fn template(
+        &self,
+        namespace: &str,
+        catalog_item_id: &str,
+        app_name: &str,
+    ) -> Result<Option<String>, SourceError> {
+        let asset = LauncherAsset {
+            app_name: app_name.to_string(),
+            catalog_item_id: catalog_item_id.to_string(),
+            namespace: namespace.to_string(),
+        };
+        let mut items =
+            fetch_catalog_items(&self.client, &self.token, namespace, &[asset]).await?;
+        Ok(items
+            .remove(catalog_item_id)
+            .and_then(|mut item| item.custom_attributes.remove("CloudSaveFolder"))
+            .map(|attribute| attribute.value.trim().to_string())
+            .filter(|value| !value.is_empty()))
+    }
+
+    /// What the account's cloud holds for one game.
+    pub async fn listing(&self, app_name: &str) -> Result<Vec<u8>, SourceError> {
+        if !crate::catalog::is_valid_provider_reference(app_name) {
+            return Err(SourceError::UnexpectedResponse(PROVIDER));
+        }
+        let response = self
+            .client
+            .get(format!(
+                "{DATA_STORAGE_HOST}/api/v1/access/egstore/savesync/{}/{app_name}/",
+                self.account_id
+            ))
+            .bearer_auth(&self.token)
+            .send()
+            .await
+            .map_err(|_| SourceError::Network(PROVIDER))?;
+        if !response.status().is_success() {
+            return Err(sources::error_for_status(PROVIDER, response.status()));
+        }
+        let body = response
+            .bytes()
+            .await
+            .map_err(|_| SourceError::UnexpectedResponse(PROVIDER))?;
+        Ok(body.to_vec())
+    }
+
+    /// Ask Epic's data-storage service for short-lived S3 `writeLink`s for one
+    /// batch of cloud save paths (relative to `{account_id}/{app_name}/`).
+    pub async fn write_links(
+        &self,
+        app_name: &str,
+        files: &[String],
+    ) -> Result<Vec<u8>, SourceError> {
+        if !crate::catalog::is_valid_provider_reference(app_name) {
+            return Err(SourceError::UnexpectedResponse(PROVIDER));
+        }
+        let response = self
+            .client
+            .post(format!(
+                "{DATA_STORAGE_HOST}/api/v1/access/egstore/savesync/{}/{app_name}/",
+                self.account_id
+            ))
+            .bearer_auth(&self.token)
+            .json(&serde_json::json!({ "files": files }))
+            .send()
+            .await
+            .map_err(|_| SourceError::Network(PROVIDER))?;
+        if !response.status().is_success() {
+            return Err(sources::error_for_status(PROVIDER, response.status()));
+        }
+        let body = response
+            .bytes()
+            .await
+            .map_err(|_| SourceError::UnexpectedResponse(PROVIDER))?;
+        Ok(body.to_vec())
+    }
+}
+
 #[derive(Debug, Deserialize)]
 struct LauncherAsset {
     #[serde(default, rename = "appName")]
@@ -416,6 +543,14 @@ struct CatalogItem {
     key_images: Vec<CatalogImage>,
     #[serde(default)]
     categories: Vec<CatalogCategory>,
+    #[serde(default, rename = "customAttributes")]
+    custom_attributes: BTreeMap<String, CatalogAttribute>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct CatalogAttribute {
+    #[serde(default)]
+    value: String,
 }
 
 #[derive(Debug, Deserialize)]
