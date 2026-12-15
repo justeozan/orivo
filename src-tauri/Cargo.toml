@@ -86,6 +86,13 @@ keyring-core = "1.0"
 ndk-context = "0.1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+# Enable Apple's Data Protection Keychain (`protected`) alongside the legacy
+# login keychain (`keychain`) so builds signed with a provisioning profile never
+# prompt for the Keychain password, while unsigned/dev builds fall back cleanly
+# to the legacy keychain. Both crates are already in the lockfile via `keyring`
+# (MIT OR Apache-2.0).
+apple-native-keyring-store = { version = "1.0", features = ["keychain", "protected"] }
+keyring-core = "1.0"
 core-graphics = "0.25"
 # Security-scoped bookmarks for the App Store edition (`folder_access.rs`).
 # Both already in the lockfile through tao and rfd.

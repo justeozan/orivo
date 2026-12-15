@@ -26,6 +26,8 @@ mod game_media;
 mod gamestream;
 mod launcher;
 mod ios_app;
+#[cfg(target_os = "macos")]
+mod macos_keychain;
 mod moonlight_android;
 mod moved_games;
 mod nxnative;
@@ -1094,6 +1096,8 @@ pub fn run() {
             }
             #[cfg(target_os = "ios")]
             set_ios_credential_store();
+            #[cfg(target_os = "macos")]
+            macos_keychain::install();
             // The same credential store backs both the Settings commands and
             // the wallpaper search, so a saved key is used without a restart.
             let wallpaper_credentials =

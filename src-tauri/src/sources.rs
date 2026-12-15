@@ -51,11 +51,14 @@ const KEYRING_SERVICE: &str = if cfg!(all(debug_assertions, desktop)) {
 /// bytes, and the keyring crate encodes a password as UTF-16 — two bytes per
 /// code unit — so one entry holds at most 1280 ASCII characters. Epic's OAuth
 /// tokens put the serialized credential well past that on Windows alone, while
-/// the macOS keychain has no comparable ceiling. Oversized values are split
-/// across sibling entries instead: chunk 0 in the provider's own account,
-/// chunk *n* under `{account}#n`, and a reader joins them back together.
-/// The budget is counted in UTF-16 code units so a non-BMP character (two
-/// units) can never push a chunk over the platform limit.
+/// macOS, Linux, Android and iOS have no comparable ceiling. On Windows,
+/// oversized values are split across sibling entries (chunk 0 in the provider's
+/// own account, chunk *n* under `{account}#n`). On non-Windows platforms we
+/// keep the entire credential in a single entry — on macOS legacy keychains,
+/// splitting into multiple items would multiply Keychain permission prompts.
+/// The reader still joins legacy overflow chunks when chunk 0 is not complete
+/// JSON on its own.
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
 const KEYRING_CHUNK_CODE_UNITS: usize = 1_024;
 /// A damaged keychain that answers for every index must not spin forever.
 const KEYRING_MAX_CHUNKS: usize = 256;
@@ -767,7 +770,7 @@ pub fn load_credential(
     }
 
     let entry = credential_chunk_entry(provider, base)?;
-    let mut encoded = match entry.get_password() {
+    let primary = match entry.get_password() {
         Ok(value) => value,
         Err(KeyringError::NoEntry) => {
             // The directory said connected but the item is gone — the user
@@ -778,37 +781,58 @@ pub fn load_credential(
         }
         Err(error) => return Err(keychain_error(provider, "read", error)),
     };
+    let credential = reassemble_credential(provider, primary, |index| {
+        let Some(part) = raw_entry(&chunk_account(base, index)) else {
+            return Ok(None);
+        };
+        match part.get_password() {
+            Ok(chunk) => Ok(Some(chunk)),
+            Err(KeyringError::NoEntry) => Ok(None),
+            Err(error) => Err(keychain_error(provider, "read", error)),
+        }
+    })?;
+    cache_credential(&key, &credential);
+    // A credential found in the keychain is the authority: re-assert it
+    // in the directory in case the file was lost or never written.
+    remember_connection(provider, credential.account_label());
+    Ok(Some(credential))
+}
+
+/// Parse a primary keychain entry, touching overflow chunks only when the
+/// primary entry is a partial JSON prefix from a chunked save.
+///
+/// Checking chunk 0 first means a single-entry macOS save never opens `#1` at
+/// all, while credentials chunked by older builds (or Windows) still reassemble
+/// seamlessly.
+fn reassemble_credential<F>(
+    provider: SourceProvider,
+    mut encoded: String,
+    mut read_overflow: F,
+) -> Result<StoredSourceCredential, SourceError>
+where
+    F: FnMut(usize) -> Result<Option<String>, SourceError>,
+{
+    if let Ok(credential) = serde_json::from_str::<StoredSourceCredential>(&encoded) {
+        return Ok(credential);
+    }
     // Join the overflow parts of an oversized save. The first missing index
     // ends the credential: a gap can only come from a torn write, and the
     // truncated JSON is rejected below rather than half-trusted.
     for index in 1..KEYRING_MAX_CHUNKS {
-        let Some(part) = raw_entry(&chunk_account(base, index)) else {
-            break;
-        };
-        match part.get_password() {
-            Ok(chunk) => encoded.push_str(&chunk),
-            Err(KeyringError::NoEntry) => break,
-            Err(error) => return Err(keychain_error(provider, "read", error)),
+        match read_overflow(index)? {
+            Some(chunk) => encoded.push_str(&chunk),
+            None => break,
         }
     }
-    match serde_json::from_str::<StoredSourceCredential>(&encoded) {
-        Ok(credential) => {
-            cache_credential(&key, &credential);
-            // A credential found in the keychain is the authority: re-assert it
-            // in the directory in case the file was lost or never written.
-            remember_connection(provider, credential.account_label());
-            Ok(Some(credential))
-        }
-        Err(_) => {
-            // The stored value is never logged. Its shape alone is enough to
-            // diagnose a damaged entry without exposing a provider token.
-            eprintln!(
-                "{} keychain credential has an invalid stored format",
-                provider.label()
-            );
-            Err(SourceError::InvalidCredential(provider))
-        }
-    }
+    serde_json::from_str::<StoredSourceCredential>(&encoded).map_err(|_| {
+        // The stored value is never logged. Its shape alone is enough to
+        // diagnose a damaged entry without exposing a provider token.
+        eprintln!(
+            "{} keychain credential has an invalid stored format",
+            provider.label()
+        );
+        SourceError::InvalidCredential(provider)
+    })
 }
 
 pub fn save_credential(
@@ -817,7 +841,7 @@ pub fn save_credential(
 ) -> Result<(), SourceError> {
     let encoded = serde_json::to_string(credential).map_err(|_| SourceError::Keychain(provider))?;
     let base = provider.credential_namespace().keychain_account();
-    let chunks = split_keyring_chunks(&encoded);
+    let chunks = chunks_for_platform(&encoded);
 
     // Overflow parts land before the primary entry, so a failure keeps the
     // previous credential addressable; anything that did land is wiped rather
@@ -842,16 +866,22 @@ pub fn save_credential(
         return Err(keychain_error(provider, "write", error));
     }
 
-    // A shorter value than last time must not leave a tail behind: the reader
-    // joins every index it finds, so a stale tail would corrupt the JSON.
-    let mut tail = chunks.len();
-    while tail < KEYRING_MAX_CHUNKS {
-        let Some(entry) = raw_entry(&chunk_account(base, tail)) else {
-            break;
-        };
-        match entry.delete_credential() {
-            Ok(()) => tail += 1,
-            Err(_) => break,
+    // On Windows a shorter multi-chunk value must not leave a stale tail behind
+    // for the reader to join. On non-Windows platforms chunk 0 holds the entire
+    // JSON so `reassemble_credential` never reads `#1+`; skipping tail deletion
+    // avoids waking a macOS legacy Keychain ACL prompt on an old `#1` item
+    // during routine token refreshes (`disconnect` still removes any old tail).
+    #[cfg(target_os = "windows")]
+    {
+        let mut tail = chunks.len();
+        while tail < KEYRING_MAX_CHUNKS {
+            let Some(entry) = raw_entry(&chunk_account(base, tail)) else {
+                break;
+            };
+            match entry.delete_credential() {
+                Ok(()) => tail += 1,
+                Err(_) => break,
+            }
         }
     }
 
@@ -860,7 +890,21 @@ pub fn save_credential(
     Ok(())
 }
 
+/// Only Windows needs credentials split across sibling entries; every other
+/// platform stores the entire credential in one keychain item.
+fn chunks_for_platform(encoded: &str) -> Vec<String> {
+    #[cfg(target_os = "windows")]
+    {
+        split_keyring_chunks(encoded)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        vec![encoded.to_string()]
+    }
+}
+
 /// Split an encoded credential so every piece fits the Windows blob budget.
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
 fn split_keyring_chunks(encoded: &str) -> Vec<String> {
     let mut chunks = vec![String::new()];
     let mut units = 0usize;
@@ -1603,6 +1647,61 @@ mod tests {
         let encoded = serde_json::to_string(&credential).unwrap();
         let joined: String = split_keyring_chunks(&encoded).into_iter().collect();
         let decoded = serde_json::from_str::<StoredSourceCredential>(&joined).unwrap();
+        assert_eq!(decoded, credential);
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn non_windows_stores_an_epic_sized_oauth_blob_in_a_single_entry() {
+        let credential = StoredSourceCredential::OAuth {
+            account_id: "epic-account".into(),
+            account_label: "Player".into(),
+            access_token: "eyJ".to_string() + &"a".repeat(4_000),
+            refresh_token: "r".repeat(300),
+            expires_at_ms: expiry_from_seconds(3_600),
+        };
+        let encoded = serde_json::to_string(&credential).unwrap();
+        let chunks = chunks_for_platform(&encoded);
+        assert_eq!(chunks.len(), 1);
+        assert_eq!(chunks[0], encoded);
+    }
+
+    #[test]
+    fn complete_primary_entry_never_reads_overflow_chunks() {
+        let credential = StoredSourceCredential::OAuth {
+            account_id: "epic-account".into(),
+            account_label: "Player".into(),
+            access_token: "eyJ".to_string() + &"a".repeat(4_000),
+            refresh_token: "r".repeat(300),
+            expires_at_ms: expiry_from_seconds(3_600),
+        };
+        let encoded = serde_json::to_string(&credential).unwrap();
+        let mut overflow_reads = 0usize;
+        let decoded = reassemble_credential(SourceProvider::Epic, encoded, |_index| {
+            overflow_reads += 1;
+            Ok(Some("stale-tail-must-be-ignored".to_string()))
+        })
+        .unwrap();
+        assert_eq!(decoded, credential);
+        assert_eq!(overflow_reads, 0);
+    }
+
+    #[test]
+    fn legacy_chunked_credential_still_reassembles_across_overflow_entries() {
+        let credential = StoredSourceCredential::OAuth {
+            account_id: "epic-account".into(),
+            account_label: "Player".into(),
+            access_token: "eyJ".to_string() + &"a".repeat(4_000),
+            refresh_token: "r".repeat(300),
+            expires_at_ms: expiry_from_seconds(3_600),
+        };
+        let encoded = serde_json::to_string(&credential).unwrap();
+        let chunks = split_keyring_chunks(&encoded);
+        assert!(chunks.len() > 1);
+        let decoded = reassemble_credential(SourceProvider::Epic, chunks[0].clone(), |index| {
+            Ok(chunks.get(index).cloned())
+        })
+        .unwrap();
         assert_eq!(decoded, credential);
     }
 }
