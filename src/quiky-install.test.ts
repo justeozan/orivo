@@ -778,6 +778,25 @@ describe("Store page install affordance", () => {
       "aria2",
       "innoextract",
     ]);
+    // Windows runs setup.exe natively: neither Wine nor innoextract is required.
+    expect(
+      quikyMissingTools({
+        wine: null,
+        aria2: false,
+        innoextract: false,
+        wineRequired: false,
+        innoextractRequired: false,
+      }),
+    ).toEqual(["aria2"]);
+    expect(
+      quikyMissingTools({
+        wine: null,
+        aria2: true,
+        innoextract: false,
+        wineRequired: false,
+        innoextractRequired: false,
+      }),
+    ).toEqual([]);
   });
 
   it("formats unix-prefixed host log lines with local HH:MM:SS timestamps", () => {

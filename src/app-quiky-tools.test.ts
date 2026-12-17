@@ -158,4 +158,87 @@ describe("Settings › Plugins › Quiky tools", () => {
     expect(root.querySelector("#plugin-managed-panel")?.textContent).toContain("Working");
     expect(root.querySelector("#plugin-managed-panel")?.textContent).not.toContain("Missing tools");
   });
+
+  it("hides macOS-only tools on Windows and installs aria2 to reach Working", async () => {
+    tauri.invoke.mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command === "get_platform_features") return {};
+      if (command === "get_plugin_catalog" || command === "refresh_plugin_registry") {
+        return {
+          installed: [
+            {
+              id: "com.orivo.quiky",
+              name: "Quiky",
+              version: "0.2.1",
+              state: "ready",
+              message: "",
+              trusted: false,
+              extensions: ["installer"],
+              removable: true,
+              updateTo: null,
+              rollbackTo: null,
+            },
+          ],
+          available: [],
+        };
+      }
+      if (command === "get_quiky_status") {
+        return {
+          available: true,
+          searchable: true,
+          pluginName: "Quiky",
+          version: "0.2.1",
+          message: "",
+          titles: [],
+          active: [],
+          tools: {
+            wine: null,
+            aria2: false,
+            innoextract: false,
+            wineRequired: false,
+            innoextractRequired: false,
+          },
+        };
+      }
+      if (command === "install_quiky_tool") {
+        expect(args).toEqual({ tool: "aria2" });
+        return {
+          wine: null,
+          aria2: true,
+          innoextract: false,
+          wineRequired: false,
+          innoextractRequired: false,
+        };
+      }
+      if (command === "get_quiky_logs") return [];
+      return undefined;
+    });
+
+    document.body.replaceChildren();
+    root = document.createElement("div");
+    document.body.append(root);
+    detachShell = mountApp(root, { storePage: stubPage(), gameDetailPage: stubPage() });
+    window.location.hash = "#/settings/plugins";
+    await settle();
+
+    const quikyCard = root.querySelector<HTMLButtonElement>('[data-plugin-open="plugin:com.orivo.quiky"]');
+    expect(quikyCard).not.toBeNull();
+    quikyCard!.click();
+    await settle();
+
+    const panelText = root.querySelector("#plugin-managed-panel")?.textContent ?? "";
+    expect(panelText).not.toContain("innoextract");
+    expect(panelText).not.toContain("Wine / Whisky");
+    expect(panelText).toContain("aria2");
+    expect(panelText).toContain("Missing tools");
+
+    const installBtn = root.querySelector<HTMLButtonElement>('[data-plugin-install-tool="aria2"]');
+    expect(installBtn).not.toBeNull();
+    installBtn!.click();
+    await settle();
+
+    expect(tauri.invoke).toHaveBeenCalledWith("install_quiky_tool", { tool: "aria2" });
+    expect(root.querySelector('[data-plugin-install-tool="aria2"]')).toBeNull();
+    expect(root.querySelector("#plugin-managed-panel")?.textContent).toContain("Working");
+    expect(root.querySelector("#plugin-managed-panel")?.textContent).not.toContain("Missing tools");
+  });
 });

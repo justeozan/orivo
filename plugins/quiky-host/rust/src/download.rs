@@ -95,10 +95,19 @@ pub fn run_aria2(
     cancel: Option<&AtomicBool>,
 ) -> Result<bool, String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let mut child: Child = Command::new(aria2)
+    let mut command = Command::new(aria2);
+    command
         .args(aria2_args(source, &dir.to_string_lossy()))
+        .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::inherit())
+        .stderr(Stdio::inherit());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child: Child = command
         .spawn()
         .map_err(|e| format!("failed to spawn aria2: {e}"))?;
 
@@ -140,10 +149,19 @@ where
     use std::sync::mpsc;
 
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let mut child: Child = Command::new(aria2)
+    let mut command = Command::new(aria2);
+    command
         .args(aria2_args(source, &dir.to_string_lossy()))
+        .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child: Child = command
         .spawn()
         .map_err(|e| format!("failed to spawn aria2: {e}"))?;
     let stdout = child

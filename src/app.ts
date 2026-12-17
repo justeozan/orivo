@@ -3881,23 +3881,31 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
     }
     if (installerPlugin && supportsQuikyCache(platformFeatures)) {
       if (quikyTools) {
+        if (quikyTools.wineRequired !== false) {
+          facts.append(
+            pluginFact(
+              t("app.plugins.quikyToolWine"),
+              quikyTools.wine ?? t("app.plugins.quikyToolMissingWine"),
+              quikyTools.wine ? "ok" : "warn",
+            ),
+          );
+        }
         facts.append(
-          pluginFact(
-            t("app.plugins.quikyToolWine"),
-            quikyTools.wine ?? t("app.plugins.quikyToolMissingWine"),
-            quikyTools.wine ? "ok" : "warn",
-          ),
           pluginFact(
             t("app.plugins.quikyToolAria2"),
             quikyToolFactValue("aria2", quikyTools.aria2),
             quikyTools.aria2 ? "ok" : "warn",
           ),
-          pluginFact(
-            t("app.plugins.quikyToolInnoextract"),
-            quikyToolFactValue("innoextract", quikyTools.innoextract),
-            quikyTools.innoextract ? "ok" : "warn",
-          ),
         );
+        if (quikyTools.innoextractRequired !== false) {
+          facts.append(
+            pluginFact(
+              t("app.plugins.quikyToolInnoextract"),
+              quikyToolFactValue("innoextract", quikyTools.innoextract),
+              quikyTools.innoextract ? "ok" : "warn",
+            ),
+          );
+        }
       } else if (!quikyToolsChecking) {
         void refreshQuikyPluginStatus();
       }

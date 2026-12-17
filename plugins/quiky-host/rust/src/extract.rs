@@ -66,9 +66,15 @@ pub(crate) fn which(name: &str) -> Option<PathBuf> {
             return Some(path);
         }
     }
+    #[cfg(unix)]
     let mut directories = std::env::var_os("PATH")
         .map(|path| std::env::split_paths(&path).collect::<Vec<_>>())
         .unwrap_or_default();
+    #[cfg(not(unix))]
+    let directories = std::env::var_os("PATH")
+        .map(|path| std::env::split_paths(&path).collect::<Vec<_>>())
+        .unwrap_or_default();
+    #[cfg(unix)]
     for directory in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"] {
         let directory = PathBuf::from(directory);
         if !directories.contains(&directory) {
