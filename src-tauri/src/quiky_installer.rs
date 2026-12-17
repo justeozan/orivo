@@ -15,6 +15,7 @@
 use crate::plugin_manifest::HostCompatibility;
 use crate::plugin_registry::{InstallerPlugin, PluginRegistry, PluginState};
 use crate::plugin_runtime::PluginRuntime;
+#[cfg(not(target_os = "windows"))]
 use crate::wine_runner;
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
@@ -45,11 +46,28 @@ const MAX_CATALOG_BYTES: u64 = 512 * 1024;
 const MAX_CATALOG_TITLES: usize = 256;
 const MAX_DOWNLOAD_BYTES: u64 = 24 * 1024 * 1024 * 1024;
 const DOWNLOADS_DIRECTORY: &str = "quiky-downloads";
+const TOOLS_DIRECTORY: &str = "quiky-tools";
+#[cfg(not(target_os = "windows"))]
 const INSTALLER_PROFILE_ID: &str = "quiky-installer";
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(220);
+#[cfg(not(target_os = "windows"))]
 const PREFIX_BOOTSTRAP_TIMEOUT: Duration = Duration::from_secs(180);
 const INSTALLER_TIMEOUT: Duration = Duration::from_secs(1800);
 const MAX_SIZE_SCAN_ENTRIES: usize = 200_000;
+
+/// Official aria2 Windows release installed on demand when the user clicks
+/// Install in Settings › Plugins › Quiky on Windows.
+#[cfg(any(target_os = "windows", test))]
+const WINDOWS_ARIA2_VERSION: &str = "1.37.0";
+#[cfg(any(target_os = "windows", test))]
+const WINDOWS_ARIA2_URL: &str = "https://github.com/aria2/aria2/releases/download/release-1.37.0/aria2-1.37.0-win-64bit-build1.zip";
+#[cfg(any(target_os = "windows", test))]
+const WINDOWS_ARIA2_SHA256: &str =
+    "67d015301eef0b612191212d564c5bb0a14b5b9c4796b76454276a4d28d9b288";
+#[cfg(any(target_os = "windows", test))]
+const WINDOWS_ARIA2_ALLOWLIST: &[&str] = &["github.com", "*.githubusercontent.com"];
+#[cfg(target_os = "windows")]
+const WINDOWS_ARIA2_MAX_ZIP_BYTES: u64 = 16 * 1024 * 1024;
 
 // ---------------------------------------------------------------------------
 // Catalogue supplied by the plugin (untrusted data, validated on every read)
@@ -146,13 +164,39 @@ pub struct QuikyTitleView {
     pub install_path: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+/// Which non-aria2 host tools this platform requires:
+/// - macOS needs Wine/Whisky and `innoextract` to unpack Windows/FitGirl setups.
+/// - Windows runs `setup.exe` natively, so neither Wine nor `innoextract` is needed.
+/// - Linux needs Wine for `.exe` installers, not the macOS-only FitGirl `innoextract` pipeline.
+const fn tools_requirements_for_target(is_macos: bool, is_windows: bool) -> (bool, bool) {
+    (!is_windows, is_macos)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QuikyToolsView {
     /// Detected Wine runtime label (`Whisky`, `Wine-Staging`, or `Wine`), or none.
     pub wine: Option<String>,
     pub aria2: bool,
     pub innoextract: bool,
+    /// Whether Wine/Whisky is required on this host (`false` on Windows).
+    pub wine_required: bool,
+    /// Whether `innoextract` is required on this host (`true` on macOS only).
+    pub innoextract_required: bool,
+}
+
+impl Default for QuikyToolsView {
+    fn default() -> Self {
+        let (wine_required, innoextract_required) =
+            tools_requirements_for_target(cfg!(target_os = "macos"), cfg!(target_os = "windows"));
+        Self {
+            wine: None,
+            aria2: false,
+            innoextract: false,
+            wine_required,
+            innoextract_required,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -242,8 +286,10 @@ struct InstallJob {
 #[derive(Debug)]
 pub struct QuikyService {
     plugin_root: PathBuf,
+    #[cfg_attr(target_os = "windows", allow(dead_code))]
     wine_prefix_root: PathBuf,
     downloads_root: PathBuf,
+    tools_root: PathBuf,
     games_root: PathBuf,
     host_version: &'static str,
     jobs: Mutex<BTreeMap<String, Arc<InstallJob>>>,
@@ -251,8 +297,7 @@ pub struct QuikyService {
     /// slug and nothing else; `start_quiky_install` resolves it back through
     /// this map, so a page URL or a magnet never crosses the IPC boundary.
     dynamic_titles: Mutex<BTreeMap<String, ResolvedTitle>>,
-    /// Serialises Homebrew-backed host tool installs so two clicks never collide
-    /// on Homebrew's lock.
+    /// Serialises host tool installs so two clicks never collide.
     tool_install_in_progress: AtomicBool,
 }
 
@@ -264,16 +309,30 @@ impl QuikyService {
         games_root: PathBuf,
         host_version: &'static str,
     ) -> Self {
+        let tools_root = plugin_root
+            .parent()
+            .unwrap_or(&plugin_root)
+            .join(TOOLS_DIRECTORY);
         Self {
             plugin_root,
             wine_prefix_root,
             downloads_root: cache_root.join(DOWNLOADS_DIRECTORY),
+            tools_root,
             games_root,
             host_version,
             jobs: Mutex::new(BTreeMap::new()),
             dynamic_titles: Mutex::new(BTreeMap::new()),
             tool_install_in_progress: AtomicBool::new(false),
         }
+    }
+
+    fn managed_aria2_path(&self) -> PathBuf {
+        let binary = if cfg!(target_os = "windows") {
+            "aria2c.exe"
+        } else {
+            "aria2c"
+        };
+        self.tools_root.join("aria2").join(binary)
     }
 
     fn plugin(&self) -> Option<InstallerPlugin> {
@@ -311,13 +370,13 @@ impl QuikyService {
     fn has_cached_package(&self, title: &ResolvedTitle) -> bool {
         match title.kind {
             InstallerKind::Fitgirl => {
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "macos", target_os = "windows"))]
                 {
                     let dir = self.downloads_root.join(&title.slug).join("fitgirl");
                     quiky_host::fitgirl::find_repack_dir(&dir).is_some()
                         && !has_aria2_control_files(&dir)
                 }
-                #[cfg(not(target_os = "macos"))]
+                #[cfg(not(any(target_os = "macos", target_os = "windows")))]
                 {
                     false
                 }
@@ -717,7 +776,7 @@ pub async fn get_quiky_status(
 ) -> Result<QuikyStatusView, String> {
     let service = Arc::clone(&service);
     tauri::async_runtime::spawn_blocking(move || {
-        let tools = detect_tools(&app);
+        let tools = detect_tools(&app, &service);
         let Some(plugin) = service.plugin() else {
             return QuikyStatusView {
                 tools,
@@ -798,9 +857,9 @@ pub async fn get_quiky_status(
     .map_err(|_| "The installer plugin could not be read.".to_string())
 }
 
-/// The hub scraper only exists on macOS; `search_quiky` refuses elsewhere.
+/// The hub scraper exists on macOS and Windows; `search_quiky` refuses elsewhere.
 fn search_supported() -> bool {
-    cfg!(target_os = "macos")
+    cfg!(any(target_os = "macos", target_os = "windows"))
 }
 
 /// What the status announces: the UI must never offer a search the host
@@ -843,13 +902,13 @@ pub async fn search_quiky(
     .map_err(|_| "Le plugin installateur n'a pas pu être lu.".to_string())?
     .ok_or_else(|| "Ce plugin ne fournit pas de source consultable.".to_string())?;
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = (plugin, provider, service, query);
-        return Err("La recherche FitGirl est disponible sur macOS.".into());
+        return Err("La recherche FitGirl est disponible sur macOS et Windows.".into());
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
         tauri::async_runtime::spawn_blocking(move || {
             let allowlist = plugin.network_domains.clone();
@@ -1018,6 +1077,7 @@ impl QuikyInstallableTool {
         }
     }
 
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     fn formula(self) -> &'static str {
         match self {
             Self::Innoextract => "innoextract",
@@ -1032,6 +1092,13 @@ impl QuikyInstallableTool {
         }
     }
 
+    fn is_required_on_host(self) -> bool {
+        match self {
+            Self::Innoextract => cfg!(target_os = "macos"),
+            Self::Aria2 => true,
+        }
+    }
+
     fn is_present(self, tools: &QuikyToolsView) -> bool {
         match self {
             Self::Innoextract => tools.innoextract,
@@ -1040,11 +1107,13 @@ impl QuikyInstallableTool {
     }
 }
 
-struct ToolInstallGuard<'a>(&'a AtomicBool);
+struct ToolInstallGuard(Arc<QuikyService>);
 
-impl Drop for ToolInstallGuard<'_> {
+impl Drop for ToolInstallGuard {
     fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
+        self.0
+            .tool_install_in_progress
+            .store(false, Ordering::Release);
     }
 }
 
@@ -1064,24 +1133,60 @@ pub async fn install_quiky_tool(
     {
         return Err("A tool installation is already running.".into());
     }
-    tauri::async_runtime::spawn_blocking(move || {
-        let _guard = ToolInstallGuard(&service.tool_install_in_progress);
-        let current = detect_tools(&app);
-        if tool.is_present(&current) {
-            return Ok(current);
+    let _guard = ToolInstallGuard(Arc::clone(&service));
+
+    let current = {
+        let app = app.clone();
+        let service = Arc::clone(&service);
+        tauri::async_runtime::spawn_blocking(move || detect_tools(&app, &service))
+            .await
+            .map_err(|_| "The tool check did not finish.".to_string())?
+    };
+    if !tool.is_required_on_host() || tool.is_present(&current) {
+        return Ok(current);
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let app = app.clone();
+        let service = Arc::clone(&service);
+        tauri::async_runtime::spawn_blocking(move || {
+            install_tool_homebrew_blocking(Some(&app), &service, tool)
+        })
+        .await
+        .map_err(|_| "The tool installation did not finish.".to_string())??;
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        match tool {
+            QuikyInstallableTool::Aria2 => install_windows_aria2(&app, &service).await?,
+            QuikyInstallableTool::Innoextract => return Ok(current),
         }
-        install_tool_blocking(Some(&app), &service, tool)?;
-        let updated = detect_tools(&app);
-        if !tool.is_present(&updated) {
-            return Err(format!(
-                "Installation finished, but {} was still not found.",
-                tool.display_name()
-            ));
-        }
-        Ok(updated)
-    })
-    .await
-    .map_err(|_| "The tool installation did not finish.".to_string())?
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        return Err(format!(
+            "Automatic install is available on macOS and Windows. Install {} with your system package manager.",
+            tool.display_name()
+        ));
+    }
+
+    let updated = {
+        let app = app.clone();
+        let service = Arc::clone(&service);
+        tauri::async_runtime::spawn_blocking(move || detect_tools(&app, &service))
+            .await
+            .map_err(|_| "The tool verification did not finish.".to_string())?
+    };
+    if !tool.is_present(&updated) {
+        return Err(format!(
+            "Installation finished, but {} was still not found.",
+            tool.display_name()
+        ));
+    }
+    Ok(updated)
 }
 
 #[tauri::command]
@@ -1128,32 +1233,37 @@ pub async fn start_quiky_install(
     }
 
     // Fail fast before spending gigabytes of bandwidth if required host tools
-    // (Wine/Whisky, innoextract, and aria2 when not cached) are missing.
+    // (Wine/Whisky and innoextract on macOS, plus aria2 when not cached) are missing.
     let preflight_app = app.clone();
     let preflight_service = Arc::clone(&service);
     let preflight_title = title.clone();
     let preflight_error = tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(not(target_os = "windows"))]
         if detect_installer_wine(&preflight_app).is_none() {
             return Some(missing_wine_message(preflight_title.kind));
         }
+        #[cfg(target_os = "windows")]
+        let _ = &preflight_app;
+
         #[cfg(target_os = "macos")]
-        if preflight_title.kind == InstallerKind::Fitgirl {
-            if quiky_host::extract::find_innoextract().is_none() {
-                return Some(
-                    "innoextract is required to unpack FitGirl repacks. Install it with `brew install innoextract` and try again."
-                        .to_string(),
-                );
-            }
-            if !preflight_service.has_cached_package(&preflight_title)
-                && quiky_host::download::find_aria2(None).is_none()
-            {
-                return Some(
-                    "aria2c is required to download FitGirl repacks. Install it with `brew install aria2` and try again."
-                        .to_string(),
-                );
-            }
+        if preflight_title.kind == InstallerKind::Fitgirl
+            && quiky_host::extract::find_innoextract().is_none()
+        {
+            return Some(
+                "innoextract is required to unpack FitGirl repacks. Install it from Settings › Plugins › Quiky or with `brew install innoextract` and try again."
+                    .to_string(),
+            );
         }
-        #[cfg(not(target_os = "macos"))]
+
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        if preflight_title.kind == InstallerKind::Fitgirl
+            && !preflight_service.has_cached_package(&preflight_title)
+            && find_aria2_for_service(&preflight_service).is_none()
+        {
+            return Some(missing_aria2_message());
+        }
+
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         let _ = &preflight_service;
         None
     })
@@ -1510,7 +1620,7 @@ async fn download_fitgirl_package(
     .map_err(|_| "The FitGirl download did not finish.".to_string())?
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 fn download_fitgirl_blocking(
     app: &AppHandle,
     service: &Arc<QuikyService>,
@@ -1601,8 +1711,7 @@ fn download_fitgirl_blocking(
         return Err("This torrent is outside the plugin's declared domains.".into());
     }
 
-    let aria2 = quiky_host::download::find_aria2(None)
-        .ok_or_else(|| "aria2c is required for a magnet. Install it with `brew install aria2`.".to_string())?;
+    let aria2 = find_aria2_for_service(service).ok_or_else(missing_aria2_message)?;
     publish(
         app,
         service,
@@ -1659,14 +1768,14 @@ fn download_fitgirl_blocking(
     Ok(repack)
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn download_fitgirl_blocking(
     _app: &AppHandle,
     _service: &Arc<QuikyService>,
     _title: &ResolvedTitle,
     _cancelled: &Arc<AtomicBool>,
 ) -> Result<PathBuf, String> {
-    Err("FitGirl installs are available on macOS.".into())
+    Err("FitGirl installs are available on macOS and Windows.".into())
 }
 
 /// The whole network surface, in one place: the allowlist is re-checked on
@@ -1800,102 +1909,377 @@ fn extract_package(
             cancelled,
         );
     }
+    #[cfg(target_os = "windows")]
+    {
+        return extract_native_windows_installer(
+            app,
+            service,
+            title,
+            package,
+            None,
+            store_game_id,
+            cancelled,
+        );
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        publish(
+            app,
+            service,
+            &title.slug,
+            "extracting",
+            0,
+            "Preparing the Windows runtime…".into(),
+            None,
+        );
+
+        let wine = detect_installer_wine(app).ok_or_else(|| missing_wine_message(title.kind))?;
+        // A prefix that already records this game makes the installer run its
+        // "remove the previous version" path, which fails and raises a modal the
+        // user has to click. Every install therefore starts from a virgin prefix,
+        // one per title, so the installer only ever sees a clean machine.
+        let profile_id = format!("{INSTALLER_PROFILE_ID}-{}", title.slug);
+        let stale = service.wine_prefix_root.join(&profile_id);
+        if stale.exists() {
+            stop_wineserver(&wine, &stale);
+            let _ = fs::remove_dir_all(&stale);
+        }
+        let prefix =
+            wine_runner::ensure_managed_profile_prefix(&service.wine_prefix_root, &profile_id)
+                .map_err(|_| "The Windows runtime could not be prepared.".to_string())?;
+        bootstrap_prefix(&wine, &prefix, cancelled)?;
+
+        let destination = service.destination(&title.folder_name);
+        // Leftover files from a failed attempt would let the installer skip work
+        // and report success over a half-written game.
+        let _ = fs::remove_dir_all(&destination);
+        fs::create_dir_all(&destination)
+            .map_err(|_| "The games folder could not be created.".to_string())?;
+        let marker = destination.join(INSTALLING_MARKER);
+        let _ = fs::write(&marker, b"");
+        let windows_destination = windows_path(&destination)
+            .ok_or_else(|| "The games folder is outside the Windows view.".to_string())?;
+
+        // Headless first: with no graphics driver the installer cannot draw
+        // anything at all. The Mac driver is only used as a fallback for
+        // installers that refuse to run without a display, and even then the
+        // silent switches below mean no window is created.
+        let mut last_error = String::new();
+        for attempt in 0..2 {
+            if cancelled.load(Ordering::Acquire) {
+                stop_wineserver(&wine, &prefix);
+                let _ = fs::remove_dir_all(&destination);
+                return Err("Installation cancelled.".into());
+            }
+            // A wineserver left over from an earlier attempt owns the prefix and
+            // makes the next `wine` invocation block instead of running.
+            stop_wineserver(&wine, &prefix);
+            if attempt == 0 {
+                set_graphics_driver(&wine, &prefix, false);
+            }
+            match run_installer(
+                app,
+                service,
+                title,
+                &wine,
+                &prefix,
+                package,
+                &windows_destination,
+                &destination,
+                cancelled,
+            ) {
+                Ok(()) => {
+                    let _ = fs::remove_file(&marker);
+                    if directory_has_content(&destination) {
+                        stop_wineserver(&wine, &prefix);
+                        // An installed game that is not in the library would leave
+                        // the user with files and no way to launch them.
+                        if let Some(executable) = primary_executable(&destination) {
+                            let _ = crate::register_installed_game(
+                                app,
+                                executable,
+                                store_game_id,
+                                Some(&title.title),
+                            );
+                        }
+                        return Ok(destination);
+                    }
+                    let _ = fs::write(&marker, b"");
+                    last_error = "The installer produced no files.".into();
+                }
+                Err(error) => {
+                    if cancelled.load(Ordering::Acquire) {
+                        stop_wineserver(&wine, &prefix);
+                        let _ = fs::remove_dir_all(&destination);
+                        return Err("Installation cancelled.".into());
+                    }
+                    last_error = error;
+                }
+            }
+        }
+        stop_wineserver(&wine, &prefix);
+        let _ = fs::remove_dir_all(&destination);
+        Err(last_error)
+    }
+}
+
+/// Silent switches passed to a native Windows installer (`setup.exe`).
+#[cfg(any(target_os = "windows", test))]
+fn native_windows_installer_args(kind: InstallerKind, destination: &Path) -> Vec<String> {
+    let target = destination.display();
+    match kind {
+        InstallerKind::Inno => vec![
+            "/VERYSILENT".into(),
+            "/SUPPRESSMSGBOXES".into(),
+            "/NORESTART".into(),
+            "/SP-".into(),
+            format!("/DIR={target}"),
+        ],
+        InstallerKind::Nsis => vec!["/S".into(), format!("/D={target}")],
+        InstallerKind::Fitgirl => vec![
+            "/VERYSILENT".into(),
+            "/SUPPRESSMSGBOXES".into(),
+            "/NORESTART".into(),
+            "/NOCANCEL".into(),
+            "/SP-".into(),
+            format!("/DIR={target}"),
+        ],
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn extract_native_windows_installer(
+    app: &AppHandle,
+    service: &Arc<QuikyService>,
+    title: &ResolvedTitle,
+    setup: &Path,
+    repack_dir: Option<&Path>,
+    store_game_id: Option<&str>,
+    cancelled: &Arc<AtomicBool>,
+) -> Result<PathBuf, String> {
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use std::os::windows::process::CommandExt;
+    use windows_sys::Win32::{
+        Foundation::{ERROR_CANCELLED, ERROR_ELEVATION_REQUIRED, STILL_ACTIVE},
+        System::Threading::{
+            GetExitCodeProcess, TerminateProcess, WaitForSingleObject,
+        },
+        UI::Shell::{
+            SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW,
+        },
+    };
+
+    enum WindowsInstallerChild {
+        Direct(std::process::Child),
+        Elevated(OwnedHandle),
+    }
+
+    impl WindowsInstallerChild {
+        fn try_wait(&mut self) -> Result<Option<bool>, String> {
+            match self {
+                Self::Direct(child) => match child.try_wait() {
+                    Ok(Some(status)) => Ok(Some(status.success())),
+                    Ok(None) => Ok(None),
+                    Err(_) => Err("The installer stopped unexpectedly.".into()),
+                },
+                Self::Elevated(handle) => {
+                    const WAIT_OBJECT_0: u32 = 0;
+                    // SAFETY: `handle` is owned for the lifetime of `self`.
+                    let state = unsafe { WaitForSingleObject(handle.as_raw_handle(), 0) };
+                    if state != WAIT_OBJECT_0 {
+                        return Ok(None);
+                    }
+                    let mut exit_code: u32 = 0;
+                    // SAFETY: `handle` is valid and `exit_code` is a live local.
+                    let queried =
+                        unsafe { GetExitCodeProcess(handle.as_raw_handle(), &mut exit_code) };
+                    if queried == 0 || exit_code == STILL_ACTIVE as u32 {
+                        return Ok(Some(false));
+                    }
+                    Ok(Some(exit_code == 0))
+                }
+            }
+        }
+
+        fn kill(&mut self) {
+            match self {
+                Self::Direct(child) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+                Self::Elevated(handle) => {
+                    // SAFETY: best-effort termination of the child handle owned by `self`.
+                    unsafe {
+                        TerminateProcess(handle.as_raw_handle(), 1);
+                    }
+                }
+            }
+        }
+    }
+
+    fn quote_windows_arg(arg: &str) -> String {
+        // NSIS requires `/D=...` to stay unquoted at the end of the command line.
+        if arg.starts_with("/D=") || !arg.contains([' ', '\t', '"']) {
+            return arg.to_string();
+        }
+        format!("\"{}\"", arg.replace('"', "\\\""))
+    }
+
+    fn spawn_elevated_installer(
+        setup: &Path,
+        args: &[String],
+        work_dir: Option<&Path>,
+    ) -> Result<OwnedHandle, String> {
+        const SW_HIDE: i32 = 0;
+        let verb: Vec<u16> = "runas\0".encode_utf16().collect();
+        let file: Vec<u16> = setup.as_os_str().encode_wide().chain(Some(0)).collect();
+        let joined = args
+            .iter()
+            .map(|arg| quote_windows_arg(arg))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let params: Vec<u16> = joined.encode_utf16().chain(Some(0)).collect();
+        let dir_wide: Option<Vec<u16>> =
+            work_dir.map(|dir| dir.as_os_str().encode_wide().chain(Some(0)).collect());
+
+        // SAFETY: zeroed POD struct populated before calling `ShellExecuteExW`.
+        let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
+        info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+        info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC;
+        info.lpVerb = verb.as_ptr();
+        info.lpFile = file.as_ptr();
+        info.lpParameters = params.as_ptr();
+        info.lpDirectory = dir_wide.as_ref().map_or(std::ptr::null(), |d| d.as_ptr());
+        info.nShow = SW_HIDE;
+
+        // SAFETY: all wide buffers outlive the call.
+        if unsafe { ShellExecuteExW(&mut info) } == 0 {
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() == Some(ERROR_CANCELLED as i32) {
+                return Err("Administrator permission was declined.".into());
+            }
+            return Err(format!("The installer could not be started: {error}"));
+        }
+        if info.hProcess.is_null() {
+            return Err("The installer started, but its process could not be tracked.".into());
+        }
+        // SAFETY: `ShellExecuteExW` returned a fresh owned process handle.
+        Ok(unsafe { OwnedHandle::from_raw_handle(info.hProcess) })
+    }
+
     publish(
         app,
         service,
         &title.slug,
         "extracting",
         0,
-        "Preparing the Windows runtime…".into(),
+        "Starting the installer…".into(),
         None,
     );
 
-    let wine = detect_installer_wine(app).ok_or_else(|| missing_wine_message(title.kind))?;
-    // A prefix that already records this game makes the installer run its
-    // "remove the previous version" path, which fails and raises a modal the
-    // user has to click. Every install therefore starts from a virgin prefix,
-    // one per title, so the installer only ever sees a clean machine.
-    let profile_id = format!("{INSTALLER_PROFILE_ID}-{}", title.slug);
-    let stale = service.wine_prefix_root.join(&profile_id);
-    if stale.exists() {
-        stop_wineserver(&wine, &stale);
-        let _ = fs::remove_dir_all(&stale);
-    }
-    let prefix = wine_runner::ensure_managed_profile_prefix(&service.wine_prefix_root, &profile_id)
-        .map_err(|_| "The Windows runtime could not be prepared.".to_string())?;
-    bootstrap_prefix(&wine, &prefix, cancelled)?;
-
     let destination = service.destination(&title.folder_name);
-    // Leftover files from a failed attempt would let the installer skip work
-    // and report success over a half-written game.
     let _ = fs::remove_dir_all(&destination);
     fs::create_dir_all(&destination)
         .map_err(|_| "The games folder could not be created.".to_string())?;
     let marker = destination.join(INSTALLING_MARKER);
     let _ = fs::write(&marker, b"");
-    let windows_destination = windows_path(&destination)
-        .ok_or_else(|| "The games folder is outside the Windows view.".to_string())?;
 
-    // Headless first: with no graphics driver the installer cannot draw
-    // anything at all. The Mac driver is only used as a fallback for
-    // installers that refuse to run without a display, and even then the
-    // silent switches below mean no window is created.
-    let mut last_error = String::new();
-    for attempt in 0..2 {
+    let args = native_windows_installer_args(title.kind, &destination);
+    let work_dir = repack_dir.or_else(|| setup.parent());
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let mut command = Command::new(setup);
+    command
+        .args(&args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        // Avoid triggering Windows' heuristic UAC prompt for `setup.exe` when
+        // installing into a user-writable folder.
+        .env("__COMPAT_LAYER", "RunAsInvoker")
+        .creation_flags(CREATE_NO_WINDOW);
+    if let Some(dir) = work_dir {
+        command.current_dir(dir);
+    }
+
+    let mut child = match command.spawn() {
+        Ok(child) => WindowsInstallerChild::Direct(child),
+        Err(error) if error.raw_os_error() == Some(ERROR_ELEVATION_REQUIRED as i32) => {
+            match spawn_elevated_installer(setup, &args, work_dir) {
+                Ok(handle) => WindowsInstallerChild::Elevated(handle),
+                Err(elevate_error) => {
+                    let _ = fs::remove_dir_all(&destination);
+                    return Err(elevate_error);
+                }
+            }
+        }
+        Err(error) => {
+            let _ = fs::remove_dir_all(&destination);
+            return Err(format!("The installer could not be started: {error}"));
+        }
+    };
+
+    let expected = if title.installed_bytes > 0 {
+        title.installed_bytes
+    } else if title.download_bytes > 0 {
+        title.download_bytes.saturating_mul(3)
+    } else if let Some(repack) = repack_dir {
+        directory_bytes(repack).saturating_mul(2)
+    } else {
+        0
+    };
+    let deadline = Instant::now() + INSTALLER_TIMEOUT;
+    loop {
         if cancelled.load(Ordering::Acquire) {
-            stop_wineserver(&wine, &prefix);
+            child.kill();
             let _ = fs::remove_dir_all(&destination);
             return Err("Installation cancelled.".into());
         }
-        // A wineserver left over from an earlier attempt owns the prefix and
-        // makes the next `wine` invocation block instead of running.
-        stop_wineserver(&wine, &prefix);
-        if attempt == 0 {
-            set_graphics_driver(&wine, &prefix, false);
-        }
-        match run_installer(
-            app,
-            service,
-            title,
-            &wine,
-            &prefix,
-            package,
-            &windows_destination,
-            &destination,
-            cancelled,
-        ) {
-            Ok(()) => {
-                let _ = fs::remove_file(&marker);
-                if directory_has_content(&destination) {
-                    stop_wineserver(&wine, &prefix);
-                    // An installed game that is not in the library would leave
-                    // the user with files and no way to launch them.
-                    if let Some(executable) = primary_executable(&destination) {
-                        let _ = crate::register_installed_game(
-                            app,
-                            executable,
-                            store_game_id,
-                            Some(&title.title),
-                        );
-                    }
-                    return Ok(destination);
-                }
-                let _ = fs::write(&marker, b"");
-                last_error = "The installer produced no files.".into();
+        match child.try_wait() {
+            Ok(Some(true)) => break,
+            Ok(Some(false)) => {
+                let _ = fs::remove_dir_all(&destination);
+                return Err("The installer could not unpack this package.".into());
             }
             Err(error) => {
-                if cancelled.load(Ordering::Acquire) {
-                    stop_wineserver(&wine, &prefix);
-                    let _ = fs::remove_dir_all(&destination);
-                    return Err("Installation cancelled.".into());
-                }
-                last_error = error;
+                let _ = fs::remove_dir_all(&destination);
+                return Err(error);
             }
+            Ok(None) => {}
         }
+        if Instant::now() >= deadline {
+            child.kill();
+            let _ = fs::remove_dir_all(&destination);
+            return Err("The installer took too long and was stopped.".into());
+        }
+        let written = directory_bytes(&destination);
+        publish(
+            app,
+            service,
+            &title.slug,
+            "extracting",
+            percentage(written, expected).min(97),
+            format!("Extracting {}", human_bytes(written)),
+            None,
+        );
+        thread::sleep(PROGRESS_INTERVAL);
     }
-    stop_wineserver(&wine, &prefix);
-    let _ = fs::remove_dir_all(&destination);
-    Err(last_error)
+
+    let _ = fs::remove_file(&marker);
+    if !directory_has_content(&destination) {
+        let _ = fs::remove_dir_all(&destination);
+        return Err("The installer produced no files.".into());
+    }
+    if let Some(executable) = primary_executable(&destination) {
+        let _ = crate::register_installed_game(
+            app,
+            executable,
+            store_game_id,
+            Some(&title.title),
+        );
+    }
+    Ok(destination)
 }
 
 #[cfg(target_os = "macos")]
@@ -2017,7 +2401,29 @@ fn extract_fitgirl_package(
     Ok(destination)
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "windows")]
+fn extract_fitgirl_package(
+    app: &AppHandle,
+    service: &Arc<QuikyService>,
+    title: &ResolvedTitle,
+    repack: &Path,
+    store_game_id: Option<&str>,
+    cancelled: &Arc<AtomicBool>,
+) -> Result<PathBuf, String> {
+    let setup = quiky_host::extract::find_setup_exe(repack)
+        .ok_or_else(|| "No setup.exe was found in this FitGirl repack.".to_string())?;
+    extract_native_windows_installer(
+        app,
+        service,
+        title,
+        &setup,
+        Some(repack),
+        store_game_id,
+        cancelled,
+    )
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn extract_fitgirl_package(
     _app: &AppHandle,
     _service: &Arc<QuikyService>,
@@ -2026,11 +2432,12 @@ fn extract_fitgirl_package(
     _store_game_id: Option<&str>,
     _cancelled: &Arc<AtomicBool>,
 ) -> Result<PathBuf, String> {
-    Err("FitGirl installs are available on macOS.".into())
+    Err("FitGirl installs are available on macOS and Windows.".into())
 }
 
 /// `wineboot -u` creates the private prefix. Mono and Gecko are disabled so
 /// Wine never raises its own download dialog on a user's screen.
+#[cfg(not(target_os = "windows"))]
 fn bootstrap_prefix(wine: &Path, prefix: &Path, cancelled: &AtomicBool) -> Result<(), String> {
     if prefix.join("user.reg").is_file() && prefix.join("drive_c").is_dir() {
         return Ok(());
@@ -2045,6 +2452,7 @@ fn bootstrap_prefix(wine: &Path, prefix: &Path, cancelled: &AtomicBool) -> Resul
     Ok(())
 }
 
+#[cfg(not(target_os = "windows"))]
 fn missing_wine_message(kind: InstallerKind) -> String {
     match kind {
         InstallerKind::Fitgirl => {
@@ -2058,6 +2466,18 @@ fn missing_wine_message(kind: InstallerKind) -> String {
     }
 }
 
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn missing_aria2_message() -> String {
+    if cfg!(target_os = "macos") {
+        "aria2c is required to download FitGirl repacks. Install it from Settings › Plugins › Quiky or with `brew install aria2` and try again."
+            .to_string()
+    } else {
+        "aria2c is required to download FitGirl repacks. Install it from Settings › Plugins › Quiky and try again."
+            .to_string()
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
 fn is_executable_file(path: &Path) -> Option<PathBuf> {
     let canonical = fs::canonicalize(path).ok()?;
     let metadata = canonical.metadata().ok()?;
@@ -2076,6 +2496,7 @@ fn is_executable_file(path: &Path) -> Option<PathBuf> {
 
 /// Pick the best available Wine binary for unpacking: an enabled Wine/Whisky
 /// profile already configured in Orivo first, then Wine-Staging, then Whisky.
+#[cfg(not(target_os = "windows"))]
 fn select_installer_wine(
     configured: &[PathBuf],
     wine_staging: Option<PathBuf>,
@@ -2092,6 +2513,7 @@ fn select_installer_wine(
     whisky.and_then(|path| is_executable_file(&path))
 }
 
+#[cfg(not(target_os = "windows"))]
 fn detect_installer_wine(app: &AppHandle) -> Option<PathBuf> {
     let configured = crate::configured_wine_binaries(app);
     if let Some(usable) = select_installer_wine(&configured, None, None) {
@@ -2106,6 +2528,7 @@ fn detect_installer_wine(app: &AppHandle) -> Option<PathBuf> {
     select_installer_wine(&[], None, whisky)
 }
 
+#[cfg(not(target_os = "windows"))]
 fn wine_runtime_label(path: &Path) -> &'static str {
     let lowered = path.to_string_lossy().to_ascii_lowercase();
     if lowered.contains("whisky") {
@@ -2117,28 +2540,132 @@ fn wine_runtime_label(path: &Path) -> &'static str {
     }
 }
 
-fn detect_tools(app: &AppHandle) -> QuikyToolsView {
+/// Resolve `aria2c` in priority order: explicit override (`QUIKY_ARIA2`),
+/// Orivo's managed tools directory, then platform fallbacks.
+fn find_aria2_in(
+    explicit: Option<&Path>,
+    managed: &Path,
+    fallbacks: &[PathBuf],
+) -> Option<PathBuf> {
+    if let Some(path) = explicit
+        && path.is_file()
+    {
+        return Some(path.to_path_buf());
+    }
+    if managed.is_file() {
+        return Some(managed.to_path_buf());
+    }
+    fallbacks.iter().find(|path| path.is_file()).cloned()
+}
+
+#[cfg(target_os = "windows")]
+fn windows_aria2_fallback_candidates() -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
+        candidates.push(
+            PathBuf::from(local_app_data)
+                .join("Microsoft")
+                .join("WinGet")
+                .join("Links")
+                .join("aria2c.exe"),
+        );
+    }
+    if let Some(profile) = std::env::var_os("USERPROFILE") {
+        candidates.push(
+            PathBuf::from(profile)
+                .join("scoop")
+                .join("shims")
+                .join("aria2c.exe"),
+        );
+    }
+    if let Some(program_data) = std::env::var_os("ProgramData") {
+        candidates.push(
+            PathBuf::from(program_data)
+                .join("chocolatey")
+                .join("bin")
+                .join("aria2c.exe"),
+        );
+    }
+    if let Some(program_files) = std::env::var_os("ProgramFiles") {
+        candidates.push(
+            PathBuf::from(program_files)
+                .join("aria2")
+                .join("aria2c.exe"),
+        );
+    }
+    if let Some(program_files_x86) = std::env::var_os("ProgramFiles(x86)") {
+        candidates.push(
+            PathBuf::from(program_files_x86)
+                .join("aria2")
+                .join("aria2c.exe"),
+        );
+    }
+    for fixed in [
+        r"C:\Program Files\aria2\aria2c.exe",
+        r"C:\ProgramData\chocolatey\bin\aria2c.exe",
+        r"C:\Tools\aria2c.exe",
+    ] {
+        let path = PathBuf::from(fixed);
+        if !candidates.contains(&path) {
+            candidates.push(path);
+        }
+    }
+    candidates
+}
+
+fn find_aria2_for_service(service: &QuikyService) -> Option<PathBuf> {
+    let explicit = std::env::var_os("QUIKY_ARIA2").map(PathBuf::from);
+    let managed = service.managed_aria2_path();
+    let mut fallbacks = Vec::new();
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    if let Some(found) = quiky_host::download::find_aria2(None) {
+        fallbacks.push(found);
+    }
+    #[cfg(target_os = "windows")]
+    fallbacks.extend(windows_aria2_fallback_candidates());
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    if let Some(path) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path) {
+            fallbacks.push(dir.join("aria2c"));
+        }
+    }
+    find_aria2_in(explicit.as_deref(), &managed, &fallbacks)
+}
+
+fn detect_tools(app: &AppHandle, service: &QuikyService) -> QuikyToolsView {
+    let (wine_required, innoextract_required) =
+        tools_requirements_for_target(cfg!(target_os = "macos"), cfg!(target_os = "windows"));
+    let aria2 = find_aria2_for_service(service).is_some();
     #[cfg(target_os = "macos")]
-    let (aria2, innoextract) = (
-        quiky_host::download::find_aria2(None).is_some(),
-        quiky_host::extract::find_innoextract().is_some(),
-    );
+    let innoextract = quiky_host::extract::find_innoextract().is_some();
     #[cfg(not(target_os = "macos"))]
-    let (aria2, innoextract) = (false, false);
+    let innoextract = false;
+
+    #[cfg(not(target_os = "windows"))]
+    let wine = detect_installer_wine(app).map(|path| wine_runtime_label(&path).to_string());
+    #[cfg(target_os = "windows")]
+    let wine = {
+        let _ = app;
+        None
+    };
 
     QuikyToolsView {
-        wine: detect_installer_wine(app).map(|path| wine_runtime_label(&path).to_string()),
+        wine,
         aria2,
         innoextract,
+        wine_required,
+        innoextract_required,
     }
 }
 
+#[cfg(any(target_os = "macos", all(test, not(target_os = "windows"))))]
 fn find_homebrew_in<P: AsRef<Path>>(candidates: &[P]) -> Option<PathBuf> {
     candidates
         .iter()
         .find_map(|candidate| is_executable_file(candidate.as_ref()))
 }
 
+#[cfg(target_os = "macos")]
 fn find_homebrew() -> Option<PathBuf> {
     let mut candidates = vec![
         PathBuf::from("/opt/homebrew/bin/brew"),
@@ -2155,6 +2682,7 @@ fn find_homebrew() -> Option<PathBuf> {
     find_homebrew_in(&candidates)
 }
 
+#[cfg(target_os = "macos")]
 fn homebrew_path(brew: &Path) -> String {
     let mut dirs = Vec::new();
     if let Some(parent) = brew.parent() {
@@ -2178,6 +2706,7 @@ fn homebrew_path(brew: &Path) -> String {
         .unwrap_or_else(|_| "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin".into())
 }
 
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
 fn last_meaningful_output(stderr: &[u8], stdout: &[u8]) -> Option<String> {
     for stream in [stderr, stdout] {
         let text = String::from_utf8_lossy(stream);
@@ -2194,17 +2723,12 @@ fn last_meaningful_output(stderr: &[u8], stdout: &[u8]) -> Option<String> {
     None
 }
 
-fn install_tool_blocking(
+#[cfg(target_os = "macos")]
+fn install_tool_homebrew_blocking(
     app: Option<&AppHandle>,
     service: &QuikyService,
     tool: QuikyInstallableTool,
 ) -> Result<(), String> {
-    if !cfg!(target_os = "macos") {
-        return Err(format!(
-            "Automatic install is available on macOS with Homebrew. Install {} with your system package manager.",
-            tool.display_name()
-        ));
-    }
     let Some(brew) = find_homebrew() else {
         return Err(format!(
             "Homebrew is required to install {} automatically (https://brew.sh).",
@@ -2240,11 +2764,229 @@ fn install_tool_blocking(
     Err(format!("Could not install {}: {detail}", tool.display_name()))
 }
 
+/// Recursively locate a regular file matching `filename` (case-insensitively)
+/// up to `max_depth` subdirectories deep, skipping symlinks.
+#[cfg(any(target_os = "windows", test))]
+fn find_file_named(root: &Path, filename: &str, max_depth: usize) -> Option<PathBuf> {
+    let mut stack = vec![(root.to_path_buf(), 0_usize)];
+    while let Some((dir, depth)) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if kind.is_symlink() {
+                continue;
+            }
+            let path = entry.path();
+            if kind.is_file()
+                && entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|name| name.eq_ignore_ascii_case(filename))
+            {
+                return Some(path);
+            }
+            if kind.is_dir() && depth < max_depth {
+                stack.push((path, depth + 1));
+            }
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "windows")]
+fn extract_windows_zip(archive: &Path, destination: &Path) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    fs::create_dir_all(destination)
+        .map_err(|error| format!("Could not create aria2 extraction folder: {error}"))?;
+
+    let system_root = std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    let tar = system_root.join("System32").join("tar.exe");
+    if tar.is_file() {
+        let output = Command::new(&tar)
+            .arg("-xf")
+            .arg(archive)
+            .arg("-C")
+            .arg(destination)
+            .stdin(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+        if let Ok(output) = output
+            && output.status.success()
+        {
+            return Ok(());
+        }
+    }
+
+    // Fallback for older Windows builds without bsdtar: pass paths via env vars
+    // so arbitrary characters in user profile paths never need shell quoting.
+    let output = Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "Expand-Archive -LiteralPath $env:QUIKY_ARCHIVE -DestinationPath $env:QUIKY_DEST -Force",
+        ])
+        .env("QUIKY_ARCHIVE", archive)
+        .env("QUIKY_DEST", destination)
+        .stdin(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|error| format!("Could not extract aria2 archive: {error}"))?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let detail = last_meaningful_output(&output.stderr, &output.stdout)
+        .unwrap_or_else(|| format!("archive extraction exited with {}", output.status));
+    Err(format!("Could not extract aria2 archive: {detail}"))
+}
+
+#[cfg(target_os = "windows")]
+async fn install_windows_aria2(app: &AppHandle, service: &Arc<QuikyService>) -> Result<(), String> {
+    append_log_entry(
+        Some(app),
+        service,
+        &format!("[tool] downloading aria2 {WINDOWS_ARIA2_VERSION} for Windows"),
+    );
+
+    let stage = service.tools_root.join("aria2-stage");
+    let _ = fs::remove_dir_all(&stage);
+    fs::create_dir_all(&stage)
+        .map_err(|error| format!("Could not prepare tools folder: {error}"))?;
+    let archive = stage.join("aria2.zip");
+
+    let allowlist: Vec<String> = WINDOWS_ARIA2_ALLOWLIST
+        .iter()
+        .map(|domain| (*domain).to_string())
+        .collect();
+    let redirect_allowlist = allowlist.clone();
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(20))
+        .timeout(Duration::from_secs(120))
+        .user_agent(format!("orivo/{}", service.host_version))
+        .redirect(reqwest::redirect::Policy::custom(move |attempt| {
+            if attempt.previous().len() >= 6 {
+                return attempt.stop();
+            }
+            let allowed = attempt.url().scheme() == "https"
+                && attempt
+                    .url()
+                    .host_str()
+                    .is_some_and(|host| host_allowed(host, &redirect_allowlist));
+            if allowed {
+                attempt.follow()
+            } else {
+                attempt.stop()
+            }
+        }))
+        .build()
+        .map_err(|error| format!("Could not start aria2 download client: {error}"))?;
+
+    let response = client
+        .get(WINDOWS_ARIA2_URL)
+        .send()
+        .await
+        .map_err(|error| format!("Could not download aria2: {error}"))?;
+    if !response.status().is_success() {
+        let _ = fs::remove_dir_all(&stage);
+        return Err(format!(
+            "Could not download aria2 (HTTP {}).",
+            response.status().as_u16()
+        ));
+    }
+
+    let mut file = fs::File::create(&archive)
+        .map_err(|error| format!("Could not store aria2 archive: {error}"))?;
+    let mut digest = Sha256::new();
+    let mut written = 0_u64;
+    let mut stream = response.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = match chunk {
+            Ok(chunk) => chunk,
+            Err(error) => {
+                drop(file);
+                let _ = fs::remove_dir_all(&stage);
+                return Err(format!("The aria2 download was interrupted: {error}"));
+            }
+        };
+        written = written.saturating_add(chunk.len() as u64);
+        if written > WINDOWS_ARIA2_MAX_ZIP_BYTES {
+            drop(file);
+            let _ = fs::remove_dir_all(&stage);
+            return Err("The aria2 archive is larger than expected.".into());
+        }
+        digest.update(&chunk);
+        if let Err(error) = file.write_all(&chunk) {
+            drop(file);
+            let _ = fs::remove_dir_all(&stage);
+            return Err(format!("Could not write aria2 archive: {error}"));
+        }
+    }
+    if let Err(error) = file.flush().and_then(|()| file.sync_all()) {
+        drop(file);
+        let _ = fs::remove_dir_all(&stage);
+        return Err(format!("Could not finish writing aria2 archive: {error}"));
+    }
+    drop(file);
+
+    let actual_digest = format!("{:x}", digest.finalize());
+    if actual_digest != WINDOWS_ARIA2_SHA256 {
+        let _ = fs::remove_dir_all(&stage);
+        append_log_entry(
+            Some(app),
+            service,
+            "[tool] failed to install aria2: SHA-256 mismatch",
+        );
+        return Err("The downloaded aria2 archive failed its integrity check.".into());
+    }
+
+    let target = service.managed_aria2_path();
+    let app_clone = app.clone();
+    let service_clone = Arc::clone(service);
+    let stage_clone = stage.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let extracted = stage_clone.join("extracted");
+        extract_windows_zip(&archive, &extracted)?;
+        let binary = find_file_named(&extracted, "aria2c.exe", 3)
+            .ok_or_else(|| "aria2c.exe was not found inside the downloaded archive.".to_string())?;
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|error| format!("Could not create aria2 directory: {error}"))?;
+        }
+        let _ = fs::remove_file(&target);
+        if fs::rename(&binary, &target).is_err() {
+            fs::copy(&binary, &target)
+                .map_err(|error| format!("Could not install aria2c.exe: {error}"))?;
+        }
+        let _ = fs::remove_dir_all(&stage_clone);
+        append_log_entry(
+            Some(&app_clone),
+            &service_clone,
+            &format!("[tool] installed aria2 at {}", target.display()),
+        );
+        Ok::<(), String>(())
+    })
+    .await
+    .map_err(|_| "The aria2 installation did not finish.".to_string())?;
+
+    if result.is_err() {
+        let _ = fs::remove_dir_all(&stage);
+    }
+    result
+}
+
 /// aria2 writes a `<target>.aria2` control file beside any incomplete transfer
 /// and removes it once every piece is on disk. Checking the download directory
 /// (and one subdirectory level) distinguishes a finished repack from an
 /// interrupted transfer.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 fn has_aria2_control_files(directory: &Path) -> bool {
     let Ok(entries) = fs::read_dir(directory) else {
         return false;
@@ -2281,6 +3023,7 @@ fn has_aria2_control_files(directory: &Path) -> bool {
 
 /// Locate the sibling `wineserver` for either a classic `bin/wine` layout or
 /// a Wine 10+/11 WoW64 layout (e.g. Whisky's `lib/wine/x86_64-unix/wine`).
+#[cfg(not(target_os = "windows"))]
 fn find_wineserver(wine: &Path) -> Option<PathBuf> {
     let parent = wine.parent()?;
     let sibling = parent.join("wineserver");
@@ -2303,6 +3046,7 @@ fn find_wineserver(wine: &Path) -> Option<PathBuf> {
 
 /// Wine keeps one server per prefix. Leaving it alive between attempts is
 /// what turns a retry into a hang, so it is stopped before every run.
+#[cfg(not(target_os = "windows"))]
 fn stop_wineserver(wine: &Path, prefix: &Path) {
     let Some(server) = find_wineserver(wine) else {
         return;
@@ -2320,6 +3064,7 @@ fn stop_wineserver(wine: &Path, prefix: &Path) {
     }
 }
 
+#[cfg(not(target_os = "windows"))]
 fn set_graphics_driver(wine: &Path, prefix: &Path, headless: bool) {
     let mut command = wine_command(wine, prefix, true);
     command
@@ -2338,6 +3083,7 @@ fn set_graphics_driver(wine: &Path, prefix: &Path, headless: bool) {
     }
 }
 
+#[cfg(not(target_os = "windows"))]
 #[allow(clippy::too_many_arguments)]
 fn run_installer(
     app: &AppHandle,
@@ -2422,6 +3168,7 @@ fn run_installer(
 /// Wine reads a broad family of `WINE*` switches, and macOS honours `DYLD_*`
 /// injection. Both families are scrubbed so the parent environment can never
 /// redirect the loader or the prefix of an installer Orivo starts.
+#[cfg(not(target_os = "windows"))]
 fn wine_command(wine: &Path, prefix: &Path, quiet: bool) -> Command {
     let mut command = Command::new(wine);
     for key in [
@@ -2457,6 +3204,7 @@ fn wine_command(wine: &Path, prefix: &Path, quiet: bool) -> Command {
     command
 }
 
+#[cfg(not(target_os = "windows"))]
 fn wait_with_deadline(
     child: &mut std::process::Child,
     timeout: Duration,
@@ -2484,6 +3232,7 @@ fn wait_with_deadline(
 
 /// `Z:` is Wine's standard mapping of the host root, so a POSIX path becomes a
 /// Windows path without creating a new drive mapping for the installer.
+#[cfg(not(target_os = "windows"))]
 fn windows_path(path: &Path) -> Option<String> {
     let text = path.to_str()?;
     if !text.starts_with('/') || text.contains('\\') {
@@ -2655,7 +3404,20 @@ mod tests {
         assert!(!is_searchable(false, true));
         assert!(!is_searchable(true, false));
         assert!(is_searchable(true, true));
-        assert_eq!(search_supported(), cfg!(target_os = "macos"));
+        assert_eq!(
+            search_supported(),
+            cfg!(any(target_os = "macos", target_os = "windows"))
+        );
+    }
+
+    #[test]
+    fn tools_requirements_match_each_desktop_platform() {
+        // macOS needs Wine/Whisky + innoextract.
+        assert_eq!(tools_requirements_for_target(true, false), (true, true));
+        // Windows runs setup.exe natively: neither Wine nor innoextract is needed.
+        assert_eq!(tools_requirements_for_target(false, true), (false, false));
+        // Linux needs Wine for .exe installers, not macOS-only innoextract.
+        assert_eq!(tools_requirements_for_target(false, false), (true, false));
     }
 
     /// The plugin lives in its own project and is installed as a package, so
@@ -2722,6 +3484,7 @@ mod tests {
         assert!(resolve_title(entry, &["cdn.openttd.org".to_string()]).is_none());
     }
 
+    #[cfg(not(target_os = "windows"))]
     #[test]
     fn a_posix_path_maps_onto_the_wine_root_drive() {
         assert_eq!(
@@ -2999,6 +3762,7 @@ mod tests {
         assert!(service.active_install_for_game("store:openttd").is_none());
     }
 
+    #[cfg(not(target_os = "windows"))]
     fn write_executable(path: &Path) {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).expect("create parent");
@@ -3011,6 +3775,7 @@ mod tests {
         }
     }
 
+    #[cfg(not(target_os = "windows"))]
     #[test]
     fn select_installer_wine_prefers_configured_then_staging_then_whisky() {
         let root = std::env::temp_dir().join(format!("orivo-quiky-wine-select-{}", std::process::id()));
@@ -3043,6 +3808,7 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    #[cfg(not(target_os = "windows"))]
     #[test]
     fn find_wineserver_handles_standard_and_wow64_whisky_layouts() {
         let root = std::env::temp_dir().join(format!("orivo-quiky-wineserver-{}", std::process::id()));
@@ -3131,6 +3897,7 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     #[test]
     fn has_cached_package_detects_complete_repack_and_ignores_incomplete_aria2() {
         let root = std::env::temp_dir().join(format!("orivo-quiky-cached-{}", std::process::id()));
@@ -3174,6 +3941,7 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    #[cfg(not(target_os = "windows"))]
     #[test]
     fn wine_runtime_label_distinguishes_whisky_staging_and_generic() {
         assert_eq!(
@@ -3206,6 +3974,7 @@ mod tests {
         assert_eq!(QuikyInstallableTool::parse("wine"), None);
     }
 
+    #[cfg(not(target_os = "windows"))]
     #[test]
     fn find_homebrew_in_picks_first_executable_candidate() {
         let root = std::env::temp_dir().join(format!("orivo-quiky-brew-{}", std::process::id()));
@@ -3315,5 +4084,90 @@ mod tests {
         assert_eq!(primary_executable(&pc_root), Some(game));
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn find_aria2_in_prefers_explicit_then_managed_then_fallbacks() {
+        let root = std::env::temp_dir().join(format!("orivo-quiky-aria2-find-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let explicit = root.join("override/aria2c.exe");
+        let managed = root.join("quiky-tools/aria2/aria2c.exe");
+        let fallback = root.join("winget/aria2c.exe");
+        let missing = root.join("missing/aria2c.exe");
+        for path in [&explicit, &managed, &fallback] {
+            fs::create_dir_all(path.parent().unwrap()).expect("parent");
+            fs::write(path, b"MZ").expect("stub");
+        }
+
+        assert_eq!(
+            find_aria2_in(Some(&explicit), &managed, &[fallback.clone()]),
+            Some(explicit)
+        );
+        assert_eq!(
+            find_aria2_in(Some(&missing), &managed, &[fallback.clone()]),
+            Some(managed)
+        );
+        assert_eq!(
+            find_aria2_in(None, &missing, &[missing.clone(), fallback.clone()]),
+            Some(fallback)
+        );
+        assert_eq!(find_aria2_in(None, &missing, &[missing.clone()]), None);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn find_file_named_locates_nested_aria2c_case_insensitively() {
+        let root = std::env::temp_dir().join(format!("orivo-quiky-find-file-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let nested = root.join("aria2-1.37.0-win-64bit-build1");
+        fs::create_dir_all(&nested).expect("nested");
+        let binary = nested.join("Aria2c.EXE");
+        fs::write(&binary, b"MZ").expect("write aria2c");
+
+        assert_eq!(find_file_named(&root, "aria2c.exe", 3), Some(binary));
+        assert_eq!(find_file_named(&root, "missing.exe", 3), None);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn native_windows_installer_args_match_installer_kind() {
+        let dest = Path::new(r"C:\Games\Hades");
+        assert_eq!(
+            native_windows_installer_args(InstallerKind::Inno, dest),
+            vec![
+                "/VERYSILENT",
+                "/SUPPRESSMSGBOXES",
+                "/NORESTART",
+                "/SP-",
+                r"/DIR=C:\Games\Hades",
+            ]
+        );
+        assert_eq!(
+            native_windows_installer_args(InstallerKind::Nsis, dest),
+            vec!["/S", r"/D=C:\Games\Hades"]
+        );
+        assert_eq!(
+            native_windows_installer_args(InstallerKind::Fitgirl, dest),
+            vec![
+                "/VERYSILENT",
+                "/SUPPRESSMSGBOXES",
+                "/NORESTART",
+                "/NOCANCEL",
+                "/SP-",
+                r"/DIR=C:\Games\Hades",
+            ]
+        );
+    }
+
+    #[test]
+    fn windows_aria2_release_metadata_is_valid_and_allowlisted() {
+        let host = url_host(WINDOWS_ARIA2_URL).expect("https host");
+        let allowlist: Vec<String> = WINDOWS_ARIA2_ALLOWLIST
+            .iter()
+            .map(|domain| (*domain).to_string())
+            .collect();
+        assert!(host_allowed(&host, &allowlist));
+        assert!(valid_sha256(WINDOWS_ARIA2_SHA256));
+        assert!(WINDOWS_ARIA2_URL.contains(WINDOWS_ARIA2_VERSION));
     }
 }

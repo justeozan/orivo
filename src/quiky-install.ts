@@ -31,6 +31,10 @@ export interface QuikyTools {
   wine: string | null;
   aria2: boolean;
   innoextract: boolean;
+  /** False on Windows, where installers run natively without Wine. */
+  wineRequired?: boolean;
+  /** False outside macOS, where `innoextract` is not used. */
+  innoextractRequired?: boolean;
 }
 
 export type QuikyInstallableTool = "innoextract" | "aria2";
@@ -218,15 +222,17 @@ function readQuikyTools(value: unknown): QuikyTools | undefined {
     wine: typeof raw.wine === "string" && raw.wine.trim() ? raw.wine.trim() : null,
     aria2: raw.aria2 === true,
     innoextract: raw.innoextract === true,
+    wineRequired: typeof raw.wineRequired === "boolean" ? raw.wineRequired : true,
+    innoextractRequired: typeof raw.innoextractRequired === "boolean" ? raw.innoextractRequired : true,
   };
 }
 
 export function quikyMissingTools(tools: QuikyTools | null | undefined): string[] {
   if (!tools) return [];
   const missing: string[] = [];
-  if (!tools.wine) missing.push("Wine / Whisky");
+  if (tools.wineRequired !== false && !tools.wine) missing.push("Wine / Whisky");
   if (!tools.aria2) missing.push("aria2");
-  if (!tools.innoextract) missing.push("innoextract");
+  if (tools.innoextractRequired !== false && !tools.innoextract) missing.push("innoextract");
   return missing;
 }
 
