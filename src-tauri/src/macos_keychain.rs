@@ -191,17 +191,26 @@ impl CredentialApi for HybridCred {
     fn get_secret(&self) -> KeyringResult<Vec<u8>> {
         match self.primary.get_secret() {
             Ok(secret) => Ok(secret),
-            Err(KeyringError::NoEntry) => {
-                let secret = self.legacy.get_secret()?;
-                // Best-effort one-way migration into Data Protection so future
-                // runs never touch the legacy keychain again. Leave the legacy
-                // item alone here rather than deleting it, because a legacy
-                // delete reads the item again and would prompt a second time if
-                // the user clicked "Allow" instead of "Always Allow".
-                let _ = self.primary.set_secret(&secret);
-                Ok(secret)
-            }
-            Err(error) => Err(error),
+            // Any primary failure — not just a missing item — must fall back to
+            // the legacy keychain. A denied Data Protection ACL, a locked
+            // keychain or a transient missing entitlement otherwise turns a
+            // credential that is still readable into a false "keychain access"
+            // error that tells the user to reconnect a working account.
+            Err(primary_error) => match self.legacy.get_secret() {
+                Ok(secret) => {
+                    // Best-effort one-way migration into Data Protection so future
+                    // runs never touch the legacy keychain again. Leave the legacy
+                    // item alone here rather than deleting it, because a legacy
+                    // delete reads the item again and would prompt a second time if
+                    // the user clicked "Allow" instead of "Always Allow".
+                    let _ = self.primary.set_secret(&secret);
+                    Ok(secret)
+                }
+                // No legacy copy either: report the primary failure, which is
+                // the actionable one (denied ACL, locked keychain, entitlement).
+                Err(KeyringError::NoEntry) => Err(primary_error),
+                Err(error) => Err(error),
+            },
         }
     }
 
@@ -467,6 +476,33 @@ mod tests {
         assert_eq!(entry.get_secret().unwrap(), b"legacy-token");
         assert_eq!(legacy.read_count(), 1);
         assert_eq!(primary.read_count(), 2);
+    }
+
+    #[test]
+    fn primary_read_failure_still_serves_the_legacy_credential() {
+        let primary = MemoryStore::failing();
+        let legacy = MemoryStore::new().with_item("svc", "epic", b"legacy-token");
+        let hybrid = HybridStore::new(wrap(&primary), wrap(&legacy));
+
+        let entry = hybrid.build("svc", "epic", None).unwrap();
+        // A denied ACL or a lost entitlement on the Data Protection Keychain
+        // must not hide a credential the legacy keychain can still provide.
+        assert_eq!(entry.get_secret().unwrap(), b"legacy-token");
+        assert_eq!(legacy.read_count(), 1);
+        assert_eq!(primary.write_count(), 1);
+    }
+
+    #[test]
+    fn primary_read_failure_without_legacy_reports_the_primary_error() {
+        let primary = MemoryStore::failing();
+        let legacy = MemoryStore::new();
+        let hybrid = HybridStore::new(wrap(&primary), wrap(&legacy));
+
+        let entry = hybrid.build("svc", "epic", None).unwrap();
+        assert!(matches!(
+            entry.get_secret(),
+            Err(KeyringError::PlatformFailure(_))
+        ));
     }
 
     #[test]
