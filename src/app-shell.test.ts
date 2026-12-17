@@ -812,6 +812,7 @@ describe("application shell against the desktop backend", () => {
     wine.querySelector<HTMLButtonElement>("[data-plugin-open='wine']")!.click();
     await settleAll();
     expect(root.querySelector<HTMLElement>("#wine-settings-panel")!.hidden).toBe(false);
+    expect(root.querySelector("[data-plugin-card='wine']")?.classList.contains("is-selected")).toBe(true);
   });
 
   it("stops offering Whisky in the catalogue once its package was added", async () => {

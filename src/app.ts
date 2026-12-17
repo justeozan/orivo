@@ -3458,6 +3458,7 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
       action: open,
     });
     card.classList.add("plugin-card--catalog");
+    card.classList.toggle("is-selected", currentPluginView() === "wine");
     return card;
   };
 
@@ -3479,6 +3480,7 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
       action: open,
     });
     card.classList.add("plugin-card--catalog");
+    card.classList.toggle("is-selected", currentPluginView() === id);
     return card;
   };
 

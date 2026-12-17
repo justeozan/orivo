@@ -157,35 +157,37 @@ test.describe("Plugins browser", () => {
     await openRoute(page, "#/settings/plugins", "settings");
 
     await expect(page.locator("#plugins-catalog-panel")).toBeVisible();
-    // No empty "pick a plugin": the first card's detail is open beside the list.
+    // No empty "pick a plugin": the first installed card's detail is open
+    // beside the list. Without Tauri, Wine is not detected so it sits in the
+    // catalogue and Wallpaper Searcher is first under "My plugins".
     await expect(page.locator("#plugins-detail-empty")).toHaveCount(0);
-    await expect(page.locator("#wine-settings-panel")).toBeVisible();
-    await expect(page.locator("#wallpaper-plugin-panel")).toBeHidden();
-    await expect(page.locator("[data-plugin-card='wine']")).toHaveClass(/is-selected/);
+    await expect(page.locator("#wallpaper-plugin-panel")).toBeVisible();
+    await expect(page.locator("#wine-settings-panel")).toBeHidden();
+    await expect(page.locator("[data-plugin-card='wallpaper-searcher']")).toHaveClass(/is-selected/);
     // Runner profiles live in the detail of the plugin that provides them.
     await expect(page.locator("#runners-panel")).toBeHidden();
 
-    // The built-ins are cards, each with its category pill. Four "coming
-    // soon" cards (Spotify, Moonlight/Sunshine, Playnite, Ludusavi) sit in
-    // the catalogue, shown only with Beta features on.
+    // Wallpaper Searcher is always ready; unconfigured Wine and built-in
+    // Whisky appear in the catalogue alongside the four "coming soon" cards
+    // (Spotify, Moonlight/Sunshine, Playnite, Ludusavi), shown only with Beta
+    // features on.
     const installed = page.locator("#plugins-installed-list .plugin-card");
-    await expect(installed).toHaveCount(2);
-    await expect(installed.nth(0)).toContainText("Wine");
-    await expect(installed.nth(0).locator(".plugin-pill")).toHaveText("Compatibility");
-    await expect(installed.nth(1)).toContainText("Wallpaper Searcher");
-    await expect(installed.nth(1).locator(".plugin-pill")).toHaveText("Visuals");
+    await expect(installed).toHaveCount(1);
+    await expect(installed.nth(0)).toContainText("Wallpaper Searcher");
+    await expect(installed.nth(0).locator(".plugin-pill")).toHaveText("Visuals");
+
+    const catalogBuiltIns = page.locator(".plugin-card--catalog:not(.plugin-card--soon)");
+    await expect(catalogBuiltIns).toHaveCount(2);
+    await expect(catalogBuiltIns.nth(0)).toContainText("Wine");
+    await expect(catalogBuiltIns.nth(0).locator(".plugin-pill")).toHaveText("Compatibility");
+    await expect(catalogBuiltIns.nth(1)).toContainText("Whisky");
+    await expect(catalogBuiltIns.nth(1).locator(".plugin-pill")).toHaveText("Compatibility");
     await expect(page.locator(".plugin-card--soon")).toHaveCount(4);
     await expect(page.locator("[data-plugin-open='runners']")).toHaveCount(0);
 
-    // This suite runs in a plain browser with no Tauri, so the live registry
-    // answers nothing and no real catalogue card is ever rendered — but the
-    // "coming soon" teasers fill the panel, so the empty-registry notice
-    // (`refs.pluginsCatalogEmpty`, gated on `matches.length + soon.length`)
-    // has nothing to say and stays hidden.
-    await expect(page.locator(".plugin-card--catalog:not(.plugin-card--soon)")).toHaveCount(0);
     await expect(page.locator("#plugins-catalog-empty")).toBeHidden();
-    // Install from file is a debug control: it only shows with Beta features on.
-    await expect(page.locator("[data-plugin-install-file]")).toBeHidden();
+    // Adding a plugin from a package file is always offered in the catalogue header.
+    await expect(page.locator("[data-plugin-install-file]")).toBeVisible();
   });
 
   test("a card opens its plugin's settings beside the list", async ({ page }) => {
@@ -238,20 +240,22 @@ test.describe("Plugins browser", () => {
 
     await page.locator("[data-plugin-refresh-registry]").click();
     await expect(page.locator("#plugins-catalog-panel")).toBeVisible();
-    await expect(page.locator(".plugin-card--catalog:not(.plugin-card--soon)")).toHaveCount(0);
+    // Only the built-in unconfigured cards (Wine, Whisky) sit in the catalogue:
+    // no remote registry entry arrives without Tauri.
+    await expect(page.locator(".plugin-card--catalog:not(.plugin-card--soon)")).toHaveCount(2);
   });
 
-  test("the catalogue search survives an empty registry", async ({ page }) => {
+  test("the catalogue search filters built-ins and handles no matches", async ({ page }) => {
     await openRoute(page, "#/settings/plugins", "settings");
 
-    // Searching an empty catalogue is a no-op, not a crash, and it must not
-    // start blaming the query for a registry that answered nothing.
     await page.locator("#plugins-catalog-search").fill("dolphin");
     await expect(page.locator(".plugin-card--catalog")).toHaveCount(0);
     await expect(page.locator("#plugins-catalog-empty")).toBeVisible();
-    await expect(page.locator("#plugins-catalog-empty")).toHaveText(
-      "There are no plugins to install right now.",
-    );
+    await expect(page.locator("#plugins-catalog-empty")).toHaveText("No plugins match that search.");
+
+    await page.locator("#plugins-catalog-search").fill("wine");
+    await expect(page.locator(".plugin-card--catalog:not(.plugin-card--soon)")).toHaveCount(1);
+    await expect(page.locator("#plugins-catalog-empty")).toBeHidden();
 
     await page.locator("#plugins-catalog-search").fill("");
     await expect(page.locator("#plugins-catalog-panel")).toBeVisible();
@@ -261,10 +265,6 @@ test.describe("Plugins browser", () => {
   test("installing from a file needs the desktop app and stays on the browser", async ({
     page,
   }) => {
-    // Install from file is a debug control, offered with Beta features on.
-    await openRoute(page, "#/settings/general", "settings");
-    await page.locator(".settings-disclosure > summary").click();
-    await page.locator("#preference-beta").check();
     await openRoute(page, "#/settings/plugins", "settings");
 
     await page.locator("[data-plugin-install-file]").click();

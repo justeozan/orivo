@@ -311,9 +311,16 @@ impl QuikyService {
     fn has_cached_package(&self, title: &ResolvedTitle) -> bool {
         match title.kind {
             InstallerKind::Fitgirl => {
-                let dir = self.downloads_root.join(&title.slug).join("fitgirl");
-                quiky_host::fitgirl::find_repack_dir(&dir).is_some()
-                    && !has_aria2_control_files(&dir)
+                #[cfg(target_os = "macos")]
+                {
+                    let dir = self.downloads_root.join(&title.slug).join("fitgirl");
+                    quiky_host::fitgirl::find_repack_dir(&dir).is_some()
+                        && !has_aria2_control_files(&dir)
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    false
+                }
             }
             InstallerKind::Inno | InstallerKind::Nsis => {
                 let package = self.downloads_root.join(&title.slug).join("installer.exe");
@@ -1129,6 +1136,7 @@ pub async fn start_quiky_install(
         if detect_installer_wine(&preflight_app).is_none() {
             return Some(missing_wine_message(preflight_title.kind));
         }
+        #[cfg(target_os = "macos")]
         if preflight_title.kind == InstallerKind::Fitgirl {
             if quiky_host::extract::find_innoextract().is_none() {
                 return Some(
@@ -1145,6 +1153,8 @@ pub async fn start_quiky_install(
                 );
             }
         }
+        #[cfg(not(target_os = "macos"))]
+        let _ = &preflight_service;
         None
     })
     .await
@@ -2108,10 +2118,18 @@ fn wine_runtime_label(path: &Path) -> &'static str {
 }
 
 fn detect_tools(app: &AppHandle) -> QuikyToolsView {
+    #[cfg(target_os = "macos")]
+    let (aria2, innoextract) = (
+        quiky_host::download::find_aria2(None).is_some(),
+        quiky_host::extract::find_innoextract().is_some(),
+    );
+    #[cfg(not(target_os = "macos"))]
+    let (aria2, innoextract) = (false, false);
+
     QuikyToolsView {
         wine: detect_installer_wine(app).map(|path| wine_runtime_label(&path).to_string()),
-        aria2: quiky_host::download::find_aria2(None).is_some(),
-        innoextract: quiky_host::extract::find_innoextract().is_some(),
+        aria2,
+        innoextract,
     }
 }
 
@@ -2226,6 +2244,7 @@ fn install_tool_blocking(
 /// and removes it once every piece is on disk. Checking the download directory
 /// (and one subdirectory level) distinguishes a finished repack from an
 /// interrupted transfer.
+#[cfg(target_os = "macos")]
 fn has_aria2_control_files(directory: &Path) -> bool {
     let Ok(entries) = fs::read_dir(directory) else {
         return false;
