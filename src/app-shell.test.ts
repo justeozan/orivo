@@ -537,6 +537,10 @@ describe("application shell against the desktop backend", () => {
     runners: [] as Record<string, unknown>[],
     /** The installed plugins `get_plugin_catalog` reports. */
     plugins: [] as Record<string, unknown>[],
+    /** What `get_wine_runner_settings` reports: ready, or missing on this Mac. */
+    wineRunner: { state: "ready", available: true, version: "9.0", message: "" } as Record<string, unknown>,
+    /** What `emulators_status` reports: null keeps the desktop without emulators. */
+    emulators: null as Record<string, unknown> | null,
     /** The saved gaming PC. */
     streamHost: "",
   };
@@ -568,6 +572,8 @@ describe("application shell against the desktop backend", () => {
     backend.sourceSync = null;
     backend.providers = [];
     backend.plugins = [];
+    backend.wineRunner = { state: "ready", available: true, version: "9.0", message: "" };
+    backend.emulators = null;
     backend.streamHost = "";
     backend.runners = [];
     tauri.detailOptions = null;
@@ -584,10 +590,9 @@ describe("application shell against the desktop backend", () => {
         case "get_steam_account_status":
           return backend.steamStatus;
         case "get_wine_runner_settings":
-          return {
-            runner: { state: "ready", available: true, version: "9.0", message: "" },
-            profiles: [],
-          };
+          return { runner: backend.wineRunner, profiles: [] };
+        case "emulators_status":
+          return backend.emulators;
         case "get_source_accounts":
           return backend.sources;
         case "get_installed_runners":
@@ -764,6 +769,90 @@ describe("application shell against the desktop backend", () => {
     // The list and the catalogue stay where they are.
     expect(root.querySelector<HTMLElement>("#plugins-catalog-panel")!.hidden).toBe(false);
     expect(root.querySelector("[data-plugin-card='dev.example.saves']")?.classList.contains("is-selected")).toBe(true);
+  });
+
+  it("keeps a labeled plugin package picker at the right of the catalogue header", async () => {
+    mount();
+    await goto("#/settings/plugins");
+    await settleAll();
+
+    const installFromFile = root.querySelector<HTMLButtonElement>("[data-plugin-install-file]");
+    expect(installFromFile).not.toBeNull();
+    expect(installFromFile?.classList.contains("plugins-debug-only")).toBe(false);
+    expect(installFromFile?.classList.contains("plugins-group__add")).toBe(true);
+    expect(installFromFile?.textContent?.trim()).toBe("Add plugin");
+    expect(installFromFile?.closest(".plugins-group__header-actions")).not.toBeNull();
+    expect(root.querySelector(".plugins-group__header-actions .plugins-search")).toBeNull();
+    expect(root.querySelector(".plugins-group__controls .plugins-search")).not.toBeNull();
+    expect(root.querySelector("#plugins-installed-list")?.classList.contains("plugins-mine--scrollable")).toBe(true);
+
+    installFromFile!.click();
+    await settleAll();
+
+    expect(tauri.invoke).toHaveBeenCalledWith("install_plugin_from_file");
+  });
+
+  it("offers Wine and Whisky in the catalogue until they are set up", async () => {
+    backend.wineRunner = { state: "unavailable", available: false, version: "", message: "" };
+    mount();
+    await goto("#/settings/plugins");
+    await settleAll();
+
+    const installed = root.querySelector<HTMLElement>("#plugins-installed-list")!;
+    const catalog = root.querySelector<HTMLElement>("#plugins-catalog-list")!;
+    expect(installed.querySelector("[data-plugin-card='wine']")).toBeNull();
+    const wine = catalog.querySelector<HTMLElement>("[data-plugin-card='wine']")!;
+    expect(wine).not.toBeNull();
+    expect(wine.querySelector("img")?.getAttribute("src")).toBe("/media/plugins/wine.png");
+    const whisky = catalog.querySelector<HTMLElement>("[data-plugin-card='com.orivo.whisky']")!;
+    expect(whisky).not.toBeNull();
+    expect(whisky.querySelector("img")?.getAttribute("src")).toBe("/media/plugins/whisky.png");
+
+    // Missing Wine is still reachable: its catalogue card opens its setup panel.
+    wine.querySelector<HTMLButtonElement>("[data-plugin-open='wine']")!.click();
+    await settleAll();
+    expect(root.querySelector<HTMLElement>("#wine-settings-panel")!.hidden).toBe(false);
+  });
+
+  it("stops offering Whisky in the catalogue once its package was added", async () => {
+    backend.plugins = [{ ...gamestreamPlugin, id: "com.orivo.whisky", name: "Whisky" }];
+    mount();
+    await goto("#/settings/plugins");
+    await settleAll();
+
+    expect(root.querySelector("#plugins-catalog-list [data-plugin-card='com.orivo.whisky']")).toBeNull();
+    expect(root.querySelector("#plugins-installed-list [data-plugin-card='com.orivo.whisky']")).not.toBeNull();
+  });
+
+  it("offers Switch and Dolphin in the catalogue until they are installed", async () => {
+    backend.emulators = {
+      supported: true,
+      switchEmulator: "lichii",
+      managed: [
+        { id: "lichii", label: "Lichii", ready: false, version: null, folder: null, installable: true },
+        { id: "dolphin", label: "Dolphin", ready: false, version: null, folder: null, installable: true },
+      ],
+      custom: [],
+      installing: null,
+    };
+    mount();
+    await goto("#/settings/plugins");
+    await settleAll();
+
+    const catalog = root.querySelector<HTMLElement>("#plugins-catalog-list")!;
+    const switchCard = catalog.querySelector<HTMLElement>("[data-plugin-card='switch-emulator']")!;
+    const dolphin = catalog.querySelector<HTMLElement>("[data-plugin-card='dolphin']")!;
+    expect(switchCard).not.toBeNull();
+    expect(dolphin).not.toBeNull();
+    expect(switchCard.querySelector("img")?.getAttribute("src")).toBe("/media/plugins/switch.png");
+    expect(dolphin.querySelector("img")?.getAttribute("src")).toBe("/media/plugins/dolphin.png");
+    expect(root.querySelector("#plugins-installed-list [data-plugin-card='switch-emulator']")).toBeNull();
+    expect(root.querySelector("#plugins-installed-list [data-plugin-card='dolphin']")).toBeNull();
+
+    // Their catalogue card opens the panel where Orivo installs them.
+    dolphin.querySelector<HTMLButtonElement>("[data-plugin-open='dolphin']")!.click();
+    await settleAll();
+    expect(root.querySelector<HTMLElement>("#dolphin-panel")!.hidden).toBe(false);
   });
 
   it("opens the first plugin beside the list when none was picked, and says how each one stands", async () => {

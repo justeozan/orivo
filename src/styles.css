@@ -1575,6 +1575,20 @@ html[data-device="phone"] .nav-indicator { display: none; }
 /* A picture that never came is hidden outright: Android's WebView draws an
    <img> left without a usable source as a broken-picture glyph. */
 .card-art.is-missing { visibility: hidden; }
+.card-progress {
+  position: absolute;
+  inset: auto 0 0 0;
+  z-index: 2;
+  height: 3px;
+  background: rgba(11, 11, 13, 0.7);
+}
+.card-progress[hidden] { display: none; }
+.card-progress__fill {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  transition: width 180ms ease;
+}
 /* A game whose files moved where no search found them reads the way a game
    that is not installed reads in any launcher: its art stays, so it is still
    recognisable, but drained and in shadow. Selected, it comes up a little,
@@ -2622,6 +2636,18 @@ body[data-mood="rage"] { --violet: #f2453c; }
   gap: 0 clamp(20px, 3cqi, 40px);
 }
 .plugins-mine { display: grid; gap: 10px; align-content: start; }
+/* Installed plugins stay in their column: a longer library must not push the
+   catalogue and its search out of reach. Focused cards still scroll into view. */
+.plugins-mine--scrollable {
+  min-block-size: 0;
+  max-block-size: clamp(180px, calc(100dvh - var(--topbar-height) - 168px), 36rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-inline-end: 8px;
+  scrollbar-color: rgba(210,200,255,.32) transparent;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+}
 .plugins-detail {
   position: sticky;
   top: 12px;
@@ -2808,9 +2834,13 @@ body[data-mood="rage"] { --violet: #f2453c; }
 
 /* The one filled control on a card or a detail header. */
 .plugin-install-button {
+  display: inline-flex;
   min-width: 84px;
   height: 32px;
   padding: 0 14px;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
   border: 1px solid rgba(255,255,255,.22);
   border-radius: 10px;
   color: #f6f4fa;
@@ -2936,6 +2966,7 @@ html:not([data-beta]) .plugins-debug-only { display: none !important; }
 .plugin-fact:first-child { border-top: 0; }
 .plugin-fact__label { color: rgba(244,242,248,.48); }
 .plugin-fact__value { display: flex; min-width: 0; flex-wrap: wrap; align-items: center; gap: 10px; color: #ece8f3; }
+.plugin-fact__button { margin-left: auto; min-width: 0; height: 28px; padding: 0 12px; font-size: 12px; }
 .plugin-fact[data-tone="ok"] .plugin-fact__value { color: #a9e6b3; }
 .plugin-fact[data-tone="warn"] .plugin-fact__value { color: #f2c46d; }
 .plugin-row__log {
@@ -2949,6 +2980,11 @@ html:not([data-beta]) .plugins-debug-only { display: none !important; }
 .plugin-row__log ul { margin: 0; padding-left: 18px; }
 .plugin-row__log li + li { margin-top: 4px; }
 .plugin-row__log--error { color: #f0a3a3; }
+.quiky-logs { display: grid; gap: 8px; }
+.quiky-logs__header { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.quiky-logs__header .plugin-detail__section { margin: 0; }
+.quiky-logs__live { display: inline-flex; align-items: center; gap: 6px; }
+.quiky-logs__dot { width: 6px; height: 6px; border-radius: 50%; background: #8be09b; opacity: .85; }
 
 /* Settings as lines: label, status, inputs on the same row when they fit. */
 .plugin-fields { display: grid; }
@@ -2985,12 +3021,15 @@ html:not([data-beta]) .plugins-debug-only { display: none !important; }
 /* The catalogue: a title, its two quiet actions, a hairline search, cards. */
 .plugins-group { display: grid; gap: 12px; padding-top: 22px; border-top: 1px solid rgba(255,255,255,.08); }
 .plugins-group[hidden] { display: none; }
-.plugins-group__header { display: flex; align-items: center; gap: 12px 30px; }
+.plugins-group__header { display: flex; align-items: center; gap: 12px; }
 .plugins-group__header-actions { margin-left: auto; }
 .plugins-group__title { margin: 0; color: #f7f5fa; font-size: 19px; font-weight: 620; letter-spacing: -.02em; }
+.plugins-group__controls { display: flex; min-width: 0; flex: 1; align-items: center; gap: 10px; }
 .plugins-group__header-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .plugins-group__action { width: 32px; height: 32px; padding: 0; justify-content: center; }
 .plugins-group__action .icon { width: 15px; height: 15px; }
+.plugins-group__add { min-width: 0; white-space: nowrap; }
+.plugins-group__add .icon { width: 15px; height: 15px; }
 .plugins-catalog { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 400px), 1fr)); gap: 12px; }
 .plugins-search {
   display: flex;
@@ -3014,6 +3053,11 @@ html:not([data-beta]) .plugins-debug-only { display: none !important; }
 @container (max-width: 640px) {
   .plugins-split { grid-template-columns: minmax(0, 1fr); }
   .plugins-detail { position: static; min-height: 0; padding-left: 0; border-left: 0; }
+  .plugins-group__header { flex-wrap: wrap; }
+  .plugins-group__title { flex-basis: 100%; }
+  .plugins-group__controls { flex: 1 1 0; }
+  .plugins-search { max-width: none; }
+  .plugins-group__header-actions { margin-left: auto; }
   .plugins-page[data-detail-open] .plugins-mine,
   .plugins-page[data-detail-open] .plugins-group { display: none; }
   .plugins-page:not([data-detail-open]) .plugins-detail { display: none; }

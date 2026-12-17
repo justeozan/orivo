@@ -143,6 +143,7 @@ import {
   EMPTY_WALLPAPER_CREDENTIALS,
   SETTINGS_SECTIONS,
   type DataUsage,
+  type QuikyCacheUsage,
   type GameStartAction,
   type MotionPreference,
   type Preferences,
@@ -154,6 +155,7 @@ import {
   formatDataSize,
   hasWallpaperKey,
   normaliseDataUsage,
+  normaliseQuikyCacheUsage,
   normalisePreferences,
   normaliseProviderStatuses,
   normaliseWallpaperCredentials,
@@ -207,7 +209,18 @@ import {
 import { mountNxnativePanel, type NxnativeStatus } from "./nxnative-panel";
 import { mountDlss5Panel, type Dlss5Status } from "./dlss5-panel";
 import { customCardLine, dolphinCardStatus, mountEmulatorPanels, switchCardLine, switchCardStatus, type EmulatorsView } from "./emulators-panel";
-import { createDefaultQuikyClient } from "./quiky-install";
+import {
+  MAX_QUIKY_LOG_LINES,
+  QUIKY_PROGRESS_EVENT,
+  createDefaultQuikyClient,
+  formatQuikyLogLine,
+  quikyErrorMessage,
+  quikyMissingTools,
+  unavailableQuikyStatus,
+  type QuikyInstallableTool,
+  type QuikyProgress,
+  type QuikyStatus,
+} from "./quiky-install";
 import { grantStoreFolder, loadStoreFolderAccess, renderStoreFolders } from "./store-folders";
 import { DESKTOP_FEATURES, loadPlatformFeatures, type PlatformFeatures } from "./platform-features";
 import { createStoreChoicesClient, fillStoreChoiceMenu, type StoreChoice } from "./store-choices";
@@ -457,6 +470,7 @@ interface State {
   launchFeedback: LaunchFeedback | null;
   preferences: Preferences;
   dataUsage: DataUsage;
+  quikyCacheUsage: QuikyCacheUsage;
   providerStatuses: ProviderStatus[];
   settingsSearch: string;
   pluginView: PluginView;
@@ -663,6 +677,8 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
    * the moment the host has said — on iOS, long before Settings or Install.
    */
   let platformFeatures: PlatformFeatures = { ...DESKTOP_FEATURES };
+  const supportsQuikyCache = (features: PlatformFeatures): boolean =>
+    features.downloadablePlugins && features.localRunners && features.showsDataFolder;
   // The games folders the host watches, by name and opaque id only.
   let gameFolders: GameFolderView[] = [];
   const storeChoices = createStoreChoicesClient();
@@ -726,6 +742,7 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
       motion: rememberedMotionPreference() ?? DEFAULT_PREFERENCES.motion,
     },
     dataUsage: { derivedCacheBytes: 0, derivedCacheEntries: 0, refreshedAt: null },
+    quikyCacheUsage: { bytes: 0, entries: 0, activeEntries: 0 },
     providerStatuses: defaultProviderStatuses(),
     settingsSearch: "",
     pluginView: "list",
@@ -1711,7 +1728,19 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
     fallbackStatus.textContent = t("app.card.findingArtwork");
     fallbackTitle.append(fallbackName, fallbackStatus);
 
-    media.append(portrait, landscape, fallbackTitle);
+    const progress = document.createElement("span");
+    progress.className = "card-progress";
+    progress.setAttribute("role", "progressbar");
+    progress.setAttribute("aria-valuemin", "0");
+    progress.setAttribute("aria-valuemax", "100");
+    progress.setAttribute("aria-valuenow", "0");
+    progress.hidden = true;
+    const progressFill = document.createElement("span");
+    progressFill.className = "card-progress__fill";
+    progressFill.style.width = "0%";
+    progress.append(progressFill);
+
+    media.append(portrait, landscape, fallbackTitle, progress);
 
     // The art stands alone: no name overlay, no darkening gradient and no
     // playtime stamp. Everything about the game is in the hero above the rail,
@@ -1783,6 +1812,19 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
     // Its files moved where no search found them: the card dims, the way a
     // game that is not installed reads.
     card.classList.toggle("is-missing", game.missing === true);
+    const installing = game.installState === "installing";
+    card.classList.toggle("is-installing", installing);
+    const cardProgress = card.querySelector<HTMLElement>(".card-progress");
+    if (cardProgress) {
+      const percent =
+        installing && typeof game.installPercent === "number"
+          ? Math.min(100, Math.max(0, Math.round(game.installPercent)))
+          : 0;
+      cardProgress.hidden = !installing;
+      cardProgress.setAttribute("aria-valuenow", String(percent));
+      const fill = cardProgress.querySelector<HTMLElement>(".card-progress__fill");
+      if (fill) fill.style.width = `${percent}%`;
+    }
 
     card.dataset.gameId = game.id;
     // Spatial navigation verbs: A opens the game's page, Enter starts it.
@@ -2113,6 +2155,7 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
       fill.style.width = percent === null ? "0%" : `${percent}%`;
       refs.playButton.classList.toggle("is-downloading", percent !== null);
     }
+    refs.playButton.title = isEpicInstalling && game.metadata ? game.metadata : "";
     // Greyed rather than merely disabled: a dead Play button reads as a bug,
     // and this one is reporting a fact about the game.
     refs.playButton.classList.toggle("is-blocked", blocked);
@@ -3124,7 +3167,11 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
             const appeared = Boolean(view?.supported) !== Boolean(emulatorsView?.supported);
             emulatorsView = view;
             if (appeared) renderPluginList();
-            else renderDiscoveredPlugins();
+            else {
+              // An installed emulator leaves the catalogue for "mine".
+              renderDiscoveredPlugins();
+              renderPluginCatalog();
+            }
           },
         },
       )
@@ -3287,17 +3334,34 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
     });
   };
 
+  let quikyPluginStatus: QuikyStatus | null = null;
+  let quikyToolsChecking = false;
+  let quikyInstallingTool: QuikyInstallableTool | null = null;
+  let quikyLogs: string[] = [];
+  let quikyLogsLoaded = false;
+  let quikyLogsLoading = false;
+
+  const isInstallerPlugin = (plugin: InstalledPluginView): boolean =>
+    plugin.extensions.some((kind) => kind.toLocaleLowerCase() === "installer");
+
   const renderManagedPluginCard = (plugin: InstalledPluginView): HTMLElement => {
     const trouble = pluginTrouble(plugin);
     const update = pluginManager.progressFor(plugin.id);
     const view = managedPluginView(plugin.id);
     // What is wrong with the plugin itself comes first; otherwise streaming
-    // says how far its setup got, and any other plugin is simply ready.
+    // says how far its setup got, an installer plugin reports missing host
+    // tools, and any other plugin is simply ready.
     const streaming = plugin.id === GAMESTREAM_PLUGIN_ID ? streamingCard() : null;
+    const missingTools =
+      isInstallerPlugin(plugin) && quikyPluginStatus?.tools
+        ? quikyMissingTools(quikyPluginStatus.tools)
+        : [];
     const status =
       streaming && !trouble && !isPluginInstallBusy(update)
         ? streaming.status
-        : managedPluginStatus({ trouble, updating: isPluginInstallBusy(update) });
+        : !trouble && !isPluginInstallBusy(update) && missingTools.length > 0
+          ? { text: t("app.plugins.missingTools"), tone: "warn" as const }
+          : managedPluginStatus({ trouble, updating: isPluginInstallBusy(update) });
     const card = pluginCard({
       id: plugin.id,
       name: plugin.name,
@@ -3306,13 +3370,21 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
       lines: [
         plugin.updateTo
           ? t("app.plugin.versionAvailable", { version: plugin.updateTo })
-          : streaming?.detail ||
-            (plugin.trusted ? t("app.plugins.official") : t("app.plugins.community")),
+          : missingTools.length > 0
+            ? missingTools.join(" · ")
+            : streaming?.detail ||
+              (plugin.trusted ? t("app.plugins.official") : t("app.plugins.community")),
       ],
       open: { view, label: t("app.plugins.openNamed", { name: plugin.name }) },
       flag:
         status.tone === "warn"
-          ? { tone: "warn", label: status.text }
+          ? {
+              tone: "warn",
+              label:
+                missingTools.length > 0
+                  ? `${status.text}: ${missingTools.join(", ")}`
+                  : status.text,
+            }
           : plugin.updateTo
             ? { tone: "info", label: t("app.plugin.updateTo", { version: plugin.updateTo }) }
             : null,
@@ -3365,6 +3437,70 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
     return card;
   };
 
+  const WHISKY_PLUGIN_ID = "com.orivo.whisky";
+
+  /** Wine before its runner is detected: still set up from its own panel. */
+  const renderWineCatalogCard = (): HTMLElement => {
+    const open = document.createElement("button");
+    open.type = "button";
+    open.className = "plugin-install-button";
+    open.dataset.pluginOpen = "wine";
+    const label = t("app.plugins.openWine");
+    open.textContent = label;
+    open.setAttribute("aria-label", `${label} Wine`);
+    const card = pluginCard({
+      id: "wine",
+      name: "Wine",
+      category: "compatibility",
+      status: { text: t("app.plugins.missing"), tone: "warn" },
+      lines: [t("app.plugins.builtIn")],
+      open: null,
+      action: open,
+    });
+    card.classList.add("plugin-card--catalog");
+    return card;
+  };
+
+  /** An emulator before it is installed: its card opens the install panel. */
+  const renderEmulatorCatalogCard = (id: "switch-emulator" | "dolphin", name: string, label: string): HTMLElement => {
+    const open = document.createElement("button");
+    open.type = "button";
+    open.className = "plugin-install-button";
+    open.dataset.pluginOpen = id;
+    open.textContent = label;
+    open.setAttribute("aria-label", `${label} ${name}`);
+    const card = pluginCard({
+      id,
+      name,
+      category: "emulation",
+      status: { text: t("emulators.missing"), tone: "warn" },
+      lines: [t("app.plugins.builtIn")],
+      open: null,
+      action: open,
+    });
+    card.classList.add("plugin-card--catalog");
+    return card;
+  };
+
+  /**
+   * Whisky ships with Orivo as a runner, but no signed package is published
+   * for it: offer it as a catalogue card without pretending there is a
+   * download. It only leaves the catalogue if a package was installed.
+   */
+  const renderWhiskyCatalogCard = (): HTMLElement => {
+    const card = pluginCard({
+      id: WHISKY_PLUGIN_ID,
+      name: "Whisky",
+      category: "compatibility",
+      status: { text: t("app.plugins.builtIn"), tone: "muted" },
+      lines: [t("app.epicPc.whiskyHint")],
+      open: null,
+      action: null,
+    });
+    card.classList.add("plugin-card--catalog");
+    return card;
+  };
+
   interface BuiltInCard {
     id: PluginId | "winlator";
     name: string;
@@ -3377,6 +3513,27 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
   }
 
   /**
+   * Wine belongs to "mine" only once its runner is there. Until the probe
+   * finishes, keep its place so the list does not shuffle under the pointer;
+   * a missing runner moves the card to the catalogue instead.
+   */
+  const wineIsInstalled = (): boolean => {
+    const wine = state.wineSettings;
+    return (
+      wine.loading ||
+      wine.runner?.state === "checking" ||
+      wine.runner?.state === "ready" ||
+      wine.profiles.length > 0
+    );
+  };
+
+  /** An emulator is "mine" once the host says its copy is ready. */
+  const emulatorReady = (id: "lichii" | "fritchii" | "dolphin"): boolean =>
+    Boolean(emulatorsView?.managed.find((entry) => entry.id === id)?.ready);
+  const switchEmulatorInstalled = (): boolean => emulatorReady(emulatorsView?.switchEmulator ?? "lichii");
+  const dolphinInstalled = (): boolean => emulatorReady("dolphin");
+
+  /**
    * The built-ins, in the order their cards are listed. Wine is the
    * desktop's built-in runner; a phone has Winlator instead, set up where its
    * games come from, under Libraries.
@@ -3384,7 +3541,7 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
   const builtInCards = (): BuiltInCard[] => {
     const winlator = isWinlatorHost(typeof navigator === "undefined" ? "" : navigator.userAgent);
     const cards: BuiltInCard[] = [];
-    if (platformFeatures.localRunners && !winlator) {
+    if (platformFeatures.localRunners && !winlator && wineIsInstalled()) {
       const wine = state.wineSettings;
       const profiles = wine.profiles.length;
       cards.push({
@@ -3416,28 +3573,31 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
       });
     }
     if (emulatorsSupported() && !winlator) {
-      cards.push(
-        {
+      if (switchEmulatorInstalled()) {
+        cards.push({
           id: "switch-emulator",
           name: t("emulators.switch.name"),
           label: t("emulators.switch.open"),
           status: switchCardStatus(emulatorsView),
           line: switchCardLine(emulatorsView),
-        },
-        {
+        });
+      }
+      if (dolphinInstalled()) {
+        cards.push({
           id: "dolphin",
           name: t("emulators.dolphin.name"),
           label: t("emulators.dolphin.open"),
           status: dolphinCardStatus(emulatorsView),
           line: emulatorsView?.managed.find((entry) => entry.id === "dolphin")?.version ?? t("app.plugins.builtIn"),
-        },
-        {
-          id: "custom-emulator",
-          name: t("emulators.custom.name"),
-          label: t("emulators.custom.open"),
-          line: customCardLine(emulatorsView),
-        },
-      );
+        });
+      }
+      // A custom emulator is the player's own entry, so it stays here.
+      cards.push({
+        id: "custom-emulator",
+        name: t("emulators.custom.name"),
+        label: t("emulators.custom.open"),
+        line: customCardLine(emulatorsView),
+      });
     }
     // Its free sources need no key, so it always works.
     cards.push({
@@ -3580,7 +3740,7 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
   };
 
   /** One label/value line of a detail panel. */
-  const pluginFact = (label: string, value: string | HTMLElement, tone = ""): HTMLElement => {
+  const pluginFact = (label: string, value: string | Node, tone = ""): HTMLElement => {
     const row = document.createElement("div");
     row.className = "plugin-fact";
     if (tone) row.dataset.tone = tone;
@@ -3592,6 +3752,23 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
     data.append(value);
     row.append(term, data);
     return row;
+  };
+
+  /** Status text plus a same-row Install button for a missing Quiky host tool. */
+  const quikyToolFactValue = (tool: QuikyInstallableTool, ready: boolean): string | DocumentFragment => {
+    if (ready) return t("app.plugins.ready");
+    const installing = quikyInstallingTool === tool;
+    const fragment = document.createDocumentFragment();
+    const label = document.createElement("span");
+    label.textContent = installing ? t("app.plugins.installingTool") : t("app.plugins.missing");
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "plugin-install-button plugin-fact__button";
+    button.dataset.pluginInstallTool = tool;
+    button.disabled = quikyInstallingTool !== null;
+    button.textContent = installing ? t("app.plugins.installingTool") : t("app.plugins.installTool");
+    fragment.append(label, button);
+    return fragment;
   };
 
   /**
@@ -3622,7 +3799,19 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
     const updateProgress = pluginManager.progressFor(plugin.id);
     const updateBusy = isPluginInstallBusy(updateProgress);
 
+    const installerPlugin = isInstallerPlugin(plugin);
     const headerActions: HTMLElement[] = [];
+    if (installerPlugin && supportsQuikyCache(platformFeatures)) {
+      const check = document.createElement("button");
+      check.type = "button";
+      check.className = "plugin-install-button";
+      check.dataset.pluginCheckTools = plugin.id;
+      check.disabled = quikyToolsChecking || quikyInstallingTool !== null;
+      check.textContent = quikyToolsChecking
+        ? t("app.plugins.checkingTools")
+        : t("app.plugins.checkTools");
+      headerActions.push(check);
+    }
     if (plugin.updateTo || updateBusy) {
       const update = document.createElement("button");
       update.type = "button";
@@ -3669,6 +3858,8 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
       ),
     );
     const trouble = pluginTrouble(plugin);
+    const quikyTools = installerPlugin ? quikyPluginStatus?.tools ?? null : null;
+    const missingTools = quikyMissingTools(quikyTools);
     if (trouble) {
       const value = document.createElement("span");
       value.textContent = trouble;
@@ -3681,8 +3872,33 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
         value.append(resume);
       }
       facts.append(pluginFact(t("app.plugins.status"), value, "warn"));
+    } else if (installerPlugin && missingTools.length > 0) {
+      facts.append(pluginFact(t("app.plugins.status"), t("app.plugins.missingTools"), "warn"));
     } else {
       facts.append(pluginFact(t("app.plugins.status"), t("app.plugins.working"), "ok"));
+    }
+    if (installerPlugin && supportsQuikyCache(platformFeatures)) {
+      if (quikyTools) {
+        facts.append(
+          pluginFact(
+            t("app.plugins.quikyToolWine"),
+            quikyTools.wine ?? t("app.plugins.quikyToolMissingWine"),
+            quikyTools.wine ? "ok" : "warn",
+          ),
+          pluginFact(
+            t("app.plugins.quikyToolAria2"),
+            quikyToolFactValue("aria2", quikyTools.aria2),
+            quikyTools.aria2 ? "ok" : "warn",
+          ),
+          pluginFact(
+            t("app.plugins.quikyToolInnoextract"),
+            quikyToolFactValue("innoextract", quikyTools.innoextract),
+            quikyTools.innoextract ? "ok" : "warn",
+          ),
+        );
+      } else if (!quikyToolsChecking) {
+        void refreshQuikyPluginStatus();
+      }
     }
     if (debug) {
       const summary = pluginHealthSummary(health);
@@ -3691,7 +3907,59 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
     }
 
     panel.replaceChildren(header, facts);
+    if (installerPlugin && supportsQuikyCache(platformFeatures)) {
+      if (!quikyLogsLoaded && !quikyLogsLoading) {
+        void refreshQuikyLogs();
+      }
+      panel.append(renderQuikyLogsSection());
+    }
     if (debug && openPluginLogId === plugin.id) panel.append(renderPluginLogPanel(plugin.id));
+  };
+
+  const renderQuikyLogsSection = (): HTMLElement => {
+    const section = document.createElement("div");
+    section.className = "quiky-logs";
+
+    const head = document.createElement("div");
+    head.className = "quiky-logs__header";
+    const heading = document.createElement("p");
+    heading.className = "plugin-detail__section quiky-logs__live";
+    const dot = document.createElement("span");
+    dot.className = "quiky-logs__dot";
+    dot.setAttribute("aria-hidden", "true");
+    heading.append(dot, document.createTextNode(t("app.plugins.quikyLogs")));
+
+    const refresh = document.createElement("button");
+    refresh.type = "button";
+    refresh.className = "plugin-text-button";
+    refresh.dataset.pluginRefreshLogs = "";
+    refresh.disabled = quikyLogsLoading;
+    refresh.textContent = t("app.plugins.quikyLogsRefresh");
+    head.append(heading, refresh);
+
+    const body = document.createElement("pre");
+    body.className = "nxnative-log quiky-logs__body";
+    body.textContent =
+      quikyLogs.length > 0
+        ? quikyLogs.map(formatQuikyLogLine).join("\n")
+        : t("app.plugins.quikyLogsEmpty");
+    section.append(head, body);
+    // Keep the tail in view once attached to the DOM.
+    queueMicrotask(() => {
+      body.scrollTop = body.scrollHeight;
+    });
+    return section;
+  };
+
+  const updateQuikyLogsInPlace = (): void => {
+    const body = refs.pluginManagedPanel.querySelector<HTMLElement>(".quiky-logs__body");
+    if (!body) return;
+    const nearBottom = body.scrollHeight - body.scrollTop - body.clientHeight < 36;
+    body.textContent =
+      quikyLogs.length > 0
+        ? quikyLogs.map(formatQuikyLogLine).join("\n")
+        : t("app.plugins.quikyLogsEmpty");
+    if (nearBottom) body.scrollTop = body.scrollHeight;
   };
 
   const renderPluginLogPanel = (pluginId: string): HTMLElement => {
@@ -3830,8 +4098,63 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
   // the shell reloads the library on its own rather than making the user find
   // a refresh.
   const installerClient = createDefaultQuikyClient();
-  installerClient.subscribe((progress) => {
+  const refreshQuikyPluginStatus = async (signal?: AbortSignal): Promise<void> => {
+    if (!supportsQuikyCache(platformFeatures) || quikyToolsChecking) return;
+    quikyToolsChecking = true;
+    renderDiscoveredPlugins();
+    try {
+      const status = await installerClient.getStatus(signal ?? new AbortController().signal);
+      if (signal?.aborted) return;
+      quikyPluginStatus = status;
+    } catch {
+      // Missing command or offline host keeps the previous answer.
+    } finally {
+      quikyToolsChecking = false;
+      if (!signal?.aborted) renderDiscoveredPlugins();
+    }
+  };
+
+  const installQuikyTool = async (tool: QuikyInstallableTool): Promise<void> => {
+    if (!supportsQuikyCache(platformFeatures) || quikyInstallingTool || !installerClient.installTool) return;
+    quikyInstallingTool = tool;
+    renderDiscoveredPlugins();
+    try {
+      const tools = await installerClient.installTool(tool);
+      quikyPluginStatus = {
+        ...(quikyPluginStatus ?? unavailableQuikyStatus()),
+        tools,
+      };
+      showToast(t("app.plugins.toolInstalled", { tool }));
+    } catch (error) {
+      showToast(quikyErrorMessage(error));
+    } finally {
+      quikyInstallingTool = null;
+      renderDiscoveredPlugins();
+    }
+  };
+  const refreshQuikyLogs = async (signal?: AbortSignal): Promise<void> => {
+    if (!supportsQuikyCache(platformFeatures) || quikyLogsLoading || !installerClient.getLogs) return;
+    quikyLogsLoading = true;
+    try {
+      const lines = await installerClient.getLogs(MAX_QUIKY_LOG_LINES, signal);
+      if (signal?.aborted) return;
+      quikyLogs = lines.slice(-MAX_QUIKY_LOG_LINES);
+      quikyLogsLoaded = true;
+    } catch {
+      // Keep any previously loaded lines.
+    } finally {
+      quikyLogsLoading = false;
+      if (!signal?.aborted) updateQuikyLogsInPlace();
+    }
+  };
+
+  const stopQuikyProgress = installerClient.subscribe((progress) => {
     if (progress.phase === "installed") void refreshLibrary();
+  });
+  const stopQuikyLogs = installerClient.subscribeLogs?.((line) => {
+    quikyLogs = [...quikyLogs, line].slice(-MAX_QUIKY_LOG_LINES);
+    quikyLogsLoaded = true;
+    updateQuikyLogsInPlace();
   });
 
   // The list beside the detail: the built-ins first, then whatever the
@@ -3964,6 +4287,88 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
     if (badge) link.append(badge);
   };
 
+  /** The catalogue half, separate so a Wine probe can refresh it in place. */
+  const renderPluginCatalog = (): void => {
+    // An iOS build downloads no code and starts no game itself, so what is left
+    // of the section there is what is built in and works: the wallpaper search.
+    refs.pluginsCatalogGroup.hidden = !platformFeatures.downloadablePlugins;
+    refs.pluginsCatalogSearch.value = state.pluginCatalogSearch;
+    const available = pluginManager.catalog().available;
+    const installedIds = new Set(pluginManager.catalog().installed.map((plugin) => plugin.id));
+    const term = state.pluginCatalogSearch.trim().toLocaleLowerCase();
+    const shelf = state.pluginCategoryFilter;
+    const winlator = isWinlatorHost(typeof navigator === "undefined" ? "" : navigator.userAgent);
+    // Built-ins that are not set up go to the catalogue; Wallpaper Searcher and
+    // the custom emulator stay beside the installed plugins whatever their state.
+    const catalogBuiltIns: Array<{
+      id: string;
+      name: string;
+      category: PluginCategory;
+      card: () => HTMLElement;
+    }> = [];
+    if (platformFeatures.localRunners && !winlator && !wineIsInstalled()) {
+      catalogBuiltIns.push({ id: "wine", name: "Wine", category: "compatibility", card: renderWineCatalogCard });
+    }
+    if (platformFeatures.localRunners && !winlator && !installedIds.has(WHISKY_PLUGIN_ID)) {
+      catalogBuiltIns.push({
+        id: WHISKY_PLUGIN_ID,
+        name: "Whisky",
+        category: "compatibility",
+        card: renderWhiskyCatalogCard,
+      });
+    }
+    if (emulatorsSupported() && !winlator && !switchEmulatorInstalled()) {
+      catalogBuiltIns.push({
+        id: "switch-emulator",
+        name: t("emulators.switch.name"),
+        category: "emulation",
+        card: () => renderEmulatorCatalogCard("switch-emulator", t("emulators.switch.name"), t("emulators.switch.open")),
+      });
+    }
+    if (emulatorsSupported() && !winlator && !dolphinInstalled()) {
+      catalogBuiltIns.push({
+        id: "dolphin",
+        name: t("emulators.dolphin.name"),
+        category: "emulation",
+        card: () => renderEmulatorCatalogCard("dolphin", t("emulators.dolphin.name"), t("emulators.dolphin.open")),
+      });
+    }
+    if (nxnativeAvailable && !nxnativeInstalled) {
+      catalogBuiltIns.push({
+        id: "nxnative",
+        name: t("nxnative.name"),
+        category: "emulation",
+        card: renderRemovedNxnativeCard,
+      });
+    }
+    if (dlss5Available && !dlss5Installed) {
+      catalogBuiltIns.push({
+        id: "dlss5",
+        name: t("dlss5.name"),
+        category: "visuals",
+        card: renderRemovedDlss5Card,
+      });
+    }
+    const matches = available.filter((entry) => matchesCatalog(entry, term, shelf));
+    renderCategoryFilters(
+      catalogCategories([...available, ...catalogBuiltIns.map(({ id, name }) => ({ id, name }))]),
+    );
+    renderUpdateBadge();
+    const soon = renderComingSoonPlugins(term);
+    const builtInCardsToShow = catalogBuiltIns
+      .filter((entry) => (!shelf || shelf === entry.category) && (!term || entry.name.toLocaleLowerCase().includes(term)))
+      .map((entry) => entry.card());
+    refs.pluginsCatalogList.replaceChildren(...builtInCardsToShow, ...matches.map(renderPluginCatalogCard), ...soon);
+    refs.pluginsCatalogEmpty.hidden = builtInCardsToShow.length + matches.length + soon.length > 0;
+    // An empty registry and a search that matched nothing are different
+    // problems, and telling the user to refine a search they never typed is
+    // the kind of dead end this panel used to have.
+    refs.pluginsCatalogEmpty.textContent =
+      available.length + catalogBuiltIns.length === 0
+        ? t("app.plugins.noneToInstall")
+        : t("app.plugins.noMatch");
+  };
+
   const renderPluginList = (): void => {
     const installed = pluginManager.catalog().installed;
     // A plugin removed while its detail was open leaves nothing to show.
@@ -4016,32 +4421,7 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
       if (view === "switch-emulator" || view === "dolphin" || view === "custom-emulator") void emulatorPanels?.refresh();
     }
 
-    // An iOS build downloads no code and starts no game itself, so what is left
-    // of the section there is what is built in and works: the wallpaper search.
-    refs.pluginsCatalogGroup.hidden = !platformFeatures.downloadablePlugins;
-    refs.pluginsCatalogSearch.value = state.pluginCatalogSearch;
-    const available = pluginManager.catalog().available;
-    const term = state.pluginCatalogSearch.trim().toLocaleLowerCase();
-    const matches = available.filter((entry) => matchesCatalog(entry, term, state.pluginCategoryFilter));
-    renderCategoryFilters(catalogCategories(available));
-    renderUpdateBadge();
-    const soon = renderComingSoonPlugins(term);
-    const removedBuiltIn: HTMLElement[] = [];
-    if (nxnativeAvailable && !nxnativeInstalled && (!term || t("nxnative.name").toLocaleLowerCase().includes(term))) {
-      removedBuiltIn.push(renderRemovedNxnativeCard());
-    }
-    if (dlss5Available && !dlss5Installed && (!term || t("dlss5.name").toLocaleLowerCase().includes(term))) {
-      removedBuiltIn.push(renderRemovedDlss5Card());
-    }
-    refs.pluginsCatalogList.replaceChildren(...removedBuiltIn, ...matches.map(renderPluginCatalogCard), ...soon);
-    refs.pluginsCatalogEmpty.hidden = matches.length + soon.length + removedBuiltIn.length > 0;
-    // An empty registry and a search that matched nothing are different
-    // problems, and telling the user to refine a search they never typed is
-    // the kind of dead end this panel used to have.
-    refs.pluginsCatalogEmpty.textContent =
-      available.length === 0
-        ? t("app.plugins.noneToInstall")
-        : t("app.plugins.noMatch");
+    renderPluginCatalog();
   };
 
   /**
@@ -4049,7 +4429,7 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
    * uses, and Switch's checklist. Both are reads; nothing is set up here.
    */
   const loadPluginCardFacts = async (signal: AbortSignal): Promise<void> => {
-    const [stream, nxnative, dlss5] = await Promise.all([
+    const [stream, nxnative, dlss5, quikyStatus] = await Promise.all([
       gameStreamClient.load(signal).catch(() => null),
       nxnativeAvailable && nxnativeInstalled
         ? invoke<NxnativeStatus>("nxnative_status").catch(() => null)
@@ -4057,11 +4437,15 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
       dlss5Available && dlss5Installed
         ? invoke<Dlss5Status>("dlss5_status").catch(() => null)
         : Promise.resolve(null),
+      supportsQuikyCache(platformFeatures)
+        ? installerClient.getStatus(signal).catch(() => null)
+        : Promise.resolve(null),
     ]);
     if (signal.aborted) return;
     if (stream && !gamestreamSetup.snapshot().opened) streamingHost = stream.host.trim();
     if (nxnative) nxnativeStatus = nxnative;
     if (dlss5) dlss5Status = dlss5;
+    if (quikyStatus) quikyPluginStatus = quikyStatus;
     void emulatorPanels?.refresh();
     renderDiscoveredPlugins();
   };
@@ -4288,6 +4672,7 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
         renderWineSettingsPanel();
       }
       renderDiscoveredPlugins();
+      renderPluginCatalog();
       return;
     }
 
@@ -4308,8 +4693,9 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
     if (render) {
       renderWineSettingsPanel();
     }
-    // The Wine card says whether the runner is ready.
+    // Wine moves between "mine" and the catalogue as its runner changes.
     renderDiscoveredPlugins();
+    renderPluginCatalog();
   };
 
   const setWineProfileEnabled = async (profileId: string, enabled: boolean): Promise<void> => {
@@ -6127,7 +6513,9 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
           await locateGame(game);
         } else if (hasStoreChoices(game)) {
           await offerStoreChoices(game.id, refs.playLaunchMenu, closeLaunchMenu);
-        } else if (game.source === "steam" && game.installState === "installing") {
+        } else if (game.installState === "installing") {
+          // Any in-flight install (Steam, Epic or Quiky) reports itself rather
+          // than falling through to a generic showcase toast.
           showToast(t("app.launch.alreadyDownloading", { title: game.title }));
         } else if (
           game.source === "steam" &&
@@ -6137,10 +6525,6 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
         } else if (game.source === "steam") {
           showToast(t("app.launch.openingSteam", { title: game.title }));
           await invoke("install_steam_game", { gameId: game.id });
-        } else if (game.source === "epic" && game.installState === "installing") {
-          // The download the launcher is already running is the answer here,
-          // not a reason to start a second one.
-          showToast(t("app.launch.alreadyDownloading", { title: game.title }));
         } else if (game.source === "epic" && isEpicMacPcInstallable(game, platformFeatures.epicSelfDownload)) {
           await offerEpicPcInstall(game, refs.playLaunchMenu, closeLaunchMenu);
         } else if (game.source === "epic") {
@@ -6407,6 +6791,15 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
     // One colour for the one figure the host measures: full when there is a
     // cache, empty once it has been cleared.
     if (bar) bar.style.width = state.dataUsage.derivedCacheBytes > 0 ? "100%" : "0%";
+    const quikyHint = root.querySelector<HTMLElement>("#quiky-cache-hint");
+    const quikyClear = root.querySelector<HTMLButtonElement>("#clear-quiky-cache");
+    const hasQuikyData = state.quikyCacheUsage.bytes > 0 || state.quikyCacheUsage.entries > 0;
+    if (quikyHint) {
+      quikyHint.textContent = hasQuikyData
+        ? t("app.data.quikyCacheHint", { size: formatDataSize(state.quikyCacheUsage.bytes) })
+        : t("app.data.quikyCacheEmpty");
+    }
+    if (quikyClear) quikyClear.disabled = !hasQuikyData;
   };
 
   /**
@@ -6670,6 +7063,16 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
         showToast(messageFromError(error, t("app.data.loadFailed")));
       }
     }
+    await platformFeaturesLoaded;
+    if (request !== settingsRequest || !supportsQuikyCache(platformFeatures)) return;
+    try {
+      const quikyUsage = normaliseQuikyCacheUsage(await invoke<unknown>("get_quiky_cache_usage"));
+      if (request !== settingsRequest) return;
+      state.quikyCacheUsage = quikyUsage;
+      renderDataUsage();
+    } catch {
+      // Builds without the installer plugin host omit this command.
+    }
   };
 
   const renderWallpaperCredentials = (): void => {
@@ -6806,6 +7209,35 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
       showToast(messageFromError(error, t("app.data.clearFailed")));
     } finally {
       if (clear) clear.disabled = false;
+    }
+  };
+
+  const clearQuikyCache = async (): Promise<void> => {
+    const clear = root.querySelector<HTMLButtonElement>("#clear-quiky-cache");
+    if (clear) clear.disabled = true;
+    const before = state.quikyCacheUsage;
+    try {
+      const after = isTauriRuntime()
+        ? normaliseQuikyCacheUsage(await invoke<unknown>("clear_quiky_cache"))
+        : { bytes: 0, entries: 0, activeEntries: 0 };
+      state.quikyCacheUsage = after;
+      renderDataUsage();
+      const freedBytes = Math.max(0, before.bytes - after.bytes);
+      const removedEntries = Math.max(0, before.entries - after.entries);
+      if (freedBytes > 0 || removedEntries > 0) {
+        showToast(
+          after.activeEntries > 0
+            ? t("app.data.quikyCacheClearedKeepingActive", { size: formatDataSize(freedBytes) })
+            : t("app.data.quikyCacheCleared", { size: formatDataSize(freedBytes) }),
+        );
+      } else if (after.activeEntries > 0) {
+        showToast(t("app.data.quikyCacheActiveOnly"));
+      } else {
+        showToast(t("app.data.quikyCacheAlreadyEmpty"));
+      }
+    } catch (error) {
+      showToast(messageFromError(error, t("app.data.quikyCacheClearFailed")));
+      renderDataUsage();
     }
   };
 
@@ -7580,6 +8012,47 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
       showToast(payload.message);
       void refreshLibrary();
     });
+    // Quiky installs project into the Library the moment they start and stream
+    // live percentages here so the hero bar and card meter stay in step.
+    void listen<QuikyProgress>(QUIKY_PROGRESS_EVENT, (event) => {
+      const payload = event.payload;
+      if (!payload || typeof payload.slug !== "string") return;
+      const targetId = payload.gameId || `quiky:${payload.slug}`;
+      if (
+        payload.phase === "queued" ||
+        payload.phase === "downloading" ||
+        payload.phase === "extracting"
+      ) {
+        const existing = state.games.find((game) => game.id === targetId);
+        if (!existing) {
+          void refreshLibrary();
+          return;
+        }
+        const percent = Number.isFinite(payload.percent)
+          ? Math.min(100, Math.max(0, Math.round(payload.percent)))
+          : (existing.installPercent ?? 0);
+        const nextMeta = payload.message || existing.metadata;
+        if (
+          existing.installState !== "installing" ||
+          existing.installPercent !== percent ||
+          existing.metadata !== nextMeta
+        ) {
+          existing.installState = "installing";
+          existing.installPercent = percent;
+          existing.metadata = nextMeta;
+          renderSelection();
+        }
+        return;
+      }
+      if (
+        payload.phase === "installed" ||
+        payload.phase === "failed" ||
+        payload.phase === "cancelled"
+      ) {
+        if (payload.message) showToast(payload.message);
+        void refreshLibrary();
+      }
+    });
   }
 
   const loadAboutVersions = async (request = settingsRequest): Promise<void> => {
@@ -8058,6 +8531,8 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
       pluginId === "wine" ||
       pluginId === "nxnative" ||
       pluginId === "dlss5" ||
+      pluginId === "switch-emulator" ||
+      pluginId === "dolphin" ||
       pluginId === "wallpaper-searcher" ||
       pluginId === "game-streaming" ||
       pluginId?.startsWith(MANAGED_PLUGIN_VIEW)
@@ -8113,6 +8588,21 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
     }
     if (target?.closest("[data-plugin-refresh-registry]")) {
       void pluginManager.refreshCatalog();
+      return;
+    }
+    if (target?.closest("[data-plugin-check-tools]")) {
+      void refreshQuikyPluginStatus();
+      void refreshQuikyLogs();
+      return;
+    }
+    if (target?.closest("[data-plugin-refresh-logs]")) {
+      void refreshQuikyLogs();
+      return;
+    }
+    const installTool = target?.closest<HTMLButtonElement>("[data-plugin-install-tool]")?.dataset
+      .pluginInstallTool;
+    if (installTool === "innoextract" || installTool === "aria2") {
+      void installQuikyTool(installTool);
       return;
     }
     const resumeId = target?.closest<HTMLButtonElement>("[data-plugin-resume]")?.dataset.pluginResume;
@@ -8184,6 +8674,8 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
       void openDataFolder();
     } else if (action === "clear-derived") {
       void clearDerivedData();
+    } else if (action === "clear-quiky-cache" && supportsQuikyCache(platformFeatures)) {
+      void clearQuikyCache();
     } else if (action === "check-updates" && platformFeatures.selfUpdates) {
       void runUpdateAction();
     }
@@ -8765,6 +9257,8 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
     if (updateButton) updateButton.hidden = !features.selfUpdates;
     const dataFolderRow = document.querySelector<HTMLElement>("#data-folder-row");
     if (dataFolderRow) dataFolderRow.hidden = !features.showsDataFolder;
+    const quikyCacheRow = document.querySelector<HTMLElement>("#quiky-cache-row");
+    if (quikyCacheRow) quikyCacheRow.hidden = !supportsQuikyCache(features);
     if (!features.storeChoices) return;
     // On iOS the Library's button reads both: an Epic game has no launcher to
     // ask there, and a GOG or Epic game goes to Playport if anywhere.
@@ -8840,6 +9334,8 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
     launchSplash.dispose();
     stopWatchingPluginUpdates();
     stopWatchingPluginStoreTabs();
+    stopQuikyProgress();
+    stopQuikyLogs?.();
   };
 }
 
@@ -9823,7 +10319,7 @@ function shell(): string {
                    catalogue runs underneath. -->
               <section id="plugins-catalog-panel" class="plugins-page" data-settings-searchable>
                 <div class="plugins-split">
-                  <div id="plugins-installed-list" class="plugins-mine" aria-label="${t("app.plugin.installed")}"></div>
+                  <div id="plugins-installed-list" class="plugins-mine plugins-mine--scrollable" aria-label="${t("app.plugin.installed")}"></div>
                   <div id="plugins-detail" class="plugins-detail">
                     <section id="wallpaper-plugin-panel" class="plugin-detail" aria-labelledby="wallpaper-plugin-title" hidden>
                       <header class="plugin-detail__header">
@@ -9989,13 +10485,15 @@ function shell(): string {
                 <div id="plugins-catalog-group" class="plugins-group plugins-group--catalog">
                   <div class="plugins-group__header">
                     <h2 class="plugins-group__title">${t("app.plugins.catalogue")}</h2>
-                    <label class="plugins-search">
-                      ${icon("search")}
-                      <input id="plugins-catalog-search" type="search" class="plugins-search__input" placeholder="${t("app.plugins.searchPlaceholder")}" aria-label="${t("app.plugins.searchAria")}" />
-                    </label>
+                    <div class="plugins-group__controls">
+                      <label class="plugins-search">
+                        ${icon("search")}
+                        <input id="plugins-catalog-search" type="search" class="plugins-search__input" placeholder="${t("app.plugins.searchPlaceholder")}" aria-label="${t("app.plugins.searchAria")}" />
+                      </label>
+                    </div>
                     <div class="plugins-group__header-actions">
+                      <button type="button" class="plugin-install-button plugins-group__add" data-plugin-install-file title="${t("app.plugins.installFile")}" aria-label="${t("app.plugins.installFile")}">${icon("folder")}<span>${t("app.plugins.addPlugin")}</span></button>
                       <button type="button" class="settings-button settings-button--quiet plugins-group__action" data-plugin-refresh-registry title="${t("app.plugins.refresh")}" aria-label="${t("app.plugins.refresh")}">${icon("refresh")}</button>
-                      <button type="button" class="settings-button settings-button--quiet plugins-group__action plugins-debug-only" data-plugin-install-file title="${t("app.plugins.installFile")}" aria-label="${t("app.plugins.installFile")}">${icon("folder")}</button>
                     </div>
                   </div>
                   <div id="plugins-catalog-filters" class="plugins-filters" hidden></div>
@@ -10019,6 +10517,13 @@ function shell(): string {
                     <small>${t("app.data.cacheHint")}</small>
                   </div>
                   <button id="clear-derived-cache" type="button" class="plugin-install-button" data-settings-action="clear-derived">${t("app.data.clear")}</button>
+                </div>
+                <div id="quiky-cache-row" class="settings-row">
+                  <div class="settings-row__copy">
+                    <strong>${t("app.data.quikyCacheTitle")}</strong>
+                    <small id="quiky-cache-hint">${t("app.data.quikyCacheEmpty")}</small>
+                  </div>
+                  <button id="clear-quiky-cache" type="button" class="plugin-install-button" data-settings-action="clear-quiky-cache" disabled>${t("app.data.clear")}</button>
                 </div>
                 <div id="data-folder-row" class="settings-row">
                   <div class="settings-row__copy">

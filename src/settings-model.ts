@@ -74,6 +74,12 @@ export interface DataUsage {
   refreshedAt: string | null;
 }
 
+export interface QuikyCacheUsage {
+  bytes: number;
+  entries: number;
+  activeEntries: number;
+}
+
 export const DEFAULT_PREFERENCES: Readonly<Preferences> = Object.freeze({
   startPage: "library",
   language: "system",
@@ -241,6 +247,15 @@ export function normaliseDataUsage(value: unknown): DataUsage {
       (typeof refreshedAtEpochMs === "number" && Number.isFinite(refreshedAtEpochMs)
         ? new Date(refreshedAtEpochMs).toISOString()
         : null),
+  };
+}
+
+export function normaliseQuikyCacheUsage(value: unknown): QuikyCacheUsage {
+  const record = asRecord(value);
+  return {
+    bytes: nonNegativeNumber(record.bytes),
+    entries: nonNegativeNumber(record.entries),
+    activeEntries: nonNegativeNumber(record.activeEntries ?? record.active_entries),
   };
 }
 

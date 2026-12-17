@@ -64,10 +64,16 @@ export function pluginCategory(
  */
 /**
  * The plugins that have a real logo of their own, matched on id or name. The
- * rest get a glyph on their shelf's colour.
+ * rest get a glyph on their shelf's colour. These are the projects' own icons
+ * (WineHQ, Whisky, Moonlight, NVIDIA, Quiky, Dolphin, Lichii, NxNative), not
+ * invented marks.
  */
 const PLUGIN_LOGOS: ReadonlyArray<{ match: RegExp; src: string }> = [
   { match: /\bwine\b/, src: "/media/plugins/wine.png" },
+  { match: /whisky/, src: "/media/plugins/whisky.png" },
+  { match: /nxnative|native switch/, src: "/media/plugins/nxnative.png" },
+  { match: /dolphin/, src: "/media/plugins/dolphin.png" },
+  { match: /switch/, src: "/media/plugins/switch.png" },
   { match: /moonlight|gamestream/, src: "/media/plugins/moonlight.png" },
   { match: /quiky/, src: "/media/plugins/quiky.png" },
   { match: /dlss/, src: "/media/plugins/dlss5.png" },

@@ -45,15 +45,21 @@ async function settle(): Promise<void> {
 }
 
 const USAGE = { derivedCacheBytes: 3 * 1024 ** 2, derivedCacheEntries: 12, refreshedAtEpochMs: null };
+const QUIKY_USAGE = { bytes: 2.8 * 1024 ** 3, entries: 1, activeEntries: 0 };
 
 let detachShell: (() => void) | null = null;
 let root: HTMLElement;
 
-async function mountOnStorage(features: Record<string, boolean> = {}): Promise<void> {
+async function mountOnStorage(
+  features: Record<string, boolean> = {},
+  quikyUsage = QUIKY_USAGE,
+): Promise<void> {
   tauri.invoke.mockImplementation(async (command: string) => {
     if (command === "get_platform_features") return features;
     if (command === "get_data_usage") return USAGE;
     if (command === "clear_derived_cache") return { derivedCacheBytes: 0, derivedCacheEntries: 0 };
+    if (command === "get_quiky_cache_usage") return quikyUsage;
+    if (command === "clear_quiky_cache") return { bytes: 0, entries: 0, activeEntries: 0 };
     return undefined;
   });
   document.body.replaceChildren();
@@ -109,5 +115,25 @@ describe("Settings › Storage", () => {
     root.querySelector<HTMLButtonElement>("#open-data-folder")!.click();
     await settle();
     expect(tauri.invoke).not.toHaveBeenCalledWith("open_data_folder");
+  });
+
+  it("shows and clears the aria2/Quiky download cache", async () => {
+    await mountOnStorage();
+    const hint = root.querySelector<HTMLElement>("#quiky-cache-hint")!;
+    const button = root.querySelector<HTMLButtonElement>("#clear-quiky-cache")!;
+    expect(hint.textContent).toContain("2.8 GB");
+    expect(button.disabled).toBe(false);
+
+    button.click();
+    await settle();
+    expect(tauri.invoke).toHaveBeenCalledWith("clear_quiky_cache");
+    expect(hint.textContent).toContain("Empty");
+    expect(button.disabled).toBe(true);
+  });
+
+  it("hides the download cache action on store-reviewed builds", async () => {
+    await mountOnStorage({ downloadablePlugins: false, localRunners: false });
+    expect(root.querySelector<HTMLElement>("#quiky-cache-row")?.hidden).toBe(true);
+    expect(tauri.invoke).not.toHaveBeenCalledWith("get_quiky_cache_usage");
   });
 });

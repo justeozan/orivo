@@ -900,6 +900,14 @@ fn count_resources(dir: &Path) -> usize {
 }
 
 fn has_exe(dir: &Path) -> bool {
+    has_file_with_extension(dir, &["exe"])
+}
+
+fn has_playable_payload(dir: &Path) -> bool {
+    has_file_with_extension(dir, &["exe", "nsp", "xci", "nro", "iso", "rvz", "wbfs", "gcz"])
+}
+
+fn has_file_with_extension(dir: &Path, extensions: &[&str]) -> bool {
     let mut stack = vec![dir.to_path_buf()];
     while let Some(current) = stack.pop() {
         let Ok(entries) = fs::read_dir(&current) else {
@@ -909,16 +917,20 @@ fn has_exe(dir: &Path) -> bool {
             let path = entry.path();
             if path.is_dir() {
                 stack.push(path);
-            } else if path
-                .extension()
-                .and_then(|ext| ext.to_str())
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
-            {
+            } else if path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| {
+                extensions
+                    .iter()
+                    .any(|wanted| ext.eq_ignore_ascii_case(wanted))
+            }) {
                 return true;
             }
         }
     }
     false
+}
+
+fn needs_fgpack_audio_stage(fgpacks: &[PathBuf], install_dir: &Path) -> bool {
+    !fgpacks.is_empty() || install_dir.join("inner.fgpack.x5").is_file()
 }
 
 fn remove_partial_audio(dir: &Path) -> Result<(), FitGirlError> {
@@ -1108,6 +1120,26 @@ pub fn install_fitgirl(
         })
         .collect::<Vec<_>>();
     fgpacks.sort();
+
+    // Only some FitGirl repacks (notably Unity/FMOD builds) stage recompressed
+    // audio as `.fgpack` chunks + `inner.fgpack.x5`. Standard PC and console
+    // repacks finish directly once every `fg-*.bin` archive has been extracted.
+    if !needs_fgpack_audio_stage(&fgpacks, install_dir) {
+        if !has_playable_payload(install_dir) {
+            return Err(FitGirlError::Invalid(
+                "no game executable or ROM was extracted".into(),
+            ));
+        }
+        let installed_bytes = dir_size(install_dir)?;
+        progress("done", 100, "FitGirl repack installed".into());
+        return Ok(FitGirlReport {
+            archives: bins.len(),
+            fgpacks: 0,
+            resource_files: 0,
+            installed_bytes,
+        });
+    }
+
     if fgpacks.is_empty() {
         return Err(FitGirlError::Invalid(
             "no .fgpack audio chunks were extracted".into(),
@@ -1408,5 +1440,36 @@ mod tests {
             &AtomicBool::new(false),
         );
         assert!(matches!(result, Err(FitGirlError::Invalid(_))));
+    }
+
+    #[test]
+    fn fgpack_audio_stage_is_optional_when_repack_has_no_fgpack_or_x5() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!needs_fgpack_audio_stage(&[], dir.path()));
+
+        let x5 = dir.path().join("inner.fgpack.x5");
+        fs::write(&x5, b"FILE inner.fgpack.x5\r\nHDIFF13&").unwrap();
+        assert!(needs_fgpack_audio_stage(&[], dir.path()));
+        fs::remove_file(&x5).unwrap();
+
+        let fgpack = dir.path().join("01.fgpack");
+        fs::write(&fgpack, b"ogg").unwrap();
+        assert!(needs_fgpack_audio_stage(&[fgpack], dir.path()));
+    }
+
+    #[test]
+    fn playable_payload_accepts_windows_executables_and_console_roms() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!has_playable_payload(dir.path()));
+
+        let rom = dir.path().join("SMBW.nsp");
+        fs::write(&rom, b"PFS0").unwrap();
+        assert!(has_playable_payload(dir.path()));
+        fs::remove_file(&rom).unwrap();
+
+        let sub = dir.path().join("bin");
+        fs::create_dir_all(&sub).unwrap();
+        fs::write(sub.join("game.exe"), b"MZ").unwrap();
+        assert!(has_playable_payload(dir.path()));
     }
 }

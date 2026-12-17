@@ -651,6 +651,10 @@ export function createGameDetailPage(options: GameDetailPageOptions): AppPage {
   /** The installer for a repack offered beside the purchase; one per activation. */
   let quiky: QuikyController | null = null;
   let quikyOff: (() => void) | null = null;
+  /** Repack picked from the search menu for the game currently on screen. */
+  let selectedQuickySlug: string | null = null;
+  /** Prevents repeating the same async failure toast on unrelated ticks. */
+  let lastQuickyFailureKey: string | null = null;
   /** Where the store card stood when this game was opened, until its first paint takes it. */
   let pendingOpen: OpenOrigin | null = null;
 
@@ -669,12 +673,12 @@ export function createGameDetailPage(options: GameDetailPageOptions): AppPage {
     if (shouldRender) render();
   };
 
-  const showTransientStatus = (message: string): void => {
+  const showTransientStatus = (message: string, durationMs = 4_500): void => {
     if (statusTimer) clearTimeout(statusTimer);
     statusTimer = setTimeout(() => {
       statusTimer = null;
       dispatch({ type: "status-changed", message: "" });
-    }, 4_500);
+    }, durationMs);
     dispatch({ type: "status-changed", message });
   };
 
@@ -1065,6 +1069,21 @@ export function createGameDetailPage(options: GameDetailPageOptions): AppPage {
     if (detail.primaryAction === "play") return null;
     const status = quiky?.status();
     if (!status?.available) return null;
+    // A repack the user already picked (or that is actively downloading for
+    // this game) stays bound to the button even when its repack title carries
+    // edition suffixes that differ from the Store's short title.
+    if (selectedQuickySlug) {
+      const picked = status.titles.find((entry) => entry.slug === selectedQuickySlug) ?? null;
+      if (picked) {
+        const progress = quiky?.progressFor(picked.slug) ?? null;
+        if (!picked.installed || isQuikyBusy(progress)) return { kind: "title", title: picked };
+      }
+    }
+    const bound = quiky?.titleForGame(detail.id) ?? null;
+    if (bound) {
+      const progress = quiky?.progressFor(bound.slug) ?? null;
+      if (!bound.installed || isQuikyBusy(progress)) return { kind: "title", title: bound };
+    }
     const title = matchTitle(status.titles, detail.title);
     if (title) return title.installed ? null : { kind: "title", title };
     return status.searchable && !detail.owned ? { kind: "search" } : null;
@@ -1075,6 +1094,8 @@ export function createGameDetailPage(options: GameDetailPageOptions): AppPage {
     quikyOff = null;
     quiky?.dispose();
     quiky = null;
+    selectedQuickySlug = null;
+    lastQuickyFailureKey = null;
   };
 
   const handleQuickyInstall = async (slug: string): Promise<void> => {
@@ -1082,6 +1103,7 @@ export function createGameDetailPage(options: GameDetailPageOptions): AppPage {
     const context = activation;
     const gameId = state.gameId;
     if (!controller || !isActive(context) || !gameId) return;
+    selectedQuickySlug = slug;
     // One control, two jobs: while the host works on it, it is the way out.
     if (isQuikyBusy(controller.progressFor(slug))) {
       await controller.cancel(slug);
@@ -1089,7 +1111,10 @@ export function createGameDetailPage(options: GameDetailPageOptions): AppPage {
     }
     await controller.install(slug, gameId);
     const progress = controller.progressFor(slug);
-    if (progress?.phase === "failed" && progress.message) showTransientStatus(progress.message);
+    if (progress?.phase === "failed" && progress.message) {
+      lastQuickyFailureKey = `${slug}:${progress.message}`;
+      showTransientStatus(progress.message);
+    }
   };
 
   /**
@@ -1125,7 +1150,11 @@ export function createGameDetailPage(options: GameDetailPageOptions): AppPage {
     if (!isFresh(context, gameId)) return;
     const exact = matchTitle(hits, query);
     if (exact) {
-      if (!exact.installed) await handleQuickyInstall(exact.slug);
+      if (!exact.installed) {
+        await handleQuickyInstall(exact.slug);
+        return;
+      }
+      showTransientStatus(t("store.quiky.installed"));
       return;
     }
     const choices = hits
@@ -1133,11 +1162,16 @@ export function createGameDetailPage(options: GameDetailPageOptions): AppPage {
       .map((hit) => ({
         id: hit.slug,
         label: hit.title,
-        detail:
-          hit.source === "fitgirl" ? t("store.quiky.fitgirl") : t("store.quiky.windowsInstaller"),
+        detail: hit.cached
+          ? t("store.quiky.cached")
+          : hit.source === "fitgirl"
+            ? t("store.quiky.fitgirl")
+            : t("store.quiky.windowsInstaller"),
       }));
     if (choices.length === 0) {
-      showTransientStatus(t("store.quiky.empty"));
+      showTransientStatus(
+        hits.length > 0 ? t("store.quiky.installed") : t("store.quiky.empty"),
+      );
       return;
     }
     fillStoreChoiceMenu(menu, choices, (choice) => {
@@ -1162,6 +1196,16 @@ export function createGameDetailPage(options: GameDetailPageOptions): AppPage {
   const onQuickyChange = (): void => {
     if (!state.detail) return;
     const offer = quickyOfferFor(state.detail);
+    if (offer?.kind === "title") {
+      const progress = quiky?.progressFor(offer.title.slug) ?? null;
+      if (progress?.phase === "failed" && progress.message) {
+        const key = `${offer.title.slug}:${progress.message}`;
+        if (key !== lastQuickyFailureKey) {
+          lastQuickyFailureKey = key;
+          showTransientStatus(progress.message, 9_000);
+        }
+      }
+    }
     const button = pageRoot?.querySelector<HTMLElement>(".gd-quicky-install") ?? null;
     if (offer?.kind === "title" && button?.dataset.slug === offer.title.slug) {
       paintQuickyInstall(button, offer.title);
@@ -1769,6 +1813,7 @@ export function createGameDetailPage(options: GameDetailPageOptions): AppPage {
     const fill = button.querySelector<HTMLElement>(".gd-quicky-install__fill");
     if (fill) fill.style.width = busy ? `${quikyPercent(progress)}%` : "0%";
     button.dataset.phase = progress?.phase ?? "idle";
+    button.title = progress?.message ?? "";
     button.setAttribute(
       "aria-label",
       busy

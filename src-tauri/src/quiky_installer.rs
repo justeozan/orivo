@@ -20,9 +20,9 @@ use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     fs,
-    io::Write,
+    io::{self, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
@@ -38,6 +38,7 @@ use tauri::{AppHandle, Emitter, State};
 /// broadcast to the capability-free authentication WebView.
 const MAIN_WINDOW_LABEL: &str = "main";
 pub const QUIKY_PROGRESS_EVENT: &str = "quiky-install-status";
+pub const QUIKY_LOG_EVENT: &str = "quiky-install-log";
 
 const CATALOG_ASSET: &str = "assets/catalog.json";
 const MAX_CATALOG_BYTES: u64 = 512 * 1024;
@@ -140,7 +141,18 @@ pub struct QuikyTitleView {
     /// `fitgirl`, `inno` or `nsis`; the Store uses it only for a badge.
     pub source: String,
     pub installed: bool,
+    /// True when the downloaded package/repack is already in cache and ready to unpack.
+    pub cached: bool,
     pub install_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuikyToolsView {
+    /// Detected Wine runtime label (`Whisky`, `Wine-Staging`, or `Wine`), or none.
+    pub wine: Option<String>,
+    pub aria2: bool,
+    pub innoextract: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -154,6 +166,11 @@ pub struct QuikyStatusView {
     pub version: String,
     pub message: String,
     pub titles: Vec<QuikyTitleView>,
+    /// Installs currently in flight, so a page reopened mid-download picks up
+    /// the bar and percentage without waiting for the next event tick.
+    pub active: Vec<QuikyProgressView>,
+    /// Availability of host tools required to download and unpack repacks.
+    pub tools: QuikyToolsView,
 }
 
 impl QuikyStatusView {
@@ -165,6 +182,8 @@ impl QuikyStatusView {
             version: String::new(),
             message: message.into(),
             titles: Vec::new(),
+            active: Vec::new(),
+            tools: QuikyToolsView::default(),
         }
     }
 }
@@ -173,10 +192,39 @@ impl QuikyStatusView {
 #[serde(rename_all = "camelCase")]
 pub struct QuikyProgressView {
     pub slug: String,
+    pub title: String,
+    pub game_id: Option<String>,
     pub phase: &'static str,
     pub percent: u8,
     pub message: String,
     pub install_path: Option<String>,
+}
+
+/// Snapshot of an in-flight install used by the Library and Game Detail
+/// projections so a downloading game appears in the Library immediately.
+#[derive(Debug, Clone)]
+pub struct ActiveQuikyInstall {
+    pub slug: String,
+    pub title: String,
+    pub game_id: Option<String>,
+    pub phase: &'static str,
+    pub percent: u8,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuikyCacheUsageView {
+    /// Bytes occupied by inactive download folders/files that can be cleared.
+    pub bytes: u64,
+    /// Number of inactive download entries in the cache folder.
+    pub entries: u64,
+    /// Number of active downloads skipped to avoid corrupting in-flight installs.
+    pub active_entries: u64,
+}
+
+fn is_busy_phase(phase: &str) -> bool {
+    matches!(phase, "queued" | "downloading" | "extracting")
 }
 
 // ---------------------------------------------------------------------------
@@ -185,6 +233,8 @@ pub struct QuikyProgressView {
 
 #[derive(Debug)]
 struct InstallJob {
+    title: ResolvedTitle,
+    game_id: Option<String>,
     cancelled: Arc<AtomicBool>,
     progress: Mutex<QuikyProgressView>,
 }
@@ -201,6 +251,9 @@ pub struct QuikyService {
     /// slug and nothing else; `start_quiky_install` resolves it back through
     /// this map, so a page URL or a magnet never crosses the IPC boundary.
     dynamic_titles: Mutex<BTreeMap<String, ResolvedTitle>>,
+    /// Serialises Homebrew-backed host tool installs so two clicks never collide
+    /// on Homebrew's lock.
+    tool_install_in_progress: AtomicBool,
 }
 
 impl QuikyService {
@@ -219,6 +272,7 @@ impl QuikyService {
             host_version,
             jobs: Mutex::new(BTreeMap::new()),
             dynamic_titles: Mutex::new(BTreeMap::new()),
+            tool_install_in_progress: AtomicBool::new(false),
         }
     }
 
@@ -252,6 +306,172 @@ impl QuikyService {
 
     fn dynamic_title(&self, slug: &str) -> Option<ResolvedTitle> {
         self.dynamic_titles.lock().ok()?.get(slug).cloned()
+    }
+
+    fn has_cached_package(&self, title: &ResolvedTitle) -> bool {
+        match title.kind {
+            InstallerKind::Fitgirl => {
+                let dir = self.downloads_root.join(&title.slug).join("fitgirl");
+                quiky_host::fitgirl::find_repack_dir(&dir).is_some()
+                    && !has_aria2_control_files(&dir)
+            }
+            InstallerKind::Inno | InstallerKind::Nsis => {
+                let package = self.downloads_root.join(&title.slug).join("installer.exe");
+                package.is_file()
+                    && (title.download_bytes == 0
+                        || package
+                            .metadata()
+                            .is_ok_and(|meta| meta.len() == title.download_bytes))
+            }
+        }
+    }
+
+    pub fn active_installs(&self) -> Vec<ActiveQuikyInstall> {
+        let Ok(jobs) = self.jobs.lock() else {
+            return Vec::new();
+        };
+        jobs.values()
+            .filter_map(|job| {
+                let progress = job.progress.lock().ok()?.clone();
+                if !is_busy_phase(progress.phase) {
+                    return None;
+                }
+                Some(ActiveQuikyInstall {
+                    slug: progress.slug,
+                    title: job.title.title.clone(),
+                    game_id: job.game_id.clone(),
+                    phase: progress.phase,
+                    percent: progress.percent,
+                    message: progress.message,
+                })
+            })
+            .collect()
+    }
+
+    pub fn active_install_for_game(&self, game_id: &str) -> Option<ActiveQuikyInstall> {
+        self.active_installs().into_iter().find(|install| {
+            install.game_id.as_deref() == Some(game_id)
+                || format!("quiky:{}", install.slug) == game_id
+        })
+    }
+
+    fn active_progress_and_titles(&self) -> (Vec<QuikyProgressView>, Vec<ResolvedTitle>) {
+        let Ok(jobs) = self.jobs.lock() else {
+            return (Vec::new(), Vec::new());
+        };
+        let mut active = Vec::new();
+        let mut titles = Vec::new();
+        for job in jobs.values() {
+            if let Ok(progress) = job.progress.lock()
+                && is_busy_phase(progress.phase)
+            {
+                active.push(progress.clone());
+                titles.push(job.title.clone());
+            }
+        }
+        (active, titles)
+    }
+
+    fn active_slugs(&self) -> HashSet<String> {
+        let Ok(jobs) = self.jobs.lock() else {
+            return HashSet::new();
+        };
+        jobs.iter()
+            .filter_map(|(slug, job)| {
+                job.progress
+                    .lock()
+                    .ok()
+                    .filter(|progress| is_busy_phase(progress.phase))
+                    .map(|_| slug.clone())
+            })
+            .collect()
+    }
+
+    pub fn cache_usage(&self) -> QuikyCacheUsageView {
+        let active = self.active_slugs();
+        let Ok(entries) = fs::read_dir(&self.downloads_root) else {
+            return QuikyCacheUsageView::default();
+        };
+        let mut usage = QuikyCacheUsageView::default();
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name_str = name.to_string_lossy();
+            if name_str == LOG_FILE || name_str == ".DS_Store" {
+                continue;
+            }
+            if active.contains(name_str.as_ref()) {
+                usage.active_entries += 1;
+                continue;
+            }
+            let path = entry.path();
+            let Ok(metadata) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            usage.entries += 1;
+            if metadata.file_type().is_dir() {
+                usage.bytes = usage.bytes.saturating_add(directory_bytes(&path));
+            } else {
+                usage.bytes = usage.bytes.saturating_add(metadata.len());
+            }
+        }
+        usage
+    }
+
+    pub fn clear_cache(&self) -> Result<QuikyCacheUsageView, String> {
+        let active = self.active_slugs();
+        let entries = match fs::read_dir(&self.downloads_root) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Ok(QuikyCacheUsageView::default());
+            }
+            Err(_) => {
+                return Err("The download cache folder could not be read.".into());
+            }
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name_str = name.to_string_lossy();
+            if name_str == LOG_FILE || name_str == ".DS_Store" || active.contains(name_str.as_ref())
+            {
+                continue;
+            }
+            let path = entry.path();
+            let metadata = match fs::symlink_metadata(&path) {
+                Ok(metadata) => metadata,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(_) => {
+                    return Err("Some download cache files could not be removed.".into());
+                }
+            };
+            let result = if metadata.file_type().is_dir() {
+                fs::remove_dir_all(&path)
+            } else {
+                fs::remove_file(&path)
+            };
+            if let Err(error) = result
+                && error.kind() != io::ErrorKind::NotFound
+            {
+                return Err("Some download cache files could not be removed.".into());
+            }
+        }
+        Ok(self.cache_usage())
+    }
+
+    pub fn recent_logs(&self, limit: usize) -> Vec<String> {
+        let capped = limit.clamp(1, 400);
+        let path = self.downloads_root.join(LOG_FILE);
+        let Ok(content) = fs::read_to_string(path) else {
+            return Vec::new();
+        };
+        let mut lines: Vec<String> = content
+            .lines()
+            .rev()
+            .filter(|line| !line.trim().is_empty())
+            .take(capped)
+            .map(ToOwned::to_owned)
+            .collect();
+        lines.reverse();
+        lines
     }
 }
 
@@ -485,21 +705,33 @@ fn unique_slug(base: &str, used: &mut std::collections::BTreeSet<String>) -> Str
 
 #[tauri::command]
 pub async fn get_quiky_status(
+    app: AppHandle,
     service: State<'_, Arc<QuikyService>>,
 ) -> Result<QuikyStatusView, String> {
     let service = Arc::clone(&service);
     tauri::async_runtime::spawn_blocking(move || {
+        let tools = detect_tools(&app);
         let Some(plugin) = service.plugin() else {
-            return QuikyStatusView::unavailable("No installer plugin is installed.");
+            return QuikyStatusView {
+                tools,
+                ..QuikyStatusView::unavailable("No installer plugin is installed.")
+            };
         };
         if plugin.state != PluginState::Ready {
-            return QuikyStatusView::unavailable(&plugin.message);
+            return QuikyStatusView {
+                tools,
+                ..QuikyStatusView::unavailable(&plugin.message)
+            };
         }
-        let titles = load_catalog(&plugin)
+        let (active, active_titles) = service.active_progress_and_titles();
+        let mut seen_slugs = std::collections::BTreeSet::new();
+        let mut titles = load_catalog(&plugin)
             .into_iter()
             .map(|title| {
+                seen_slugs.insert(title.slug.clone());
                 let destination = service.destination(&title.folder_name);
-                let installed = directory_has_content(&destination);
+                let installed = is_destination_installed(&destination);
+                let cached = !installed && service.has_cached_package(&title);
                 QuikyTitleView {
                     slug: title.slug,
                     title: title.title,
@@ -512,10 +744,34 @@ pub async fn get_quiky_status(
                     }
                     .to_string(),
                     installed,
+                    cached,
                     install_path: installed.then(|| destination.to_string_lossy().into_owned()),
                 }
             })
             .collect::<Vec<_>>();
+        for title in active_titles {
+            if !seen_slugs.insert(title.slug.clone()) {
+                continue;
+            }
+            let destination = service.destination(&title.folder_name);
+            let installed = is_destination_installed(&destination);
+            let cached = !installed && service.has_cached_package(&title);
+            titles.push(QuikyTitleView {
+                slug: title.slug,
+                title: title.title,
+                match_titles: title.match_titles,
+                download_bytes: title.download_bytes,
+                source: match title.kind {
+                    InstallerKind::Fitgirl => "fitgirl",
+                    InstallerKind::Inno => "inno",
+                    InstallerKind::Nsis => "nsis",
+                }
+                .to_string(),
+                installed,
+                cached,
+                install_path: installed.then(|| destination.to_string_lossy().into_owned()),
+            });
+        }
         QuikyStatusView {
             available: true,
             searchable: is_searchable(search_supported(), load_provider(&plugin).is_some()),
@@ -527,6 +783,8 @@ pub async fn get_quiky_status(
                 String::new()
             },
             titles,
+            active,
+            tools,
         }
     })
     .await
@@ -640,10 +898,18 @@ pub async fn search_quiky(
                     continue;
                 }
                 let normalized = hit.url.trim_end_matches('/');
-                let existing = catalog.iter().find(|title| {
-                    title.kind == InstallerKind::Fitgirl
-                        && title.url.trim_end_matches('/') == normalized
-                });
+                let existing = catalog
+                    .iter()
+                    .find(|title| {
+                        title.kind == InstallerKind::Fitgirl
+                            && title.url.trim_end_matches('/') == normalized
+                    })
+                    .or_else(|| {
+                        dynamic.values().find(|title| {
+                            title.kind == InstallerKind::Fitgirl
+                                && title.url.trim_end_matches('/') == normalized
+                        })
+                    });
                 let title = if let Some(existing) = existing {
                     existing.clone()
                 } else {
@@ -666,7 +932,8 @@ pub async fn search_quiky(
                     title
                 };
                 let destination = service.destination(&title.folder_name);
-                let installed = directory_has_content(&destination);
+                let installed = is_destination_installed(&destination);
+                let cached = !installed && service.has_cached_package(&title);
                 views.push(QuikyTitleView {
                     slug: title.slug,
                     title: title.title,
@@ -674,6 +941,7 @@ pub async fn search_quiky(
                     download_bytes: title.download_bytes,
                     source: "fitgirl".into(),
                     installed,
+                    cached,
                     install_path: installed.then(|| destination.to_string_lossy().into_owned()),
                 });
             }
@@ -694,6 +962,119 @@ pub fn cancel_quiky_install(
     };
     job.cancelled.store(true, Ordering::Release);
     Ok(())
+}
+
+#[tauri::command]
+pub async fn get_quiky_cache_usage(
+    service: State<'_, Arc<QuikyService>>,
+) -> Result<QuikyCacheUsageView, String> {
+    let service = Arc::clone(&service);
+    tauri::async_runtime::spawn_blocking(move || service.cache_usage())
+        .await
+        .map_err(|_| "The download cache could not be measured.".to_string())
+}
+
+#[tauri::command]
+pub async fn clear_quiky_cache(
+    service: State<'_, Arc<QuikyService>>,
+) -> Result<QuikyCacheUsageView, String> {
+    let service = Arc::clone(&service);
+    tauri::async_runtime::spawn_blocking(move || service.clear_cache())
+        .await
+        .map_err(|_| "The download cache could not be cleared.".to_string())?
+}
+
+#[tauri::command]
+pub async fn get_quiky_logs(
+    limit: Option<usize>,
+    service: State<'_, Arc<QuikyService>>,
+) -> Result<Vec<String>, String> {
+    let service = Arc::clone(&service);
+    let limit = limit.unwrap_or(200);
+    tauri::async_runtime::spawn_blocking(move || service.recent_logs(limit))
+        .await
+        .map_err(|_| "The installer logs could not be read.".to_string())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum QuikyInstallableTool {
+    Innoextract,
+    Aria2,
+}
+
+impl QuikyInstallableTool {
+    fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "innoextract" => Some(Self::Innoextract),
+            "aria2" => Some(Self::Aria2),
+            _ => None,
+        }
+    }
+
+    fn formula(self) -> &'static str {
+        match self {
+            Self::Innoextract => "innoextract",
+            Self::Aria2 => "aria2",
+        }
+    }
+
+    fn display_name(self) -> &'static str {
+        match self {
+            Self::Innoextract => "innoextract",
+            Self::Aria2 => "aria2",
+        }
+    }
+
+    fn is_present(self, tools: &QuikyToolsView) -> bool {
+        match self {
+            Self::Innoextract => tools.innoextract,
+            Self::Aria2 => tools.aria2,
+        }
+    }
+}
+
+struct ToolInstallGuard<'a>(&'a AtomicBool);
+
+impl Drop for ToolInstallGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+#[tauri::command]
+pub async fn install_quiky_tool(
+    app: AppHandle,
+    tool: String,
+    service: State<'_, Arc<QuikyService>>,
+) -> Result<QuikyToolsView, String> {
+    let tool = QuikyInstallableTool::parse(&tool)
+        .ok_or_else(|| "This tool cannot be installed automatically.".to_string())?;
+    let service = Arc::clone(&service);
+    if service
+        .tool_install_in_progress
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return Err("A tool installation is already running.".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = ToolInstallGuard(&service.tool_install_in_progress);
+        let current = detect_tools(&app);
+        if tool.is_present(&current) {
+            return Ok(current);
+        }
+        install_tool_blocking(Some(&app), &service, tool)?;
+        let updated = detect_tools(&app);
+        if !tool.is_present(&updated) {
+            return Err(format!(
+                "Installation finished, but {} was still not found.",
+                tool.display_name()
+            ));
+        }
+        Ok(updated)
+    })
+    .await
+    .map_err(|_| "The tool installation did not finish.".to_string())?
 }
 
 #[tauri::command]
@@ -739,25 +1120,68 @@ pub async fn start_quiky_install(
         ));
     }
 
+    // Fail fast before spending gigabytes of bandwidth if required host tools
+    // (Wine/Whisky, innoextract, and aria2 when not cached) are missing.
+    let preflight_app = app.clone();
+    let preflight_service = Arc::clone(&service);
+    let preflight_title = title.clone();
+    let preflight_error = tauri::async_runtime::spawn_blocking(move || {
+        if detect_installer_wine(&preflight_app).is_none() {
+            return Some(missing_wine_message(preflight_title.kind));
+        }
+        if preflight_title.kind == InstallerKind::Fitgirl {
+            if quiky_host::extract::find_innoextract().is_none() {
+                return Some(
+                    "innoextract is required to unpack FitGirl repacks. Install it with `brew install innoextract` and try again."
+                        .to_string(),
+                );
+            }
+            if !preflight_service.has_cached_package(&preflight_title)
+                && quiky_host::download::find_aria2(None).is_none()
+            {
+                return Some(
+                    "aria2c is required to download FitGirl repacks. Install it with `brew install aria2` and try again."
+                        .to_string(),
+                );
+            }
+        }
+        None
+    })
+    .await
+    .map_err(|_| "The installer prerequisites check could not finish.".to_string())?;
+    if let Some(error) = preflight_error {
+        return Err(error);
+    }
+
     let cancelled = Arc::new(AtomicBool::new(false));
+    let normalized_url = title.url.trim_end_matches('/');
     {
         let mut jobs = service
             .jobs
             .lock()
             .map_err(|_| "The installer is busy.".to_string())?;
-        if let Some(existing) = jobs.get(&slug)
-            && existing.progress.lock().is_ok_and(|progress| {
-                matches!(progress.phase, "queued" | "downloading" | "extracting")
-            })
-        {
+        let already_running = jobs.values().any(|existing| {
+            let same_target = existing.title.slug == slug
+                || existing.title.url.trim_end_matches('/') == normalized_url;
+            same_target
+                && existing
+                    .progress
+                    .lock()
+                    .is_ok_and(|progress| is_busy_phase(progress.phase))
+        });
+        if already_running {
             return Err("This game is already being installed.".into());
         }
         jobs.insert(
             slug.clone(),
             Arc::new(InstallJob {
+                title: title.clone(),
+                game_id: game_id.clone(),
                 cancelled: Arc::clone(&cancelled),
                 progress: Mutex::new(QuikyProgressView {
                     slug: slug.clone(),
+                    title: title.title.clone(),
+                    game_id: game_id.clone(),
                     phase: "queued",
                     percent: 0,
                     message: "Preparing…".into(),
@@ -766,6 +1190,15 @@ pub async fn start_quiky_install(
             }),
         );
     }
+    publish(
+        &app,
+        &service,
+        &title.slug,
+        "queued",
+        0,
+        "Preparing…".into(),
+        None,
+    );
 
     let job_app = app.clone();
     let job_service = Arc::clone(&service);
@@ -820,9 +1253,19 @@ fn publish(
     message: String,
     install_path: Option<String>,
 ) {
-    append_log(service, &format!("[{phase}] {slug} {percent}% {message}"));
+    append_log_entry(
+        Some(app),
+        service,
+        &format!("[{phase}] {slug} {percent}% {message}"),
+    );
+    let (title, game_id) = service
+        .job(slug)
+        .map(|job| (job.title.title.clone(), job.game_id.clone()))
+        .unwrap_or_else(|| (slug.to_string(), None));
     let view = QuikyProgressView {
         slug: slug.to_string(),
+        title,
+        game_id,
         phase,
         percent: percent.min(100),
         message,
@@ -842,7 +1285,7 @@ fn publish(
 const LOG_FILE: &str = "quiky-install.log";
 const MAX_LOG_BYTES: u64 = 2 * 1024 * 1024;
 
-fn append_log(service: &QuikyService, line: &str) {
+fn append_log_entry(app: Option<&AppHandle>, service: &QuikyService, line: &str) {
     let path = service.downloads_root.join(LOG_FILE);
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
@@ -856,9 +1299,18 @@ fn append_log(service: &QuikyService, line: &str) {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|elapsed| elapsed.as_secs())
         .unwrap_or(0);
+    let entry = format!("{seconds} {line}");
     if let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(&path) {
-        let _ = writeln!(file, "{seconds} {line}");
+        let _ = writeln!(file, "{entry}");
     }
+    if let Some(app) = app {
+        let _ = app.emit_to(MAIN_WINDOW_LABEL, QUIKY_LOG_EVENT, entry);
+    }
+}
+
+#[cfg(test)]
+fn append_log(service: &QuikyService, line: &str) {
+    append_log_entry(None, service, line);
 }
 
 /// Free space on the volume that holds the games folder. A repack that cannot
@@ -1060,6 +1512,41 @@ fn download_fitgirl_blocking(
         return Err("This FitGirl page is outside the plugin's declared domains.".into());
     }
 
+    let directory = service.downloads_root.join(&title.slug).join("fitgirl");
+    fs::create_dir_all(&directory)
+        .map_err(|_| "The FitGirl download folder is unavailable.".to_string())?;
+
+    // Check for an already-complete repack on disk *before* scraping the
+    // FitGirl webpage: retrying extraction after a missing-tool error should
+    // not wait ~30s on network scraping when the files are already verified.
+    if !has_aria2_control_files(&directory)
+        && let Some(repack) = quiky_host::fitgirl::find_repack_dir(&directory)
+    {
+        publish(
+            app,
+            service,
+            &title.slug,
+            "downloading",
+            99,
+            "Verifying cached repack…".into(),
+            None,
+        );
+        if let Ok(checked) = quiky_host::fitgirl::verify_bins_md5(&repack)
+            && checked > 0
+        {
+            publish(
+                app,
+                service,
+                &title.slug,
+                "downloading",
+                100,
+                "Already downloaded and verified.".into(),
+                None,
+            );
+            return Ok(repack);
+        }
+    }
+
     publish(
         app,
         service,
@@ -1102,28 +1589,6 @@ fn download_fitgirl_blocking(
         && !url_host(source).is_some_and(|host| host_allowed(&host, &allowlist))
     {
         return Err("This torrent is outside the plugin's declared domains.".into());
-    }
-
-    let directory = service.downloads_root.join(&title.slug).join("fitgirl");
-    fs::create_dir_all(&directory)
-        .map_err(|_| "The FitGirl download folder is unavailable.".to_string())?;
-
-    // A previous complete download is reused. aria2 can also resume a partial
-    // one in this directory; deleting it would throw away gigabytes.
-    if let Some(repack) = quiky_host::fitgirl::find_repack_dir(&directory) {
-        let checked = quiky_host::fitgirl::verify_bins_md5(&repack).map_err(|error| error.to_string())?;
-        if checked > 0 {
-            publish(
-                app,
-                service,
-                &title.slug,
-                "downloading",
-                100,
-                "Already downloaded and verified.".into(),
-                None,
-            );
-            return Ok(repack);
-        }
     }
 
     let aria2 = quiky_host::download::find_aria2(None)
@@ -1335,13 +1800,7 @@ fn extract_package(
         None,
     );
 
-    let wine = wine_runner::detect_wine_staging(&AtomicBool::new(false))
-        .ok()
-        .flatten()
-        .ok_or_else(|| {
-            "Wine is required to unpack this installer. Install Wine-Staging and try again."
-                .to_string()
-        })?;
+    let wine = detect_installer_wine(app).ok_or_else(|| missing_wine_message(title.kind))?;
     // A prefix that already records this game makes the installer run its
     // "remove the previous version" path, which fails and raises a modal the
     // user has to click. Every install therefore starts from a virgin prefix,
@@ -1362,6 +1821,8 @@ fn extract_package(
     let _ = fs::remove_dir_all(&destination);
     fs::create_dir_all(&destination)
         .map_err(|_| "The games folder could not be created.".to_string())?;
+    let marker = destination.join(INSTALLING_MARKER);
+    let _ = fs::write(&marker, b"");
     let windows_destination = windows_path(&destination)
         .ok_or_else(|| "The games folder is outside the Windows view.".to_string())?;
 
@@ -1372,6 +1833,8 @@ fn extract_package(
     let mut last_error = String::new();
     for attempt in 0..2 {
         if cancelled.load(Ordering::Acquire) {
+            stop_wineserver(&wine, &prefix);
+            let _ = fs::remove_dir_all(&destination);
             return Err("Installation cancelled.".into());
         }
         // A wineserver left over from an earlier attempt owns the prefix and
@@ -1392,19 +1855,28 @@ fn extract_package(
             cancelled,
         ) {
             Ok(()) => {
+                let _ = fs::remove_file(&marker);
                 if directory_has_content(&destination) {
                     stop_wineserver(&wine, &prefix);
                     // An installed game that is not in the library would leave
                     // the user with files and no way to launch them.
                     if let Some(executable) = primary_executable(&destination) {
-                        let _ = crate::register_installed_game(app, executable, store_game_id);
+                        let _ = crate::register_installed_game(
+                            app,
+                            executable,
+                            store_game_id,
+                            Some(&title.title),
+                        );
                     }
                     return Ok(destination);
                 }
+                let _ = fs::write(&marker, b"");
                 last_error = "The installer produced no files.".into();
             }
             Err(error) => {
                 if cancelled.load(Ordering::Acquire) {
+                    stop_wineserver(&wine, &prefix);
+                    let _ = fs::remove_dir_all(&destination);
                     return Err("Installation cancelled.".into());
                 }
                 last_error = error;
@@ -1412,7 +1884,7 @@ fn extract_package(
         }
     }
     stop_wineserver(&wine, &prefix);
-    let _ = fs::remove_dir(&destination);
+    let _ = fs::remove_dir_all(&destination);
     Err(last_error)
 }
 
@@ -1435,13 +1907,7 @@ fn extract_fitgirl_package(
         None,
     );
 
-    let wine = wine_runner::detect_wine_staging(&AtomicBool::new(false))
-        .ok()
-        .flatten()
-        .ok_or_else(|| {
-            "Wine is required to unpack this repack. Install Wine-Staging and try again."
-                .to_string()
-        })?;
+    let wine = detect_installer_wine(app).ok_or_else(|| missing_wine_message(title.kind))?;
     let profile_id = format!("{INSTALLER_PROFILE_ID}-fitgirl-{}", title.slug);
     let stale = service.wine_prefix_root.join(&profile_id);
     if stale.exists() {
@@ -1456,6 +1922,10 @@ fn extract_fitgirl_package(
     let _ = fs::remove_dir_all(&destination);
     fs::create_dir_all(&destination)
         .map_err(|_| "The games folder could not be created.".to_string())?;
+    // Leave a marker while extracting so a crash or restart mid-install never
+    // tricks Orivo into treating half-unpacked files as an installed game.
+    let marker = destination.join(INSTALLING_MARKER);
+    let _ = fs::write(&marker, b"");
 
     let work = service.downloads_root.join(&title.slug).join("fitgirl-work");
     if work.exists() {
@@ -1487,24 +1957,37 @@ fn extract_fitgirl_package(
             None,
         );
     };
-    let report = quiky_host::fitgirl::install_fitgirl(
+    let report = match quiky_host::fitgirl::install_fitgirl(
         repack,
         &destination,
         &options,
         cancelled,
         &mut progress,
-    )
-    .map_err(|error| match error {
-        quiky_host::fitgirl::FitGirlError::Cancelled => "Installation cancelled.".to_string(),
-        other => other.to_string(),
-    })?;
+    ) {
+        Ok(report) => report,
+        Err(error) => {
+            stop_wineserver(&wine, &prefix);
+            let _ = fs::remove_dir_all(&destination);
+            return Err(match error {
+                quiky_host::fitgirl::FitGirlError::Cancelled => "Installation cancelled.".to_string(),
+                other => other.to_string(),
+            });
+        }
+    };
 
     stop_wineserver(&wine, &prefix);
+    let _ = fs::remove_file(&marker);
     if !directory_has_content(&destination) {
+        let _ = fs::remove_dir_all(&destination);
         return Err("The FitGirl extractor produced no files.".into());
     }
     if let Some(executable) = primary_executable(&destination) {
-        let _ = crate::register_installed_game(app, executable, store_game_id);
+        let _ = crate::register_installed_game(
+            app,
+            executable,
+            store_game_id,
+            Some(&title.title),
+        );
     }
     publish(
         app,
@@ -1552,15 +2035,259 @@ fn bootstrap_prefix(wine: &Path, prefix: &Path, cancelled: &AtomicBool) -> Resul
     Ok(())
 }
 
+fn missing_wine_message(kind: InstallerKind) -> String {
+    match kind {
+        InstallerKind::Fitgirl => {
+            "Wine or Whisky is required to unpack this repack. Install Wine-Staging or Whisky and try again."
+                .to_string()
+        }
+        InstallerKind::Inno | InstallerKind::Nsis => {
+            "Wine or Whisky is required to unpack this installer. Install Wine-Staging or Whisky and try again."
+                .to_string()
+        }
+    }
+}
+
+fn is_executable_file(path: &Path) -> Option<PathBuf> {
+    let canonical = fs::canonicalize(path).ok()?;
+    let metadata = canonical.metadata().ok()?;
+    if !metadata.is_file() {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & 0o111 == 0 {
+            return None;
+        }
+    }
+    Some(canonical)
+}
+
+/// Pick the best available Wine binary for unpacking: an enabled Wine/Whisky
+/// profile already configured in Orivo first, then Wine-Staging, then Whisky.
+fn select_installer_wine(
+    configured: &[PathBuf],
+    wine_staging: Option<PathBuf>,
+    whisky: Option<PathBuf>,
+) -> Option<PathBuf> {
+    for candidate in configured {
+        if let Some(usable) = is_executable_file(candidate) {
+            return Some(usable);
+        }
+    }
+    if let Some(staging) = wine_staging.and_then(|path| is_executable_file(&path)) {
+        return Some(staging);
+    }
+    whisky.and_then(|path| is_executable_file(&path))
+}
+
+fn detect_installer_wine(app: &AppHandle) -> Option<PathBuf> {
+    let configured = crate::configured_wine_binaries(app);
+    if let Some(usable) = select_installer_wine(&configured, None, None) {
+        return Some(usable);
+    }
+    let cancel = AtomicBool::new(false);
+    let wine_staging = wine_runner::detect_wine_staging(&cancel).ok().flatten();
+    if let Some(usable) = select_installer_wine(&[], wine_staging, None) {
+        return Some(usable);
+    }
+    let whisky = wine_runner::detect_whisky_wine(&cancel).ok().flatten();
+    select_installer_wine(&[], None, whisky)
+}
+
+fn wine_runtime_label(path: &Path) -> &'static str {
+    let lowered = path.to_string_lossy().to_ascii_lowercase();
+    if lowered.contains("whisky") {
+        "Whisky"
+    } else if lowered.contains("staging") {
+        "Wine-Staging"
+    } else {
+        "Wine"
+    }
+}
+
+fn detect_tools(app: &AppHandle) -> QuikyToolsView {
+    QuikyToolsView {
+        wine: detect_installer_wine(app).map(|path| wine_runtime_label(&path).to_string()),
+        aria2: quiky_host::download::find_aria2(None).is_some(),
+        innoextract: quiky_host::extract::find_innoextract().is_some(),
+    }
+}
+
+fn find_homebrew_in<P: AsRef<Path>>(candidates: &[P]) -> Option<PathBuf> {
+    candidates
+        .iter()
+        .find_map(|candidate| is_executable_file(candidate.as_ref()))
+}
+
+fn find_homebrew() -> Option<PathBuf> {
+    let mut candidates = vec![
+        PathBuf::from("/opt/homebrew/bin/brew"),
+        PathBuf::from("/usr/local/bin/brew"),
+    ];
+    if let Some(path) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path) {
+            let candidate = dir.join("brew");
+            if !candidates.contains(&candidate) {
+                candidates.push(candidate);
+            }
+        }
+    }
+    find_homebrew_in(&candidates)
+}
+
+fn homebrew_path(brew: &Path) -> String {
+    let mut dirs = Vec::new();
+    if let Some(parent) = brew.parent() {
+        dirs.push(parent.to_path_buf());
+    }
+    for standard in [
+        "/opt/homebrew/bin",
+        "/usr/local/bin",
+        "/usr/bin",
+        "/bin",
+        "/usr/sbin",
+        "/sbin",
+    ] {
+        let dir = PathBuf::from(standard);
+        if !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    }
+    std::env::join_paths(dirs)
+        .map(|joined| joined.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin".into())
+}
+
+fn last_meaningful_output(stderr: &[u8], stdout: &[u8]) -> Option<String> {
+    for stream in [stderr, stdout] {
+        let text = String::from_utf8_lossy(stream);
+        if let Some(line) = text
+            .lines()
+            .rev()
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+        {
+            let truncated: String = line.chars().take(180).collect();
+            return Some(truncated);
+        }
+    }
+    None
+}
+
+fn install_tool_blocking(
+    app: Option<&AppHandle>,
+    service: &QuikyService,
+    tool: QuikyInstallableTool,
+) -> Result<(), String> {
+    if !cfg!(target_os = "macos") {
+        return Err(format!(
+            "Automatic install is available on macOS with Homebrew. Install {} with your system package manager.",
+            tool.display_name()
+        ));
+    }
+    let Some(brew) = find_homebrew() else {
+        return Err(format!(
+            "Homebrew is required to install {} automatically (https://brew.sh).",
+            tool.display_name()
+        ));
+    };
+    append_log_entry(
+        app,
+        service,
+        &format!("[tool] installing {} via {}", tool.formula(), brew.display()),
+    );
+    let output = Command::new(&brew)
+        .args(["install", tool.formula()])
+        .env("PATH", homebrew_path(&brew))
+        .env("NONINTERACTIVE", "1")
+        .env("HOMEBREW_NO_ENV_HINTS", "1")
+        .env("HOMEBREW_NO_COLOR", "1")
+        .env("HOMEBREW_NO_AUTO_UPDATE", "1")
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|error| format!("Could not start Homebrew: {error}"))?;
+    if output.status.success() {
+        append_log_entry(app, service, &format!("[tool] installed {}", tool.formula()));
+        return Ok(());
+    }
+    let detail = last_meaningful_output(&output.stderr, &output.stdout)
+        .unwrap_or_else(|| format!("brew exited with {}", output.status));
+    append_log_entry(
+        app,
+        service,
+        &format!("[tool] failed to install {}: {detail}", tool.formula()),
+    );
+    Err(format!("Could not install {}: {detail}", tool.display_name()))
+}
+
+/// aria2 writes a `<target>.aria2` control file beside any incomplete transfer
+/// and removes it once every piece is on disk. Checking the download directory
+/// (and one subdirectory level) distinguishes a finished repack from an
+/// interrupted transfer.
+fn has_aria2_control_files(directory: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(directory) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_file()
+            && path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("aria2"))
+        {
+            return true;
+        }
+        if file_type.is_dir()
+            && let Ok(children) = fs::read_dir(&path)
+        {
+            for child in children.flatten() {
+                if child.file_type().is_ok_and(|ft| ft.is_file())
+                    && child
+                        .path()
+                        .extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("aria2"))
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Locate the sibling `wineserver` for either a classic `bin/wine` layout or
+/// a Wine 10+/11 WoW64 layout (e.g. Whisky's `lib/wine/x86_64-unix/wine`).
+fn find_wineserver(wine: &Path) -> Option<PathBuf> {
+    let parent = wine.parent()?;
+    let sibling = parent.join("wineserver");
+    if sibling.is_file() {
+        return Some(sibling);
+    }
+    let mut ancestor = parent;
+    for _ in 0..4 {
+        let Some(next) = ancestor.parent() else {
+            break;
+        };
+        let candidate = next.join("bin").join("wineserver");
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+        ancestor = next;
+    }
+    None
+}
+
 /// Wine keeps one server per prefix. Leaving it alive between attempts is
 /// what turns a retry into a hang, so it is stopped before every run.
 fn stop_wineserver(wine: &Path, prefix: &Path) {
-    let Some(server) = wine.parent().map(|dir| dir.join("wineserver")) else {
+    let Some(server) = find_wineserver(wine) else {
         return;
     };
-    if !server.is_file() {
-        return;
-    }
     let mut command = Command::new(server);
     command
         .arg("-k")
@@ -1790,10 +2517,40 @@ fn file_digest(path: &Path) -> Option<String> {
     Some(format!("{:x}", digest.finalize()))
 }
 
-/// The game is the biggest executable the installer left behind. Uninstallers
-/// and helper tools ship alongside it and must never become the library card.
+const INSTALLING_MARKER: &str = ".orivo-quiky-installing";
+
+const CONSOLE_ROM_EXTENSIONS: &[&str] = &[
+    ".nsp", ".xci", ".nro", ".iso", ".rvz", ".wbfs", ".gcz",
+];
+
+const IGNORED_HELPER_EXES: &[&str] = &[
+    "unins",
+    "unitycrashhandler",
+    "crashreport",
+    "crashhandler",
+    "vcredist",
+    "vc_redist",
+    "dxsetup",
+    "ueprereq",
+    "dotnet",
+    "redist",
+    "quick_sfv",
+    "quicksfv",
+];
+
+fn is_helper_executable(lowercase_name: &str) -> bool {
+    IGNORED_HELPER_EXES
+        .iter()
+        .any(|token| lowercase_name.contains(token))
+}
+
+/// The game is the biggest console ROM (when a console repack ships one beside
+/// bundled Windows emulators like Ryujinx/Yuzu) or otherwise the biggest
+/// Windows executable the installer left behind. Uninstallers and helper tools
+/// ship alongside it and must never become the library card.
 fn primary_executable(directory: &Path) -> Option<PathBuf> {
-    let mut best: Option<(u64, PathBuf)> = None;
+    let mut best_rom: Option<(u64, PathBuf)> = None;
+    let mut best_exe: Option<(u64, PathBuf)> = None;
     let mut stack = vec![directory.to_path_buf()];
     while let Some(current) = stack.pop() {
         let Ok(entries) = fs::read_dir(&current) else {
@@ -1812,16 +2569,29 @@ fn primary_executable(directory: &Path) -> Option<PathBuf> {
                 continue;
             }
             let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-            if !name.ends_with(".exe") || name.starts_with("unins") {
+            let size = entry.metadata().map(|metadata| metadata.len()).unwrap_or(0);
+            if CONSOLE_ROM_EXTENSIONS.iter().any(|ext| name.ends_with(ext)) {
+                if best_rom.as_ref().is_none_or(|(largest, _)| size > *largest) {
+                    best_rom = Some((size, path));
+                }
                 continue;
             }
-            let size = entry.metadata().map(|metadata| metadata.len()).unwrap_or(0);
-            if best.as_ref().is_none_or(|(largest, _)| size > *largest) {
-                best = Some((size, path));
+            if !name.ends_with(".exe") || is_helper_executable(&name) {
+                continue;
+            }
+            if best_exe.as_ref().is_none_or(|(largest, _)| size > *largest) {
+                best_exe = Some((size, path));
             }
         }
     }
-    best.map(|(_, path)| path)
+    best_rom.or(best_exe).map(|(_, path)| path)
+}
+
+fn is_destination_installed(path: &Path) -> bool {
+    if path.join(INSTALLING_MARKER).exists() {
+        return false;
+    }
+    directory_has_content(path)
 }
 
 fn directory_has_content(path: &Path) -> bool {
@@ -2119,5 +2889,412 @@ mod tests {
         assert_eq!(percentage(50, 100), 50);
         assert_eq!(percentage(500, 100), 100);
         assert_eq!(percentage(5, 0), 0);
+    }
+
+    #[test]
+    fn active_installs_report_only_in_flight_jobs_and_match_by_game_id() {
+        let root = std::env::temp_dir().join(format!("orivo-quiky-active-{}", std::process::id()));
+        let service = QuikyService::new(
+            root.join("plugins"),
+            root.join("prefixes"),
+            root.clone(),
+            root.join("games"),
+            "0.3.0",
+        );
+        let elden_title = ResolvedTitle {
+            slug: "elden-ring".into(),
+            title: "ELDEN RING: Shadow of the Erdtree".into(),
+            match_titles: vec!["ELDEN RING: Shadow of the Erdtree".into()],
+            url: "https://fitgirl-repacks.site/elden-ring/".into(),
+            sha256: String::new(),
+            download_bytes: 0,
+            installed_bytes: 0,
+            kind: InstallerKind::Fitgirl,
+            folder_name: "Elden Ring".into(),
+        };
+        let done_title = ResolvedTitle {
+            slug: "openttd".into(),
+            title: "OpenTTD".into(),
+            match_titles: vec![],
+            url: "https://cdn.openttd.org/openttd.exe".into(),
+            sha256: "a".repeat(64),
+            download_bytes: 100,
+            installed_bytes: 200,
+            kind: InstallerKind::Nsis,
+            folder_name: "OpenTTD".into(),
+        };
+        {
+            let mut jobs = service.jobs.lock().expect("jobs lock");
+            jobs.insert(
+                "elden-ring".into(),
+                Arc::new(InstallJob {
+                    title: elden_title.clone(),
+                    game_id: Some("store:elden-ring".into()),
+                    cancelled: Arc::new(AtomicBool::new(false)),
+                    progress: Mutex::new(QuikyProgressView {
+                        slug: "elden-ring".into(),
+                        title: elden_title.title.clone(),
+                        game_id: Some("store:elden-ring".into()),
+                        phase: "downloading",
+                        percent: 42,
+                        message: "Downloading 20.0 GB of 49.0 GB".into(),
+                        install_path: None,
+                    }),
+                }),
+            );
+            jobs.insert(
+                "openttd".into(),
+                Arc::new(InstallJob {
+                    title: done_title.clone(),
+                    game_id: Some("store:openttd".into()),
+                    cancelled: Arc::new(AtomicBool::new(false)),
+                    progress: Mutex::new(QuikyProgressView {
+                        slug: "openttd".into(),
+                        title: done_title.title.clone(),
+                        game_id: Some("store:openttd".into()),
+                        phase: "installed",
+                        percent: 100,
+                        message: "Installed.".into(),
+                        install_path: Some("/Games/OpenTTD".into()),
+                    }),
+                }),
+            );
+        }
+
+        let active = service.active_installs();
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].slug, "elden-ring");
+        assert_eq!(active[0].percent, 42);
+        assert_eq!(
+            service
+                .active_install_for_game("store:elden-ring")
+                .map(|i| i.slug),
+            Some("elden-ring".into())
+        );
+        assert_eq!(
+            service
+                .active_install_for_game("quiky:elden-ring")
+                .map(|i| i.slug),
+            Some("elden-ring".into())
+        );
+        assert!(service.active_install_for_game("store:openttd").is_none());
+    }
+
+    fn write_executable(path: &Path) {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).expect("create parent");
+        }
+        fs::write(path, b"#!/bin/sh\n").expect("write stub");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("chmod");
+        }
+    }
+
+    #[test]
+    fn select_installer_wine_prefers_configured_then_staging_then_whisky() {
+        let root = std::env::temp_dir().join(format!("orivo-quiky-wine-select-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let configured = root.join("custom/wine");
+        let staging = root.join("staging/wine");
+        let whisky = root.join("whisky/lib/wine/x86_64-unix/wine");
+        write_executable(&configured);
+        write_executable(&staging);
+        write_executable(&whisky);
+
+        let missing = root.join("missing/wine");
+        assert_eq!(
+            select_installer_wine(
+                &[missing.clone(), configured.clone()],
+                Some(staging.clone()),
+                Some(whisky.clone()),
+            ),
+            Some(fs::canonicalize(&configured).unwrap())
+        );
+        assert_eq!(
+            select_installer_wine(&[missing.clone()], Some(staging.clone()), Some(whisky.clone())),
+            Some(fs::canonicalize(&staging).unwrap())
+        );
+        assert_eq!(
+            select_installer_wine(&[], None, Some(whisky.clone())),
+            Some(fs::canonicalize(&whisky).unwrap())
+        );
+        assert_eq!(select_installer_wine(&[missing], None, None), None);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn find_wineserver_handles_standard_and_wow64_whisky_layouts() {
+        let root = std::env::temp_dir().join(format!("orivo-quiky-wineserver-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+
+        let standard_wine = root.join("staging/bin/wine");
+        let standard_server = root.join("staging/bin/wineserver");
+        write_executable(&standard_wine);
+        write_executable(&standard_server);
+        assert_eq!(find_wineserver(&standard_wine), Some(standard_server));
+
+        let whisky_wine = root.join("whisky/Libraries/Wine/lib/wine/x86_64-unix/wine");
+        let whisky_server = root.join("whisky/Libraries/Wine/bin/wineserver");
+        write_executable(&whisky_wine);
+        write_executable(&whisky_server);
+        assert_eq!(find_wineserver(&whisky_wine), Some(whisky_server));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn quiky_cache_usage_and_clear_skips_active_downloads_and_log() {
+        let root = std::env::temp_dir().join(format!("orivo-quiky-cache-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let service = QuikyService::new(
+            root.join("plugins"),
+            root.join("prefixes"),
+            root.clone(),
+            root.join("games"),
+            "0.3.0",
+        );
+
+        let stale_dir = service.downloads_root.join("mario-wonder/fitgirl");
+        fs::create_dir_all(&stale_dir).expect("stale dir");
+        fs::write(stale_dir.join("fg-01.bin"), vec![0_u8; 4096]).expect("stale payload");
+
+        let active_dir = service.downloads_root.join("hades/fitgirl");
+        fs::create_dir_all(&active_dir).expect("active dir");
+        fs::write(active_dir.join("fg-01.bin"), vec![0_u8; 8192]).expect("active payload");
+
+        append_log(&service, "kept log entry");
+        fs::write(service.downloads_root.join(".DS_Store"), b"finder").expect("ds store");
+
+        let active_title = ResolvedTitle {
+            slug: "hades".into(),
+            title: "Hades".into(),
+            match_titles: vec![],
+            url: "https://fitgirl-repacks.site/hades/".into(),
+            sha256: String::new(),
+            download_bytes: 0,
+            installed_bytes: 0,
+            kind: InstallerKind::Fitgirl,
+            folder_name: "Hades".into(),
+        };
+        service.jobs.lock().expect("jobs").insert(
+            "hades".into(),
+            Arc::new(InstallJob {
+                title: active_title.clone(),
+                game_id: None,
+                cancelled: Arc::new(AtomicBool::new(false)),
+                progress: Mutex::new(QuikyProgressView {
+                    slug: "hades".into(),
+                    title: active_title.title,
+                    game_id: None,
+                    phase: "downloading",
+                    percent: 25,
+                    message: "Downloading…".into(),
+                    install_path: None,
+                }),
+            }),
+        );
+
+        let before = service.cache_usage();
+        assert_eq!(before.bytes, 4096);
+        assert_eq!(before.entries, 1);
+        assert_eq!(before.active_entries, 1);
+
+        let after = service.clear_cache().expect("clear cache");
+        assert_eq!(after.bytes, 0);
+        assert_eq!(after.entries, 0);
+        assert_eq!(after.active_entries, 1);
+        assert!(!service.downloads_root.join("mario-wonder").exists());
+        assert!(service.downloads_root.join("hades/fitgirl/fg-01.bin").is_file());
+        assert!(service.downloads_root.join(LOG_FILE).is_file());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn has_cached_package_detects_complete_repack_and_ignores_incomplete_aria2() {
+        let root = std::env::temp_dir().join(format!("orivo-quiky-cached-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let service = QuikyService::new(
+            root.join("plugins"),
+            root.join("prefixes"),
+            root.clone(),
+            root.join("games"),
+            "0.3.0",
+        );
+        let title = ResolvedTitle {
+            slug: "super-mario-bros-wonder".into(),
+            title: "Super Mario Bros. Wonder".into(),
+            match_titles: vec![],
+            url: "https://fitgirl-repacks.site/super-mario-bros-wonder/".into(),
+            sha256: String::new(),
+            download_bytes: 0,
+            installed_bytes: 0,
+            kind: InstallerKind::Fitgirl,
+            folder_name: "Super Mario Bros. Wonder".into(),
+        };
+        assert!(!service.has_cached_package(&title));
+
+        let repack_dir = service
+            .downloads_root
+            .join("super-mario-bros-wonder/fitgirl/Super Mario Bros. Wonder [FitGirl Repack]");
+        fs::create_dir_all(&repack_dir).expect("repack dir");
+        fs::write(repack_dir.join("setup.exe"), b"MZ").expect("setup");
+        fs::write(repack_dir.join("fg-01.bin"), b"ArC").expect("bin");
+        assert!(service.has_cached_package(&title));
+
+        let control = service
+            .downloads_root
+            .join("super-mario-bros-wonder/fitgirl/Super Mario Bros. Wonder [FitGirl Repack].aria2");
+        fs::write(&control, b"partial").expect("aria2 control");
+        assert!(!service.has_cached_package(&title));
+
+        fs::remove_file(&control).expect("remove control");
+        assert!(service.has_cached_package(&title));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn wine_runtime_label_distinguishes_whisky_staging_and_generic() {
+        assert_eq!(
+            wine_runtime_label(Path::new(
+                "/Users/me/Library/Application Support/com.franke.Whisky/Libraries/Wine/lib/wine/x86_64-unix/wine"
+            )),
+            "Whisky"
+        );
+        assert_eq!(
+            wine_runtime_label(Path::new(
+                "/Applications/Wine Staging.app/Contents/Resources/wine/bin/wine"
+            )),
+            "Wine-Staging"
+        );
+        assert_eq!(wine_runtime_label(Path::new("/opt/homebrew/bin/wine")), "Wine");
+    }
+
+    #[test]
+    fn quiky_installable_tool_allowlist_accepts_only_known_tools() {
+        assert_eq!(
+            QuikyInstallableTool::parse("innoextract"),
+            Some(QuikyInstallableTool::Innoextract)
+        );
+        assert_eq!(
+            QuikyInstallableTool::parse("ARIA2"),
+            Some(QuikyInstallableTool::Aria2)
+        );
+        assert_eq!(QuikyInstallableTool::parse("innoextract; rm -rf /"), None);
+        assert_eq!(QuikyInstallableTool::parse("--HEAD"), None);
+        assert_eq!(QuikyInstallableTool::parse("wine"), None);
+    }
+
+    #[test]
+    fn find_homebrew_in_picks_first_executable_candidate() {
+        let root = std::env::temp_dir().join(format!("orivo-quiky-brew-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("temp dir");
+        let missing = root.join("missing-brew");
+        let brew = root.join("brew");
+        fs::write(&brew, b"#!/bin/sh\n").expect("write brew");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&brew, fs::Permissions::from_mode(0o755)).expect("chmod brew");
+        }
+        let expected = fs::canonicalize(&brew).expect("canonical brew");
+        assert_eq!(find_homebrew_in(&[missing, brew]), Some(expected));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn last_meaningful_output_prefers_stderr_and_truncates() {
+        assert_eq!(
+            last_meaningful_output(b"first\nError: bottle unavailable\n\n", b"stdout line\n"),
+            Some("Error: bottle unavailable".to_string())
+        );
+        assert_eq!(
+            last_meaningful_output(b"   \n", b"==> Pouring innoextract\n"),
+            Some("==> Pouring innoextract".to_string())
+        );
+        let long = "x".repeat(240);
+        assert_eq!(
+            last_meaningful_output(long.as_bytes(), b"").map(|s| s.len()),
+            Some(180)
+        );
+    }
+
+    #[test]
+    fn recent_logs_returns_tail_in_chronological_order() {
+        let root = std::env::temp_dir().join(format!("orivo-quiky-logs-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let service = QuikyService::new(
+            root.join("plugins"),
+            root.join("prefixes"),
+            root.clone(),
+            root.join("games"),
+            "0.3.0",
+        );
+        assert!(service.recent_logs(10).is_empty());
+
+        for idx in 1..=5 {
+            append_log(&service, &format!("[extracting] game {idx}% step {idx}"));
+        }
+        let tail = service.recent_logs(3);
+        assert_eq!(tail.len(), 3);
+        assert!(tail[0].ends_with("[extracting] game 3% step 3"));
+        assert!(tail[1].ends_with("[extracting] game 4% step 4"));
+        assert!(tail[2].ends_with("[extracting] game 5% step 5"));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn is_destination_installed_rejects_directories_with_installing_marker() {
+        let root = std::env::temp_dir().join(format!(
+            "orivo-quiky-installed-marker-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("temp dir");
+        assert!(!is_destination_installed(&root));
+
+        fs::write(root.join("game.exe"), b"MZ").expect("write game");
+        assert!(is_destination_installed(&root));
+
+        let marker = root.join(INSTALLING_MARKER);
+        fs::write(&marker, b"").expect("write marker");
+        assert!(!is_destination_installed(&root));
+
+        fs::remove_file(&marker).expect("remove marker");
+        assert!(is_destination_installed(&root));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn primary_executable_prefers_console_rom_over_bundled_emulator_exe() {
+        let root = std::env::temp_dir().join(format!(
+            "orivo-quiky-primary-exec-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let emu = root.join("emu");
+        fs::create_dir_all(&emu).expect("emu dir");
+        let yuzu = emu.join("yuzu.exe");
+        let rom = root.join("SMBW.nsp");
+        fs::write(&yuzu, vec![0u8; 2048]).expect("write yuzu");
+        fs::write(&rom, vec![0u8; 512]).expect("write rom");
+        assert_eq!(primary_executable(&root), Some(rom));
+
+        let pc_root = root.join("pc-only");
+        fs::create_dir_all(&pc_root).expect("pc dir");
+        let helper = pc_root.join("UnityCrashHandler64.exe");
+        let unins = pc_root.join("unins000.exe");
+        let game = pc_root.join("Hollow Knight Silksong.exe");
+        fs::write(&helper, vec![0u8; 4096]).expect("write helper");
+        fs::write(&unins, vec![0u8; 8192]).expect("write unins");
+        fs::write(&game, vec![0u8; 512]).expect("write game");
+        assert_eq!(primary_executable(&pc_root), Some(game));
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

@@ -23,11 +23,15 @@ circulation, chaque index publié ici est aussi poussé tel quel dans
 
 ## Plugins officiels : dernière release GitHub
 
-Les plugins publiés par Orivo (`com.orivo.gamestream`, `com.orivo.quiky`)
-n'attendent plus que l'index soit mis à jour. Leur entrée dans
+Le plugin publié par Orivo (`com.orivo.gamestream`) n'attend plus que l'index
+soit mis à jour. Son entrée dans
 `src-tauri/resources/plugin-registry.json` porte un champ `repository`
 (`propriétaire/dépôt`), lu **uniquement** dans ce fichier compilé : ni l'index
 ni une réponse réseau ne peuvent rendre un plugin officiel.
+
+Le plugin d'installation du Store (`com.orivo.quiky`) ne figure pas dans le
+registre : il ne s'offre pas dans « Catalogue » et n'apparaît qu'après avoir été
+ajouté depuis un paquet, via « Ajouter un plugin ».
 
 - Au même rythme que l'index (6 h), Orivo demande
   `https://github.com/<dépôt>/releases/latest` sans suivre la redirection et lit

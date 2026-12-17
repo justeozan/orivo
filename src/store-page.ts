@@ -232,6 +232,7 @@ interface InstallNodes {
   glyphName: IconName;
   meter: HTMLElement;
   fill: HTMLElement;
+  meta?: HTMLElement;
 }
 
 function element<K extends keyof HTMLElementTagNameMap>(
@@ -509,6 +510,7 @@ export function createStorePage(options: StorePageOptions): AppPage {
 
   const quikyResultMeta = (title: QuikyTitle): string => {
     if (title.installed) return t("store.quiky.installed");
+    if (title.cached) return t("store.quiky.cached");
     return title.source === "fitgirl" ? t("store.quiky.fitgirl") : t("store.quiky.windowsInstaller");
   };
 
@@ -516,13 +518,17 @@ export function createStorePage(options: StorePageOptions): AppPage {
     const row = element("article", "quiky-result");
     row.dataset.slug = title.slug;
     const copy = element("div", "quiky-result__copy");
+    const meta = element("p", "quiky-result__meta", quikyResultMeta(title));
     copy.append(
       element("h3", "quiky-result__title", title.title),
-      element("p", "quiky-result__meta", quikyResultMeta(title)),
+      meta,
     );
-    const install = buildInstall(`quiky:${title.slug}`, title, null);
+    const key = `quiky:${title.slug}`;
+    const install = buildInstall(key, title, null);
+    const entry = installNodes.get(key);
+    if (entry) entry.meta = meta;
     install.button.classList.add("quiky-result__install");
-    row.append(copy, install.button);
+    row.append(copy, install.button, install.meter);
     return row;
   };
 
@@ -708,6 +714,16 @@ export function createStorePage(options: StorePageOptions): AppPage {
       entry.meter.setAttribute("aria-valuenow", String(percent));
       entry.meter.setAttribute("aria-label", t("store.install.meterPhase", { title: title.title, phase: phaseLabel }));
       entry.fill.style.width = `${percent}%`;
+      if (entry.meta) {
+        const metaText = busy
+          ? progress?.message
+            ? `${phaseLabel} · ${progress.message}`
+            : phaseLabel
+          : failed && progress?.message
+            ? progress.message
+            : quikyResultMeta({ ...title, installed });
+        if (entry.meta.textContent !== metaText) entry.meta.textContent = metaText;
+      }
     }
   };
 

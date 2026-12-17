@@ -119,10 +119,56 @@ pub fn extract_search_links(html: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+/// Decode common HTML character references from scraped page titles so folder
+/// names and labels do not carry literal `&#8211;` or `&amp;` sequences.
+fn decode_html_entities(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(amp) = rest.find('&') {
+        out.push_str(&rest[..amp]);
+        let after = &rest[amp + 1..];
+        if let Some(semi) = after.find(';').filter(|&idx| idx > 0 && idx <= 12) {
+            let entity = &after[..semi];
+            let decoded = match entity {
+                "amp" => Some('&'),
+                "lt" => Some('<'),
+                "gt" => Some('>'),
+                "quot" => Some('"'),
+                "apos" => Some('\''),
+                "nbsp" => Some(' '),
+                "ndash" => Some('–'),
+                "mdash" => Some('—'),
+                "rsquo" => Some('’'),
+                "lsquo" => Some('‘'),
+                "rdquo" => Some('”'),
+                "ldquo" => Some('“'),
+                _ if entity.starts_with("#x") || entity.starts_with("#X") => {
+                    u32::from_str_radix(&entity[2..], 16)
+                        .ok()
+                        .and_then(char::from_u32)
+                }
+                _ if entity.starts_with('#') => {
+                    entity[1..].parse::<u32>().ok().and_then(char::from_u32)
+                }
+                _ => None,
+            };
+            if let Some(ch) = decoded {
+                out.push(ch);
+                rest = &after[semi + 1..];
+                continue;
+            }
+        }
+        out.push('&');
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
 /// Search pages rarely link the bare game title: the anchor text carries the
 /// site name or a trailing dash. Keep the part a user would recognise.
 pub fn clean_result_title(text: &str) -> String {
-    let mut title = text.trim().to_string();
+    let mut title = decode_html_entities(text).trim().to_string();
     for suffix in [
         " - FitGirl Repacks",
         " – FitGirl Repacks",
@@ -148,6 +194,8 @@ fn is_game_page(url: &url::Url, base: &url::Url) -> bool {
     if path == "/" || path.is_empty() || url.query().is_some() || url.fragment().is_some() {
         return false;
     }
+    // The search page links the site's own sections (Popular Repacks,
+    // Top 50/Top 150, …) and its date archives; those are not repack pages.
     const RESERVED: &[&str] = &[
         "/tag/",
         "/category/",
@@ -164,12 +212,31 @@ fn is_game_page(url: &url::Url, base: &url::Url) -> bool {
         "/privacy",
         "/disclaimer",
         "/donate",
+        "/donations",
         "/faq",
         "/request",
         "/updates",
         "/news",
+        "/popular-repacks",
+        "/pop-repacks",
+        "/all-my-repacks",
+        "/all-hypervisor",
+        "/all-switch-emulated",
+        "/all-playstation",
+        "/games-with-my-personal",
+        "/repacks-troubleshooting",
+        "/hypervisor-guide",
+        "/memecoin",
     ];
-    !RESERVED.iter().any(|part| path.starts_with(part))
+    if RESERVED.iter().any(|part| path.starts_with(part)) {
+        return false;
+    }
+    // A repack page is a single path segment; date archives (/2026/12/)
+    // are not.
+    if path.trim_matches('/').contains('/') {
+        return false;
+    }
+    true
 }
 
 /// Turn the anchors of a search results page into deduplicated game pages.
@@ -276,6 +343,10 @@ pub fn resolve_game_url(
 mod tests {
     use super::*;
 
+    fn link(href: &str, text: &str) -> (String, String) {
+        (href.to_string(), text.to_string())
+    }
+
     #[test]
     fn slug_basic() {
         assert_eq!(convert_to_slug("Hello World!!"), "hello-world");
@@ -341,6 +412,72 @@ mod tests {
         assert_eq!(hits[0].title, "Mini Madness");
         assert!(hits[0].url.ends_with("/mini-madness/"));
         assert_eq!(hits[1].title, "Stick It to the Stickman");
+    }
+
+    #[test]
+    fn clean_result_title_decodes_html_entities() {
+        assert_eq!(
+            clean_result_title("Super Mario Bros. Wonder &#8211; v1.0.0 + Switch Emulators &#8211; FitGirl Repacks"),
+            "Super Mario Bros. Wonder – v1.0.0 + Switch Emulators"
+        );
+        assert_eq!(
+            clean_result_title("Ratchet &amp; Clank&#x2019;s Quest"),
+            "Ratchet & Clank’s Quest"
+        );
+    }
+
+    #[test]
+    fn search_results_drop_site_sections_and_archives() {
+        // A real search page links its own nav (Popular Repacks, Top 50,
+        // Top 150, …) and its date archives; only repack article pages count.
+        let links = vec![
+            link("https://fitgirl-repacks.site/popular-repacks/", "Popular Repacks"),
+            link("https://fitgirl-repacks.site/pop-repacks/", "Top 50 Repacks of the Month"),
+            link(
+                "https://fitgirl-repacks.site/popular-repacks-of-the-year/",
+                "Top 150 Repacks of The Year",
+            ),
+            link("https://fitgirl-repacks.site/all-my-repacks-a-z/", "All My Repacks, A-Z"),
+            link(
+                "https://fitgirl-repacks.site/games-with-my-personal-paw-award/",
+                "Games with my personal Pink Paw Award",
+            ),
+            link(
+                "https://fitgirl-repacks.site/all-hypervisor-bypassed-repacks-a-z/",
+                "All Hypervisor Bypassed Repacks, A-Z",
+            ),
+            link(
+                "https://fitgirl-repacks.site/all-switch-emulated-repacks-a-z/",
+                "Switch Emulated Repacks",
+            ),
+            link(
+                "https://fitgirl-repacks.site/all-playstation-3-emulated-repacks-a-z/",
+                "PlayStation 3 Emulated Repacks",
+            ),
+            link(
+                "https://fitgirl-repacks.site/repacks-troubleshooting/",
+                "Repacks Troubleshooting",
+            ),
+            link("https://fitgirl-repacks.site/hypervisor-guide/", "Hypervisor Guide"),
+            link(
+                "https://fitgirl-repacks.site/memecoin-in-my-name/",
+                "Trade $FitGirl MemeCoin",
+            ),
+            link("https://fitgirl-repacks.site/donations/", "Donate"),
+            link("https://fitgirl-repacks.site/2026/12/", "December 2026"),
+            link(
+                "https://fitgirl-repacks.site/elden-ring/",
+                "ELDEN RING: Shadow of the Erdtree",
+            ),
+            link(
+                "https://fitgirl-repacks.site/elden-ring-nightreign/",
+                "ELDEN RING NIGHTREIGN",
+            ),
+        ];
+        let hits = search_result_links(&links, "https://fitgirl-repacks.site", 8);
+        assert_eq!(hits.len(), 2);
+        assert!(hits[0].url.ends_with("/elden-ring/"));
+        assert!(hits[1].url.ends_with("/elden-ring-nightreign/"));
     }
 
     #[test]
