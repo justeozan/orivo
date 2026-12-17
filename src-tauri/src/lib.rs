@@ -1345,6 +1345,14 @@ pub fn run() {
             quiky_installer::start_quiky_install,
             #[cfg(not(feature = "app-store"))]
             quiky_installer::cancel_quiky_install,
+            #[cfg(not(feature = "app-store"))]
+            quiky_installer::get_quiky_cache_usage,
+            #[cfg(not(feature = "app-store"))]
+            quiky_installer::clear_quiky_cache,
+            #[cfg(not(feature = "app-store"))]
+            quiky_installer::install_quiky_tool,
+            #[cfg(not(feature = "app-store"))]
+            quiky_installer::get_quiky_logs,
             plugin_installer::get_plugin_catalog,
             plugin_installer::refresh_plugin_registry,
             plugin_installer::install_plugin_from_registry,
@@ -1503,7 +1511,16 @@ fn get_game_detail(
                     &[],
                 );
             }
-            Ok(plugin_view)
+            if plugin_view.is_some() {
+                return Ok(plugin_view);
+            }
+            #[cfg(not(feature = "app-store"))]
+            if let Some(quiky) = app.try_state::<Arc<quiky_installer::QuikyService>>()
+                && let Some(install) = quiky.active_install_for_game(&game_id)
+            {
+                return Ok(Some(quiky_install_detail_view(&app, &install, wishlisted)));
+            }
+            Ok(None)
         }
     }
 }
@@ -2037,34 +2054,55 @@ fn delete_wine_profile(
     Ok(response)
 }
 
-fn wine_game_id(profile_id: &str, game_ref: &str) -> String {
+fn wine_profile_runner_id(profile: &WineProfile) -> &'static str {
+    if profile.graphics.backend == WineGraphicsBackend::D3dMetal {
+        WHISKY_RUNNER_ID
+    } else {
+        WINE_STAGING_RUNNER_ID
+    }
+}
+
+fn wine_game_id_for_runner(runner_id: &str, profile_id: &str, game_ref: &str) -> String {
     let mut digest = Sha256::new();
     digest.update(profile_id.as_bytes());
     digest.update(game_ref.as_bytes());
-    format!(
-        "runner:{WINE_STAGING_RUNNER_ID}:{profile_id}:{:x}",
-        digest.finalize()
-    )
+    format!("runner:{runner_id}:{profile_id}:{:x}", digest.finalize())
 }
 
-fn wine_catalog_game(profile_id: &str, candidate: &wine_runner::ScannedWineGame) -> Game {
+fn wine_game_id(profile_id: &str, game_ref: &str) -> String {
+    wine_game_id_for_runner(WINE_STAGING_RUNNER_ID, profile_id, game_ref)
+}
+
+fn wine_catalog_game_for_runner(
+    runner_id: &str,
+    profile_id: &str,
+    candidate: &wine_runner::ScannedWineGame,
+) -> Game {
+    let (description, metadata) = if runner_id == WHISKY_RUNNER_ID {
+        ("Windows game imported through Whisky.", "Whisky")
+    } else {
+        (
+            "Windows game imported through your Wine-Staging profile.",
+            "Wine-Staging",
+        )
+    };
     Game {
-        id: wine_game_id(profile_id, &candidate.game_ref),
+        id: wine_game_id_for_runner(runner_id, profile_id, &candidate.game_ref),
         title: candidate.title.clone(),
         executable_path: None,
         source: GameSource::Local,
         source_id: None,
         alternate_launch_targets: Vec::new(),
         launch_target: LaunchTarget::Runner {
-            runner_id: WINE_STAGING_RUNNER_ID.into(),
+            runner_id: runner_id.into(),
             game_ref: candidate.game_ref.clone(),
             profile_id: profile_id.into(),
         },
         installation_path: None,
         working_directory: None,
         arguments: Vec::new(),
-        description: Some("Windows game imported through your Wine-Staging profile.".into()),
-        metadata: Some("Wine-Staging".into()),
+        description: Some(description.into()),
+        metadata: Some(metadata.into()),
         artwork_path: None,
         artwork_source_path: None,
         cover_path: None,
@@ -2085,11 +2123,12 @@ fn wine_catalog_game(profile_id: &str, candidate: &wine_runner::ScannedWineGame)
 /// card carries only its presentation and playback state plus the opaque Wine
 /// runner target.
 fn wine_catalog_game_from_direct(
+    runner_id: &str,
     profile_id: &str,
     candidate: &wine_runner::ScannedWineGame,
     direct_game: &Game,
 ) -> Game {
-    let mut runner_game = wine_catalog_game(profile_id, candidate);
+    let mut runner_game = wine_catalog_game_for_runner(runner_id, profile_id, candidate);
     runner_game.title = direct_game.title.clone();
     runner_game.description = direct_game.description.clone();
     runner_game.metadata = direct_game.metadata.clone();
@@ -2097,6 +2136,8 @@ fn wine_catalog_game_from_direct(
     runner_game.artwork_source_path = direct_game.artwork_source_path.clone();
     runner_game.cover_path = direct_game.cover_path.clone();
     runner_game.cover_source_path = direct_game.cover_source_path.clone();
+    runner_game.home_image_path = direct_game.home_image_path.clone();
+    runner_game.landscape_image_path = direct_game.landscape_image_path.clone();
     runner_game.logo_path = direct_game.logo_path.clone();
     runner_game.hero_video_path = direct_game.hero_video_path.clone();
     runner_game.last_played_at = direct_game.last_played_at.clone();
@@ -2198,20 +2239,31 @@ fn apply_wine_auto_apply_to_candidates(
 
     let apple_silicon = macos_is_apple_silicon();
 
-    // Reuse the persisted managed default profile, or provision a new one. A
-    // new profile needs a real, probed Wine-Staging engine and its own
-    // host-owned prefix; without a detected engine the games stay Direct.
+    // Reuse the persisted managed default profile, or provision a new one.
+    // On Apple Silicon, prefer Whisky (D3DMetal covers both DX11 and DX12
+    // without extra runtime downloads) and fall back to Wine-Staging.
     let mut profile = match catalog.wine_profile(AUTO_WINE_PROFILE_ID).cloned() {
         Some(profile) if profile.enabled => profile,
         // Respect an explicit user disable of the managed default profile.
         Some(_) => return false,
         None => {
-            let wine_binary = match wine_runner::detect_wine_staging(cancelled) {
-                Ok(Some(binary)) => match wine_runner::probe_wine_staging(&binary, cancelled) {
-                    Ok(validated) => validated,
-                    Err(_) => return false,
-                },
-                Ok(None) | Err(_) => return false,
+            let detected = wine_runner::detect_whisky_wine(cancelled)
+                .ok()
+                .flatten()
+                .and_then(|binary| wine_runner::probe_whisky_wine(&binary, cancelled).ok())
+                .map(|validated| (validated, WineGraphicsBackend::D3dMetal))
+                .or_else(|| {
+                    let binary = wine_runner::detect_wine_staging(cancelled).ok().flatten()?;
+                    let validated = wine_runner::probe_wine_staging(&binary, cancelled).ok()?;
+                    let backend = if apple_silicon {
+                        WineGraphicsBackend::DxvkMacos
+                    } else {
+                        WineGraphicsBackend::WineD3d
+                    };
+                    Some((validated, backend))
+                });
+            let Some((wine_binary, backend)) = detected else {
+                return false;
             };
             let prefix = match wine_runner::ensure_managed_profile_prefix(
                 wine_prefix_root,
@@ -2227,18 +2279,7 @@ fn apply_wine_auto_apply_to_candidates(
                 prefix,
                 game_directories: Vec::new(),
                 graphics: WineGraphicsOptions {
-                    // On Apple Silicon, DXVK-macOS is the default so the user
-                    // never enables Metal translation by hand. New game cards
-                    // are Auto+Isolated and still install the pinned, verified
-                    // DXVK runtime lazily on first launch; this profile-wide
-                    // value drives the settings display and any legacy
-                    // shared-prefix game (of which the managed default has
-                    // none).
-                    backend: if apple_silicon {
-                        WineGraphicsBackend::DxvkMacos
-                    } else {
-                        WineGraphicsBackend::WineD3d
-                    },
+                    backend,
                     virtual_desktop: None,
                     metal_hud: false,
                 },
@@ -2248,6 +2289,7 @@ fn apply_wine_auto_apply_to_candidates(
             }
         }
     };
+    let runner_id = wine_profile_runner_id(&profile);
 
     let imported_at = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -2309,8 +2351,12 @@ fn apply_wine_auto_apply_to_candidates(
             compatibility: WineGameCompatibility::automatic(),
             origin_direct_game_id: Some(direct_game_id.clone()),
         };
-        let runner_game =
-            wine_catalog_game_from_direct(AUTO_WINE_PROFILE_ID, &candidate, &direct_game);
+        let runner_game = wine_catalog_game_from_direct(
+            runner_id,
+            AUTO_WINE_PROFILE_ID,
+            &candidate,
+            &direct_game,
+        );
 
         // Apply the association on a candidate clone so a rejected game leaves
         // the catalog (and the accumulated grant) untouched. The managed
@@ -2414,6 +2460,7 @@ fn apply_wine_auto_apply_page_locked(state: &AppState, page: &[(String, PathBuf)
     }
     if let Ok(mut catalog) = state.catalog.write() {
         *catalog = next;
+        refresh_detail_projection(&catalog);
     }
 }
 
@@ -3863,6 +3910,26 @@ fn set_or_remove_extra(game: &mut Game, key: &str, value: Option<serde_json::Val
     }
 }
 
+/// Enabled Wine/Whisky binaries configured by the user in Orivo's catalog, in
+/// profile order. Used so installers honour an explicit runner setup before
+/// falling back to auto-detected Wine-Staging or Whisky installations.
+#[cfg(not(feature = "app-store"))]
+pub(crate) fn configured_wine_binaries(app: &AppHandle) -> Vec<PathBuf> {
+    let Some(state) = app.try_state::<AppState>() else {
+        return Vec::new();
+    };
+    let Ok(catalog) = state.catalog.read() else {
+        return Vec::new();
+    };
+    let mut binaries = Vec::new();
+    for profile in &catalog.wine_profiles {
+        if profile.enabled && !binaries.contains(&profile.wine_binary) {
+            binaries.push(profile.wine_binary.clone());
+        }
+    }
+    binaries
+}
+
 /// Adds a freshly installed executable to the library through the same
 /// transaction an explicit import uses, so an installed game is launchable
 /// without the user importing it a second time by hand.
@@ -3870,6 +3937,7 @@ pub(crate) fn register_installed_game(
     app: &AppHandle,
     executable: PathBuf,
     store_game_id: Option<&str>,
+    fallback_title: Option<&str>,
 ) -> Result<(), String> {
     let state = app.state::<AppState>();
     let mut game = Game::from_executable(executable).map_err(|error| error.to_string())?;
@@ -3877,21 +3945,44 @@ pub(crate) fn register_installed_game(
     // A game installed from the Store keeps the Store's title, copy and
     // artwork. Deriving them from the Windows binary instead would give the
     // card the installer's icon and the executable's file name.
-    if let Some(presentation) = store_game_id.and_then(store::presentation_for) {
+    if let Some(presentation) =
+        store_game_id.and_then(|id| store::presentation_for_app(app, id))
+    {
         game.title = presentation.title;
         if !presentation.short_description.trim().is_empty() {
             game.description = Some(presentation.short_description);
         }
-        for (key, url) in [
-            (STORE_COVER_URL_KEY, presentation.cover_url),
-            (STORE_HERO_URL_KEY, presentation.hero_url),
-            (STORE_LANDSCAPE_URL_KEY, presentation.landscape_url),
+        for (store_key, source_key, url) in [
+            (
+                STORE_COVER_URL_KEY,
+                catalog::SOURCE_COVER_URL_KEY,
+                presentation.cover_url,
+            ),
+            (
+                STORE_HERO_URL_KEY,
+                catalog::SOURCE_HERO_URL_KEY,
+                presentation.hero_url,
+            ),
+            (
+                STORE_LANDSCAPE_URL_KEY,
+                catalog::SOURCE_LANDSCAPE_URL_KEY,
+                presentation.landscape_url,
+            ),
         ] {
-            if !url.trim().is_empty() {
+            let trimmed = url.trim();
+            if trimmed.starts_with('/') && !trimmed.starts_with("//") {
                 game.extra
-                    .insert(key.into(), serde_json::Value::String(url));
+                    .insert(store_key.into(), serde_json::Value::String(trimmed.into()));
+            } else if trimmed.starts_with("https://") && !trimmed.chars().any(char::is_control) {
+                game.extra
+                    .insert(source_key.into(), serde_json::Value::String(trimmed.into()));
             }
         }
+    } else if let Some(title) = fallback_title
+        .map(str::trim)
+        .filter(|title| !title.is_empty())
+    {
+        game.title = title.to_string();
     }
     let _mutation = state
         .catalog_mutation
@@ -4092,7 +4183,25 @@ fn visible_game_id(catalog: &Catalog, direct_id: &str) -> String {
         .wine_inventory
         .iter()
         .find(|entry| entry.origin_direct_game_id.as_deref() == Some(direct_id))
-        .map(|entry| wine_game_id(&entry.profile_id, &entry.game_ref))
+        .map(|entry| {
+            catalog
+                .games
+                .iter()
+                .find(|game| {
+                    matches!(
+                        &game.launch_target,
+                        LaunchTarget::Runner {
+                            runner_id,
+                            profile_id,
+                            game_ref,
+                        } if is_wine_runner_id(runner_id)
+                            && profile_id == &entry.profile_id
+                            && game_ref == &entry.game_ref
+                    )
+                })
+                .map(|game| game.id.clone())
+                .unwrap_or_else(|| wine_game_id(&entry.profile_id, &entry.game_ref))
+        })
         .unwrap_or_else(|| direct_id.to_string())
 }
 
@@ -4628,6 +4737,7 @@ fn relocate_moved_cards(
     }
     if let Ok(mut catalog) = state.catalog.write() {
         *catalog = next;
+        refresh_detail_projection(&catalog);
     }
     (relocation, true)
 }
@@ -4659,6 +4769,7 @@ fn retarget_cards(state: &AppState, found: Vec<Game>) -> Vec<String> {
     }
     if let Ok(mut catalog) = state.catalog.write() {
         *catalog = next;
+        refresh_detail_projection(&catalog);
     }
     titles
 }
@@ -4681,6 +4792,7 @@ fn repair_tool_cards(state: &AppState) -> game_folder::Repair {
     }
     if let Ok(mut catalog) = state.catalog.write() {
         *catalog = next;
+        refresh_detail_projection(&catalog);
     }
     repair
 }
@@ -4733,6 +4845,7 @@ fn add_folder_games(state: &AppState, pending: Vec<(usize, Game)>, event: &mut G
     }
     if let Ok(mut catalog) = state.catalog.write() {
         *catalog = next;
+        refresh_detail_projection(&catalog);
     }
 }
 
@@ -7407,6 +7520,7 @@ fn record_play(app: &AppHandle, game_id: &str, session_seconds: Option<u64>) {
     }
     if let Ok(mut catalog) = state.catalog.write() {
         *catalog = next;
+        refresh_detail_projection(&catalog);
     }
     let _ = app.emit_to(MAIN_WINDOW_LABEL, GAME_PLAY_RECORDED_EVENT, ());
 }
@@ -7915,16 +8029,52 @@ async fn launch_game_inner(
     }
 
     // A Windows executable must never fall through to the generic direct
-    // launcher on macOS. Orivo applies Wine-Staging to every local .exe
-    // automatically (at import, at startup, and whenever the library reloads),
-    // so a game only stays a Direct record here when no Wine-Staging engine was
-    // detected. This host-side check also keeps a forged/stale WebView request
-    // from invoking a Windows binary as a native program.
+    // launcher on macOS. Orivo applies Whisky or Wine-Staging to every local
+    // .exe automatically, but a card can still arrive here as Direct if Play
+    // is clicked before the startup pass finishes or right after installing
+    // Whisky/Wine. Resolve it on demand before refusing.
     if cfg!(target_os = "macos") && is_local_direct_windows_game(&game) {
-        return Err(
-            "This is a Windows game. Install Wine-Staging so Orivo can run it automatically."
-                .into(),
-        );
+        if let Some(executable) = game.executable_path.clone() {
+            let resolve_app = app.clone();
+            let direct_id = game.id.clone();
+            let resolved = tauri::async_runtime::spawn_blocking(move || {
+                let state = resolve_app.state::<AppState>();
+                let lookup = |catalog: &Catalog| {
+                    let entry = catalog
+                        .wine_inventory
+                        .iter()
+                        .find(|entry| entry.origin_direct_game_id.as_deref() == Some(&direct_id))?
+                        .clone();
+                    let profile = catalog.wine_profile(&entry.profile_id)?.clone();
+                    let runner_id = wine_profile_runner_id(&profile).to_string();
+                    let game_ref = entry.game_ref.clone();
+                    Some((runner_id, profile, entry, game_ref))
+                };
+                if let Ok(catalog) = state.catalog.read()
+                    && let Some(found) = lookup(&catalog)
+                {
+                    return Some(found);
+                }
+                apply_wine_auto_apply_page_locked(&state, &[(direct_id.clone(), executable)]);
+                state
+                    .catalog
+                    .read()
+                    .ok()
+                    .and_then(|catalog| lookup(&catalog))
+            })
+            .await
+            .ok()
+            .flatten();
+            if let Some(resolved) = resolved {
+                wine_launch = Some(resolved);
+            }
+        }
+        if wine_launch.is_none() {
+            return Err(
+                "This is a Windows game. Install Whisky or Wine-Staging so Orivo can run it automatically."
+                    .into(),
+            );
+        }
     }
 
     if wine_launch.is_some() {
@@ -9434,29 +9584,186 @@ fn library_state(app: &AppHandle, stored_catalog: &Catalog) -> LibraryState {
         .map(|preferences| preferences.show_showcase_games)
         .unwrap_or(false);
     let presentation = presentation_catalog(stored_catalog, include_showcase);
-    LibraryState {
-        games: presentation
-            .games
-            .iter()
-            // A hidden game keeps everything it had and is simply not projected.
-            .filter(|game| !game.hidden)
-            .map(|game| game_view(game, &presentation, cache_dir.as_deref()))
-            .collect(),
+    #[cfg_attr(feature = "app-store", allow(unused_mut))]
+    let mut games: Vec<GameView> = presentation
+        .games
+        .iter()
+        // A hidden game keeps everything it had and is simply not projected.
+        .filter(|game| !game.hidden)
+        .map(|game| game_view(game, &presentation, cache_dir.as_deref()))
+        .collect();
+    // Active Quiky downloads appear in the Library right away with their live
+    // percentage so the user sees the game and its progress before extraction
+    // finishes and registers the final executable in `catalog.json`.
+    #[cfg(not(feature = "app-store"))]
+    if let Some(quiky) = app.try_state::<Arc<quiky_installer::QuikyService>>() {
+        let mut installing_views = Vec::new();
+        for install in quiky.active_installs() {
+            let id = install
+                .game_id
+                .clone()
+                .unwrap_or_else(|| format!("quiky:{}", install.slug));
+            if games.iter().any(|existing| existing.id == id) {
+                continue;
+            }
+            installing_views.push(quiky_install_game_view(app, &install, id));
+        }
+        if !installing_views.is_empty() {
+            installing_views.extend(games);
+            games = installing_views;
+        }
+    }
+    LibraryState { games }
+}
+
+#[cfg(not(feature = "app-store"))]
+fn quiky_install_game_view(
+    app: &AppHandle,
+    install: &quiky_installer::ActiveQuikyInstall,
+    id: String,
+) -> GameView {
+    let presentation = install
+        .game_id
+        .as_deref()
+        .and_then(|game_id| store::presentation_for_app(app, game_id));
+    let title = presentation
+        .as_ref()
+        .map(|p| p.title.clone())
+        .filter(|t| !t.trim().is_empty())
+        .unwrap_or_else(|| install.title.clone());
+    let description = presentation
+        .as_ref()
+        .map(|p| p.short_description.clone())
+        .unwrap_or_default();
+    let non_empty = |value: String| (!value.trim().is_empty()).then_some(value);
+    let cover_url = presentation.as_ref().and_then(|p| non_empty(p.cover_url.clone()));
+    let hero_url = presentation.as_ref().and_then(|p| non_empty(p.hero_url.clone()));
+    let landscape_url = presentation
+        .as_ref()
+        .and_then(|p| non_empty(p.landscape_url.clone()))
+        .or_else(|| hero_url.clone())
+        .or_else(|| cover_url.clone());
+    GameView {
+        id,
+        title,
+        description,
+        metadata: if install.message.trim().is_empty() {
+            "Installing…".into()
+        } else {
+            install.message.clone()
+        },
+        developer: String::new(),
+        genre: "Library".into(),
+        source: "local".into(),
+        runner: String::new(),
+        systems: Vec::new(),
+        hero_url,
+        cover_url,
+        landscape_url,
+        logo_url: String::new(),
+        last_played_at: String::new(),
+        play_time_seconds: 0,
+        launchable: false,
+        launch_options: Vec::new(),
+        host_platform: current_host_platform().into(),
+        supported_platforms: vec!["windows".into()],
+        compatible_with_host: Some(true),
+        wine_attachable: false,
+        install_state: game_detail::InstallStateView::Installing,
+        install_percent: Some(install.percent),
+        mac_compatibility: game_detail::MacCompatibilityView::Unknown,
+        missing: false,
+    }
+}
+
+#[cfg(not(feature = "app-store"))]
+fn quiky_install_detail_view(
+    app: &AppHandle,
+    install: &quiky_installer::ActiveQuikyInstall,
+    wishlisted: bool,
+) -> game_detail::GameDetailView {
+    let presentation = install
+        .game_id
+        .as_deref()
+        .and_then(|game_id| store::presentation_for_app(app, game_id));
+    let id = install
+        .game_id
+        .clone()
+        .unwrap_or_else(|| format!("quiky:{}", install.slug));
+    let title = presentation
+        .as_ref()
+        .map(|p| p.title.clone())
+        .filter(|t| !t.trim().is_empty())
+        .unwrap_or_else(|| install.title.clone());
+    let description = presentation
+        .as_ref()
+        .map(|p| p.short_description.clone())
+        .unwrap_or_default();
+    let cover_url = presentation.as_ref().map(|p| p.cover_url.clone()).unwrap_or_default();
+    let hero_url = presentation.as_ref().map(|p| p.hero_url.clone()).unwrap_or_default();
+    let landscape_url = presentation
+        .as_ref()
+        .map(|p| p.landscape_url.clone())
+        .filter(|url| !url.trim().is_empty())
+        .unwrap_or_else(|| hero_url.clone());
+    game_detail::GameDetailView {
+        summary: game_detail::GameSummaryView {
+            id,
+            title,
+            source: game_detail::GameSourceView::Store,
+            short_description: description.clone(),
+            cover_url,
+            hero_url,
+            landscape_url,
+            genres: Vec::new(),
+            tags: Vec::new(),
+            supported_platforms: vec![game_detail::PlatformView::Windows],
+            available_platforms: Vec::new(),
+            owned: false,
+            launchable: false,
+            wishlisted,
+            play_time_seconds: 0,
+            last_played_at: None,
+            recommendation_reasons: Vec::new(),
+            offers: Vec::new(),
+            compatibility: None,
+        },
+        about: description,
+        developer: None,
+        publisher: None,
+        release_date: None,
+        features: Vec::new(),
+        achievements: None,
+        media: Vec::new(),
+        related_games: Vec::new(),
+        primary_action: game_detail::PrimaryAction::Unavailable,
+        install_state: game_detail::InstallStateView::Installing,
+        install_percent: Some(install.percent),
+        mac_compatibility: game_detail::MacCompatibilityView::Unknown,
+        host_platform: current_host_platform().to_string(),
+        plugin_offer: None,
     }
 }
 
 /// The library, reduced to what the store needs in order never to sell a game
-/// twice. It is derived from exactly the rows `get_library` returns — the same
-/// catalog handle, read through the same projection — so the store and the
-/// library can never disagree about what is owned.
+/// twice. It is derived from the persisted catalog so an in-flight download
+/// does not hide the Store entry before the install finishes.
 fn owned_library_games(app: &AppHandle, state: &AppState) -> Result<Vec<store::OwnedGame>, String> {
     let catalog = state
         .catalog
         .read()
         .map_err(|_| "The game catalog is temporarily unavailable".to_string())?;
-    Ok(library_state(app, &catalog)
+    let cache_dir = media_cache_dir(app).ok();
+    let include_showcase = preferences::PreferencesService::from_app(app)
+        .and_then(|service| service.load())
+        .map(|preferences| preferences.show_showcase_games)
+        .unwrap_or(false);
+    let presentation = presentation_catalog(&catalog, include_showcase);
+    Ok(presentation
         .games
-        .into_iter()
+        .iter()
+        .filter(|game| !game.hidden)
+        .map(|game| game_view(game, &presentation, cache_dir.as_deref()))
         .map(|game| store::OwnedGame {
             id: game.id,
             title: game.title,
@@ -11810,6 +12117,52 @@ pub(crate) mod tests {
             .unwrap()
             .catalog;
         assert_eq!(persisted.wine_inventory.len(), 1);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn background_wine_auto_apply_uses_whisky_runner_when_profile_is_d3dmetal() {
+        let home = temporary_directory("wine-auto-apply-whisky");
+        let games = home.join("Games/Sekiro");
+        fs::create_dir_all(&games).unwrap();
+        let executable = games.join("sekiro.exe");
+        fs::write(&executable, "pretend windows binary").unwrap();
+
+        let state = state_for(&home);
+        {
+            let mut catalog = state.catalog.write().unwrap();
+            let mut direct = direct_windows_game_fixture("direct-sekiro", executable);
+            direct.home_image_path = Some(PathBuf::from("/tmp/home.png"));
+            direct.landscape_image_path = Some(PathBuf::from("/tmp/landscape.png"));
+            catalog.games.push(direct);
+            let mut profile =
+                seeded_auto_wine_profile(&home, wine_runner::write_staging_binary(&home));
+            profile.graphics.backend = WineGraphicsBackend::D3dMetal;
+            catalog.wine_profiles.push(profile);
+        }
+
+        run_wine_auto_apply(&state);
+
+        let catalog = state.catalog.read().unwrap();
+        let runner_card = catalog
+            .games
+            .iter()
+            .find(|game| {
+                matches!(
+                    &game.launch_target,
+                    LaunchTarget::Runner { runner_id, .. } if runner_id == WHISKY_RUNNER_ID
+                )
+            })
+            .expect("auto-apply must emit a Whisky runner card for D3DMetal profiles");
+        assert_eq!(
+            runner_card.home_image_path.as_deref(),
+            Some(Path::new("/tmp/home.png"))
+        );
+        assert_eq!(
+            runner_card.landscape_image_path.as_deref(),
+            Some(Path::new("/tmp/landscape.png"))
+        );
+        assert_eq!(visible_game_id(&catalog, "direct-sekiro"), runner_card.id);
     }
 
     /// A backlog bigger than one page must not lose or starve candidates past

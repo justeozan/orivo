@@ -157,10 +157,28 @@ const BUNDLED: &[(&str, Flavour, &str)] = &[
 /// its game in `data/games/` under the folder that holds the emulator.
 const BUNDLED_DEPTH: usize = 3;
 
+fn bundled_extension_matches_host(extension: &str, is_windows: bool, is_macos: bool) -> bool {
+    if is_windows {
+        extension == "exe"
+    } else if is_macos {
+        extension == "app" || extension.is_empty()
+    } else {
+        extension.is_empty() || extension == "appimage"
+    }
+}
+
 fn bundled_flavour(program: &Path) -> Option<(Flavour, &'static str)> {
+    bundled_flavour_for_host(program, cfg!(windows), cfg!(target_os = "macos"))
+}
+
+fn bundled_flavour_for_host(
+    program: &Path,
+    is_windows: bool,
+    is_macos: bool,
+) -> Option<(Flavour, &'static str)> {
     let stem = program.file_stem()?.to_str()?.to_ascii_lowercase();
     let extension = extension_of(program);
-    if !(extension.is_empty() || extension == "exe" || extension == "app") {
+    if !bundled_extension_matches_host(&extension, is_windows, is_macos) {
         return None;
     }
     BUNDLED
@@ -303,6 +321,15 @@ pub fn applies_to(game: &Game) -> bool {
 /// The game file for a card: the one the player picked, the card's own file
 /// when it is a game file, or the only game beside an emulator the card starts.
 pub fn rom_for(settings: &Settings, game: &Game) -> Option<PathBuf> {
+    rom_for_host(settings, game, cfg!(windows), cfg!(target_os = "macos"))
+}
+
+fn rom_for_host(
+    settings: &Settings,
+    game: &Game,
+    is_windows: bool,
+    is_macos: bool,
+) -> Option<PathBuf> {
     if let Some(rom) = settings
         .games
         .get(&game.id)
@@ -315,7 +342,7 @@ pub fn rom_for(settings: &Settings, game: &Game) -> Option<PathBuf> {
     if system_of(program).is_some() {
         return Some(program.to_path_buf());
     }
-    if bundled_flavour(program).is_some() {
+    if bundled_flavour_for_host(program, is_windows, is_macos).is_some() {
         return only_game_beside(program);
     }
     None
@@ -341,12 +368,18 @@ fn only_game_beside(program: &Path) -> Option<PathBuf> {
 }
 
 /// An emulator a repack put beside the game: in the game's folder or up to
-/// [`BUNDLED_DEPTH`] folders above it.
+/// [`BUNDLED_DEPTH`] folders above it. Only emulators runnable on this host
+/// OS are returned — a repack's Windows `yuzu.exe` cannot run natively on macOS.
 pub fn bundled_near(file: &Path) -> Option<(PathBuf, &'static str)> {
-    bundled_program_near(file).map(|(path, _, label)| (path, label))
+    bundled_program_near_for_host(file, cfg!(windows), cfg!(target_os = "macos"))
+        .map(|(path, _, label)| (path, label))
 }
 
-fn bundled_program_near(file: &Path) -> Option<(PathBuf, Flavour, &'static str)> {
+fn bundled_program_near_for_host(
+    file: &Path,
+    is_windows: bool,
+    is_macos: bool,
+) -> Option<(PathBuf, Flavour, &'static str)> {
     let mut directory = file.parent();
     for _ in 0..=BUNDLED_DEPTH {
         let folder = directory?;
@@ -358,14 +391,20 @@ fn bundled_program_near(file: &Path) -> Option<(PathBuf, Flavour, &'static str)>
             .ok()?
             .flatten()
             .map(|entry| entry.path())
-            .filter(|path| path.is_file() || extension_of(path) == "app")
+            .filter(|path| path.is_file() || (is_macos && extension_of(path) == "app"))
             .filter_map(|path| {
                 let name = path.file_name()?.to_str()?.to_ascii_lowercase();
                 Some((name, path))
             })
             .collect();
         for (stem, flavour, label) in BUNDLED {
-            let wanted = [format!("{stem}.exe"), format!("{stem}.app"), (*stem).to_string()];
+            let wanted: Vec<String> = if is_windows {
+                vec![format!("{stem}.exe")]
+            } else if is_macos {
+                vec![format!("{stem}.app"), (*stem).to_string()]
+            } else {
+                vec![(*stem).to_string(), format!("{stem}.appimage")]
+            };
             if let Some((_, path)) = names.iter().find(|(name, _)| wanted.contains(name)) {
                 return Some((path.clone(), *flavour, label));
             }
@@ -378,6 +417,15 @@ fn bundled_program_near(file: &Path) -> Option<(PathBuf, Flavour, &'static str)>
 /// Which emulator starts a card, and how. Reads the disk (is the program
 /// there, what sits beside the game) but changes nothing.
 pub fn resolve(settings: &Settings, game: &Game) -> Resolution {
+    resolve_for_host(settings, game, cfg!(windows), cfg!(target_os = "macos"))
+}
+
+fn resolve_for_host(
+    settings: &Settings,
+    game: &Game,
+    is_windows: bool,
+    is_macos: bool,
+) -> Resolution {
     if !applies_to(game) {
         return Resolution::NotEmulated;
     }
@@ -392,7 +440,7 @@ pub fn resolve(settings: &Settings, game: &Game) -> Resolution {
     if choice == Some(EmulatorChoice::None) {
         return Resolution::NotEmulated;
     }
-    let rom = rom_for(settings, game);
+    let rom = rom_for_host(settings, game, is_windows, is_macos);
 
     let emulator = match &choice {
         Some(EmulatorChoice::Managed(managed)) => match settings.program(*managed) {
@@ -415,9 +463,9 @@ pub fn resolve(settings: &Settings, game: &Game) -> Resolution {
         },
         Some(EmulatorChoice::Bundled) => {
             let near = rom.as_deref().unwrap_or(own_program);
-            match bundled_flavour(own_program)
+            match bundled_flavour_for_host(own_program, is_windows, is_macos)
                 .map(|(flavour, label)| (own_program.to_path_buf(), flavour, label))
-                .or_else(|| bundled_program_near(near))
+                .or_else(|| bundled_program_near_for_host(near, is_windows, is_macos))
             {
                 Some((program, flavour, label)) => Emulator::new(&program, flavour, label),
                 None => {
@@ -432,7 +480,9 @@ pub fn resolve(settings: &Settings, game: &Game) -> Resolution {
         None => {
             // A card that starts an emulator keeps it: what changes is that
             // the game it sits beside is now booted straight away.
-            if let Some((flavour, label)) = bundled_flavour(own_program) {
+            if let Some((flavour, label)) =
+                bundled_flavour_for_host(own_program, is_windows, is_macos)
+            {
                 if rom.is_none() {
                     return Resolution::NotEmulated;
                 }
@@ -444,7 +494,9 @@ pub fn resolve(settings: &Settings, game: &Game) -> Resolution {
                 match system_of(rom) {
                     None => return Resolution::NotEmulated,
                     Some(System::Switch) => {
-                        if let Some((program, flavour, label)) = bundled_program_near(rom) {
+                        if let Some((program, flavour, label)) =
+                            bundled_program_near_for_host(rom, is_windows, is_macos)
+                        {
                             Emulator::new(&program, flavour, label)
                         } else {
                             let managed = settings.switch_emulator.managed();
@@ -743,7 +795,7 @@ mod tests {
         let root = Root::new("mkw");
         let program = root.touch("Mario Kart World/lichii.exe");
         let rom = root.touch("Mario Kart World/games/MKW.nup");
-        let plan = plan(resolve(&Settings::default(), &card("mkw", &program)));
+        let plan = plan(resolve_for_host(&Settings::default(), &card("mkw", &program), true, false));
         assert_eq!(plan.program, program);
         assert_eq!(plan.arguments, vec!["-f".to_string(), "-g".into(), rom.to_string_lossy().into()]);
         assert_eq!(plan.label, "Lichii");
@@ -756,7 +808,10 @@ mod tests {
         let program = root.touch("Pack/eden.exe");
         root.touch("Pack/games/one.nsp");
         root.touch("Pack/games/two.xci");
-        assert_eq!(resolve(&Settings::default(), &card("pack", &program)), Resolution::NotEmulated);
+        assert_eq!(
+            resolve_for_host(&Settings::default(), &card("pack", &program), true, false),
+            Resolution::NotEmulated
+        );
     }
 
     #[test]
@@ -766,7 +821,7 @@ mod tests {
         let sudachi = root.touch("Galaxy/sudachi.exe");
         root.touch("Galaxy/emu/Ryujinx.exe");
         let rom = root.touch("Galaxy/data/games/SMG1.nsp");
-        let plan = plan(resolve(&Settings::default(), &card("smg1", &rom)));
+        let plan = plan(resolve_for_host(&Settings::default(), &card("smg1", &rom), true, false));
         assert_eq!(plan.program, sudachi);
         assert_eq!(plan.label, "Sudachi");
         assert_eq!(plan.arguments.last().unwrap(), &rom.to_string_lossy().into_owned());
@@ -779,9 +834,46 @@ mod tests {
         root.touch("Ocarina/lichii.exe");
         let fritchii = root.touch("Ocarina/fritchii.exe");
         let rom = root.touch("Ocarina/games/0400486024dec000_v131072.nup");
-        let plan = plan(resolve(&Settings::default(), &card("oot", &rom)));
+        let plan = plan(resolve_for_host(&Settings::default(), &card("oot", &rom), true, false));
         assert_eq!(plan.program, fritchii);
         assert_eq!(plan.label, "Fritchii");
+    }
+
+    #[test]
+    fn macos_ignores_bundled_windows_exe_emulators_and_uses_managed_switch_emulator() {
+        let root = Root::new("macos-repack");
+        root.touch("MarioWonder/yuzu.exe");
+        let rom = root.touch("MarioWonder/SMBW.nsp");
+        let game = card("wonder", &rom);
+
+        assert_eq!(bundled_program_near_for_host(&rom, false, true), None);
+
+        // Without Lichii installed, macOS asks for Lichii rather than trying to
+        // execute yuzu.exe natively (which fails with Exec format error).
+        let mut settings = Settings::default();
+        assert!(matches!(
+            resolve_for_host(&settings, &game, false, true),
+            Resolution::Missing(message) if message.contains("Lichii")
+        ));
+
+        // Explicit "bundled" choice also refuses a Windows .exe on macOS.
+        settings.games.insert(
+            "wonder".into(),
+            GameChoice { emulator: Some("bundled".into()), rom: None },
+        );
+        assert!(matches!(
+            resolve_for_host(&settings, &game, false, true),
+            Resolution::Missing(message) if message.contains("No emulator was found")
+        ));
+
+        // Once Lichii is installed, auto mode launches the NSP through it.
+        let lichii_bin = root.touch("Emus/Lichii.app/Contents/MacOS/Lichii");
+        let lichii_app = lichii_bin.parent().unwrap().parent().unwrap().parent().unwrap().to_path_buf();
+        settings.games.clear();
+        settings.programs.insert(Managed::Lichii, lichii_app);
+        let plan = plan(resolve_for_host(&settings, &game, false, true));
+        assert_eq!(plan.program, lichii_bin);
+        assert_eq!(plan.label, "Lichii");
     }
 
     #[test]
@@ -890,7 +982,13 @@ mod tests {
         let two = root.touch("Pack/games/two.nsp");
         let mut settings = Settings::default();
         settings.games.insert("p".into(), GameChoice { emulator: None, rom: Some(two.clone()) });
-        assert_eq!(plan(resolve(&settings, &card("p", &program))).arguments.last().unwrap(), &two.to_string_lossy().into_owned());
+        assert_eq!(
+            plan(resolve_for_host(&settings, &card("p", &program), true, false))
+                .arguments
+                .last()
+                .unwrap(),
+            &two.to_string_lossy().into_owned()
+        );
     }
 
     #[test]

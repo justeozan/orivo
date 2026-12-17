@@ -5,9 +5,11 @@ import {
   createDefaultQuikyClient,
   createQuikyController,
   formatQuikyLabel,
+  formatQuikyLogLine,
   isQuikyBusy,
   matchTitle,
   normaliseTitle,
+  quikyMissingTools,
   quikyPercent,
   unavailableQuikyStatus,
   type QuikyClient,
@@ -714,5 +716,73 @@ describe("Store page install affordance", () => {
 
     // A progress event arriving after teardown reaches nothing.
     expect(() => fake.emit(progress({ percent: 99 }))).not.toThrow();
+  });
+
+  it("hydrates active installs on load and resolves them by game id", async () => {
+    const elden: QuikyTitle = title({
+      slug: "elden-ring",
+      title: "ELDEN RING: Shadow of the Erdtree Deluxe Edition",
+      matchTitles: [],
+    });
+    const fake = createFakeQuiky({
+      getStatus: async () =>
+        status({
+          titles: [elden],
+          active: [
+            progress({
+              slug: "elden-ring",
+              title: elden.title,
+              gameId: "store:elden-ring",
+              phase: "downloading",
+              percent: 55,
+              message: "Downloading 27.0 GB of 49.0 GB",
+            }),
+          ],
+        }),
+    });
+    const controller = createQuikyController(fake.client);
+    await controller.load(liveSignal());
+
+    expect(controller.progressFor("elden-ring")?.percent).toBe(55);
+    expect(controller.titleForGame("store:elden-ring")?.slug).toBe("elden-ring");
+    expect(controller.titleForGame("quiky:elden-ring")?.slug).toBe("elden-ring");
+    expect(controller.titleForGame("store:other")).toBeNull();
+  });
+
+  it("labels cached repacks as Unpack and flips to cached once extraction begins", async () => {
+    const mario = title({ slug: "mario-wonder", title: "Super Mario Bros. Wonder", cached: true });
+    expect(formatQuikyLabel(null, mario)).toBe("Unpack");
+    expect(formatQuikyLabel(progress({ slug: mario.slug, phase: "failed" }), mario)).toBe("Unpack");
+
+    const fresh = title({ slug: "hades", title: "Hades", cached: false });
+    const fake = createFakeQuiky({ getStatus: async () => status({ titles: [fresh] }) });
+    const controller = createQuikyController(fake.client);
+    await controller.load(liveSignal());
+    expect(formatQuikyLabel(null, controller.status().titles[0])).toBe("Install");
+
+    fake.emit(progress({ slug: "hades", phase: "extracting", percent: 2 }));
+    expect(controller.status().titles[0].cached).toBe(true);
+    fake.emit(progress({ slug: "hades", phase: "failed", percent: 0, message: "missing tool" }));
+    expect(formatQuikyLabel(controller.progressFor("hades"), controller.status().titles[0])).toBe(
+      "Unpack",
+    );
+  });
+
+  it("reports missing host tools for installer plugin diagnostics", () => {
+    expect(quikyMissingTools({ wine: "Whisky", aria2: true, innoextract: true })).toEqual([]);
+    expect(quikyMissingTools({ wine: "Whisky", aria2: true, innoextract: false })).toEqual([
+      "innoextract",
+    ]);
+    expect(quikyMissingTools({ wine: null, aria2: false, innoextract: false })).toEqual([
+      "Wine / Whisky",
+      "aria2",
+      "innoextract",
+    ]);
+  });
+
+  it("formats unix-prefixed host log lines with local HH:MM:SS timestamps", () => {
+    const formatted = formatQuikyLogLine("1797459507 [extracting] mario 5% FitGirl extract: fg-01.bin");
+    expect(formatted).toMatch(/^\d{2}:\d{2}:\d{2} \[extracting\] mario 5% FitGirl extract: fg-01\.bin$/);
+    expect(formatQuikyLogLine("plain log line")).toBe("plain log line");
   });
 });

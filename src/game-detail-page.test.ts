@@ -1548,10 +1548,14 @@ describe("wallpaper dialog quality badges and the 4K-only background search", ()
  * A Quicky host: the titles it names up front, whether it can search its
  * sources, what a search finds, and the installs the page asked it to start.
  */
-function fakeQuiky(titles: QuikyTitle[], options: { searchable?: boolean; hits?: QuikyTitle[] } = {}) {
+function fakeQuiky(
+  titles: QuikyTitle[],
+  options: { searchable?: boolean; hits?: QuikyTitle[]; active?: QuikyProgress[] } = {},
+) {
   let onProgress: ((progress: QuikyProgress) => void) | null = null;
   const searches: string[] = [];
   const installs: string[] = [];
+  const cancels: string[] = [];
   const client: QuikyClient = {
     async getStatus() {
       return {
@@ -1561,6 +1565,7 @@ function fakeQuiky(titles: QuikyTitle[], options: { searchable?: boolean; hits?:
         version: "1",
         message: "",
         titles,
+        active: options.active ?? [],
       };
     },
     async search(query) {
@@ -1570,7 +1575,9 @@ function fakeQuiky(titles: QuikyTitle[], options: { searchable?: boolean; hits?:
     async startInstall(slug) {
       installs.push(slug);
     },
-    async cancelInstall() {},
+    async cancelInstall(slug) {
+      cancels.push(slug);
+    },
     subscribe(callback) {
       onProgress = callback;
       return () => {
@@ -1582,6 +1589,7 @@ function fakeQuiky(titles: QuikyTitle[], options: { searchable?: boolean; hits?:
     client,
     searches,
     installs,
+    cancels,
     emit: (progress: QuikyProgress) => onProgress?.(progress),
   };
 }
@@ -1869,6 +1877,148 @@ describe("a store game on the game page", () => {
 
     container.querySelector<HTMLButtonElement>("[data-store-choice='astro-bot-deluxe']")?.click();
     await vi.waitFor(() => expect(quiky.installs).toEqual(["astro-bot-deluxe"]));
+  });
+
+  it("lists only the real Quicky hits for Elden Ring, and installs the one picked", async () => {
+    const shadow: QuikyTitle = {
+      slug: "elden-ring",
+      title:
+        "ELDEN RING: Shadow of the Erdtree Deluxe Edition, v1.12/v1.12.1 + 9 DLCs/Bonuses",
+      matchTitles: [],
+      downloadBytes: 1,
+      installed: false,
+      installPath: null,
+    };
+    const nightreign: QuikyTitle = {
+      slug: "elden-ring-nightreign",
+      title:
+        "ELDEN RING NIGHTREIGN: Deluxe Edition, v1.03/v1.03.1 + 5 DLCs/Bonuses",
+      matchTitles: [],
+      downloadBytes: 1,
+      installed: false,
+      installPath: null,
+    };
+    const quiky = fakeQuiky([], { searchable: true, hits: [shadow, nightreign] });
+    const detail = storeDetail([storeOffer("offer_steam", "steam", "Steam", 2_999)]);
+    detail.title = "Elden Ring";
+    await mountWith(detail, {}, { quiky: quiky.client });
+
+    const search = container.querySelector<HTMLButtonElement>("[data-quicky-mode='search']");
+    expect(search?.textContent).toMatch(/Install/);
+    search?.click();
+    await vi.waitFor(() =>
+      expect(container.querySelector<HTMLElement>(".gd-quicky .play-launch-menu")?.hidden).toBe(false),
+    );
+    const menu = container.querySelector<HTMLElement>(".gd-quicky .play-launch-menu")!;
+    expect(menu.textContent).toContain("ELDEN RING: Shadow of the Erdtree");
+    expect(menu.textContent).toContain("ELDEN RING NIGHTREIGN");
+    expect(menu.textContent).not.toContain("Popular Repacks");
+    expect(menu.textContent).not.toContain("Top 50");
+    expect(quiky.installs).toEqual([]);
+
+    container.querySelector<HTMLButtonElement>("[data-store-choice='elden-ring']")?.click();
+    await vi.waitFor(() => expect(quiky.installs).toEqual(["elden-ring"]));
+
+    // Picking a FitGirl repack whose title differs from the Store's short title
+    // must immediately turn the button into the live progress bar and accept ticks.
+    await vi.waitFor(() =>
+      expect(container.querySelector<HTMLButtonElement>(".gd-quicky-install[data-slug='elden-ring']")).not.toBeNull(),
+    );
+    quiky.emit({
+      slug: "elden-ring",
+      title: shadow.title,
+      gameId: detail.id,
+      phase: "downloading",
+      percent: 38,
+      message: "Downloading 18.6 GB of 49.0 GB",
+      installPath: null,
+    });
+    const progressButton = container.querySelector<HTMLButtonElement>(
+      ".gd-quicky-install[data-slug='elden-ring']",
+    )!;
+    expect(progressButton.textContent).toContain("Downloading 38%");
+    expect(progressButton.querySelector<HTMLElement>(".gd-quicky-install__fill")?.style.width).toBe("38%");
+    expect(progressButton.title).toBe("Downloading 18.6 GB of 49.0 GB");
+
+    // Clicking the active progress button cancels the download rather than searching again.
+    progressButton.click();
+    await vi.waitFor(() => expect(quiky.cancels).toEqual(["elden-ring"]));
+  });
+
+  it("reports already-installed hits instead of claiming no repack matched, and labels cached choices", async () => {
+    const installedHit: QuikyTitle = {
+      slug: "sekiro-shadows-die-twice",
+      title: "Sekiro: Shadows Die Twice – GOTY",
+      matchTitles: [],
+      downloadBytes: 1,
+      source: "fitgirl",
+      installed: true,
+      cached: false,
+      installPath: "/Games/Sekiro",
+    };
+    const quikyInstalled = fakeQuiky([], { searchable: true, hits: [installedHit] });
+    const detail = storeDetail([storeOffer("offer_steam", "steam", "Steam", 2_999)]);
+    detail.title = "Sekiro: Shadows Die Twice";
+    await mountWith(detail, {}, { quiky: quikyInstalled.client });
+
+    container.querySelector<HTMLButtonElement>("[data-quicky-mode='search']")?.click();
+    await vi.waitFor(() =>
+      expect(container.querySelector(".gd-status")?.textContent).toContain("Already installed"),
+    );
+
+    const cachedHit: QuikyTitle = {
+      ...installedHit,
+      installed: false,
+      cached: true,
+      installPath: null,
+    };
+    const quikyCached = fakeQuiky([], { searchable: true, hits: [cachedHit] });
+    await mountWith(detail, {}, { quiky: quikyCached.client });
+
+    container.querySelector<HTMLButtonElement>("[data-quicky-mode='search']")?.click();
+    await vi.waitFor(() =>
+      expect(container.querySelector<HTMLElement>(".gd-quicky .play-launch-menu")?.hidden).toBe(false),
+    );
+    expect(container.querySelector(".gd-quicky .play-launch-menu")?.textContent).toContain(
+      "Repack ready to unpack",
+    );
+  });
+
+  it("rebinds to an in-flight Quicky install when reopening a game page mid-download", async () => {
+    const shadow: QuikyTitle = {
+      slug: "elden-ring",
+      title: "ELDEN RING: Shadow of the Erdtree Deluxe Edition",
+      matchTitles: [],
+      downloadBytes: 0,
+      source: "fitgirl",
+      installed: false,
+      installPath: null,
+    };
+    const detail = storeDetail([storeOffer("offer_steam", "steam", "Steam", 2_999)]);
+    detail.title = "Elden Ring";
+    const quiky = fakeQuiky([shadow], {
+      searchable: true,
+      active: [
+        {
+          slug: "elden-ring",
+          title: shadow.title,
+          gameId: detail.id,
+          phase: "downloading",
+          percent: 64,
+          message: "Downloading 31.4 GB of 49.0 GB",
+          installPath: null,
+        },
+      ],
+    });
+    await mountWith(detail, {}, { quiky: quiky.client });
+
+    await vi.waitFor(() => {
+      const button = container.querySelector<HTMLButtonElement>(
+        ".gd-quicky-install[data-slug='elden-ring']",
+      );
+      expect(button?.textContent).toContain("Downloading 64%");
+      expect(button?.querySelector<HTMLElement>(".gd-quicky-install__fill")?.style.width).toBe("64%");
+    });
   });
 
   it("offers no Quicky search where the host cannot run one", async () => {

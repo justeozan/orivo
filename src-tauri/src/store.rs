@@ -1293,13 +1293,32 @@ pub fn presentation_for(game_id: &str) -> Option<StorePresentation> {
     bundled_games()
         .iter()
         .find(|game| game.id == game_id)
-        .map(|game| StorePresentation {
-            title: game.title.clone(),
-            short_description: game.short_description.clone(),
-            cover_url: game.cover_url.clone(),
-            hero_url: game.hero_url.clone(),
-            landscape_url: game.landscape_url.clone(),
-        })
+        .map(cached_game_presentation)
+}
+
+/// Resolves a Store card's presentation from both the bundled catalogue and
+/// the live Store cache, so games installed from Store search keep their title,
+/// description and artwork in the Library.
+pub(crate) fn presentation_for_app(app: &AppHandle, game_id: &str) -> Option<StorePresentation> {
+    if let Some(found) = presentation_for(game_id) {
+        return Some(found);
+    }
+    let directory = app_data_dir(app).ok()?;
+    let games = catalogue_of(StoreCache::new(&directory).read().games);
+    games
+        .iter()
+        .find(|game| game.id == game_id)
+        .map(cached_game_presentation)
+}
+
+fn cached_game_presentation(game: &CachedGame) -> StorePresentation {
+    StorePresentation {
+        title: game.title.clone(),
+        short_description: game.short_description.clone(),
+        cover_url: game.cover_url.clone(),
+        hero_url: game.hero_url.clone(),
+        landscape_url: game.landscape_url.clone(),
+    }
 }
 
 fn parse_catalog(encoded: &str) -> Vec<CachedGame> {

@@ -21,8 +21,19 @@ export interface QuikyTitle {
   /** `fitgirl`, `inno` or `nsis`; only used as a badge. */
   source?: string;
   installed: boolean;
+  /** True when the repack/installer is already downloaded in cache and ready to unpack. */
+  cached?: boolean;
   installPath: string | null;
 }
+
+export interface QuikyTools {
+  /** Label of the detected Wine runtime (e.g. `Whisky`, `Wine-Staging`), or null. */
+  wine: string | null;
+  aria2: boolean;
+  innoextract: boolean;
+}
+
+export type QuikyInstallableTool = "innoextract" | "aria2";
 
 export interface QuikyStatus {
   /** False when the plugin is absent: the whole feature stays hidden. */
@@ -33,6 +44,10 @@ export interface QuikyStatus {
   version: string;
   message: string;
   titles: QuikyTitle[];
+  /** Installs already running on the host when this status was fetched. */
+  active?: QuikyProgress[];
+  /** Availability of host tools needed to download and unpack repacks. */
+  tools?: QuikyTools;
 }
 
 export type QuikyPhase =
@@ -45,6 +60,8 @@ export type QuikyPhase =
 
 export interface QuikyProgress {
   slug: string;
+  title?: string;
+  gameId?: string | null;
   phase: QuikyPhase;
   /** 0..100, already smoothed by the host. */
   percent: number;
@@ -60,6 +77,12 @@ export interface QuikyClient {
   getStatus(signal: AbortSignal): Promise<QuikyStatus>;
   /** Optional so an older host (or a test double) still satisfies the client. */
   search?(query: string, signal: AbortSignal): Promise<QuikyTitle[]>;
+  /** Install an allowlisted host tool (e.g. innoextract or aria2) and return updated tool status. */
+  installTool?(tool: QuikyInstallableTool, signal?: AbortSignal): Promise<QuikyTools>;
+  /** Fetch the tail of `quiky-install.log` for Settings diagnostics. */
+  getLogs?(limit?: number, signal?: AbortSignal): Promise<string[]>;
+  /** Subscribe to live lines appended to `quiky-install.log`. */
+  subscribeLogs?(onLine: (line: string) => void): () => void;
   startInstall(slug: string, gameId: string | null, signal: AbortSignal): Promise<void>;
   cancelInstall(slug: string, signal: AbortSignal): Promise<void>;
   subscribe(onProgress: (progress: QuikyProgress) => void): () => void;
@@ -72,6 +95,8 @@ export interface QuikyController {
   /** Search the plugin's source and merge the results into `status().titles`. */
   search(query: string, signal: AbortSignal): Promise<QuikyTitle[]>;
   progressFor(slug: string): QuikyProgress | null;
+  /** Title bound to a given game id via an active or tracked install. */
+  titleForGame(gameId: string): QuikyTitle | null;
   install(slug: string, gameId?: string | null): Promise<void>;
   cancel(slug: string): Promise<void>;
   onChange(callback: () => void): () => void;
@@ -80,6 +105,23 @@ export interface QuikyController {
 
 /** The single event the host pushes while an install runs. */
 export const QUIKY_PROGRESS_EVENT = "quiky-install-status";
+/** Real-time installer log lines mirrored from `quiky-install.log`. */
+export const QUIKY_LOG_EVENT = "quiky-install-log";
+export const MAX_QUIKY_LOG_LINES = 250;
+
+/**
+ * Format a host log line (`<epochSeconds> [phase] ...`) with a readable local
+ * `HH:MM:SS` timestamp, leaving unprefixed lines untouched.
+ */
+export function formatQuikyLogLine(raw: string): string {
+  const match = /^(\d{9,12})\s+(.*)$/.exec(raw.trim());
+  if (!match) return raw;
+  const seconds = Number(match[1]);
+  if (!Number.isFinite(seconds)) return raw;
+  const date = new Date(seconds * 1000);
+  const pad = (n: number): string => String(n).padStart(2, "0");
+  return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())} ${match[2]}`;
+}
 
 const BUSY_PHASES: ReadonlySet<QuikyPhase> = new Set<QuikyPhase>([
   "queued",
@@ -132,6 +174,7 @@ function readQuikyTitle(value: unknown): QuikyTitle[] {
       downloadBytes: typeof raw.downloadBytes === "number" ? raw.downloadBytes : 0,
       source: typeof raw.source === "string" ? raw.source : undefined,
       installed: raw.installed === true,
+      cached: raw.cached === true,
       installPath: typeof raw.installPath === "string" ? raw.installPath : null,
     },
   ];
@@ -141,10 +184,59 @@ function readQuikyTitles(value: unknown): QuikyTitle[] {
   return Array.isArray(value) ? value.flatMap(readQuikyTitle) : [];
 }
 
+const VALID_PHASES: ReadonlySet<string> = new Set<QuikyPhase>([
+  "queued",
+  "downloading",
+  "extracting",
+  "installed",
+  "failed",
+  "cancelled",
+]);
+
+function readQuikyProgress(value: unknown): QuikyProgress[] {
+  if (!value || typeof value !== "object") return [];
+  const raw = value as Partial<QuikyProgress>;
+  if (typeof raw.slug !== "string" || !raw.slug) return [];
+  if (typeof raw.phase !== "string" || !VALID_PHASES.has(raw.phase)) return [];
+  return [
+    {
+      slug: raw.slug,
+      title: typeof raw.title === "string" && raw.title ? raw.title : undefined,
+      gameId: typeof raw.gameId === "string" && raw.gameId ? raw.gameId : null,
+      phase: raw.phase as QuikyPhase,
+      percent: typeof raw.percent === "number" && Number.isFinite(raw.percent) ? raw.percent : 0,
+      message: typeof raw.message === "string" ? raw.message : "",
+      installPath: typeof raw.installPath === "string" ? raw.installPath : null,
+    },
+  ];
+}
+
+function readQuikyTools(value: unknown): QuikyTools | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const raw = value as Partial<QuikyTools>;
+  return {
+    wine: typeof raw.wine === "string" && raw.wine.trim() ? raw.wine.trim() : null,
+    aria2: raw.aria2 === true,
+    innoextract: raw.innoextract === true,
+  };
+}
+
+export function quikyMissingTools(tools: QuikyTools | null | undefined): string[] {
+  if (!tools) return [];
+  const missing: string[] = [];
+  if (!tools.wine) missing.push("Wine / Whisky");
+  if (!tools.aria2) missing.push("aria2");
+  if (!tools.innoextract) missing.push("innoextract");
+  return missing;
+}
+
 function readQuikyStatus(value: unknown): QuikyStatus {
   if (!value || typeof value !== "object") return unavailableQuikyStatus();
   const raw = value as Partial<QuikyStatus>;
-  if (raw.available !== true) return unavailableQuikyStatus();
+  const tools = readQuikyTools(raw.tools);
+  if (raw.available !== true) {
+    return tools ? { ...unavailableQuikyStatus(), tools } : unavailableQuikyStatus();
+  }
   return {
     available: true,
     searchable: raw.searchable === true,
@@ -152,6 +244,8 @@ function readQuikyStatus(value: unknown): QuikyStatus {
     version: typeof raw.version === "string" ? raw.version : "",
     message: typeof raw.message === "string" ? raw.message : "",
     titles: readQuikyTitles(raw.titles),
+    active: Array.isArray(raw.active) ? raw.active.flatMap(readQuikyProgress) : [],
+    tools,
   };
 }
 
@@ -177,6 +271,43 @@ export function createDefaultQuikyClient(): QuikyClient {
       const results = await invoke<unknown>("search_quiky", { query });
       assertActive(signal);
       return readQuikyTitles(results);
+    },
+    async installTool(tool, signal) {
+      if (!isTauriRuntime()) {
+        throw new Error("Tauri runtime is unavailable.");
+      }
+      if (signal) assertActive(signal);
+      const raw = await invoke<QuikyTools>("install_quiky_tool", { tool });
+      if (signal) assertActive(signal);
+      return readQuikyTools(raw) ?? { wine: null, aria2: false, innoextract: false };
+    },
+    async getLogs(limit = 200, signal) {
+      if (!isTauriRuntime()) return [];
+      if (signal) assertActive(signal);
+      const raw = await invoke<unknown>("get_quiky_logs", { limit });
+      if (signal) assertActive(signal);
+      return Array.isArray(raw) ? raw.filter((line): line is string => typeof line === "string") : [];
+    },
+    subscribeLogs(onLine) {
+      if (!isTauriRuntime()) return () => {};
+      let unlisten: UnlistenFn | null = null;
+      let stopped = false;
+      void listen<string>(QUIKY_LOG_EVENT, (event) => {
+        if (!stopped && typeof event.payload === "string") onLine(event.payload);
+      })
+        .then((teardown) => {
+          if (stopped) void teardown();
+          else unlisten = teardown;
+        })
+        .catch(() => {
+          // No event bus, no live log stream.
+        });
+      return () => {
+        stopped = true;
+        if (!unlisten) return;
+        void unlisten();
+        unlisten = null;
+      };
     },
     async startInstall(slug, gameId, signal) {
       if (!isTauriRuntime()) return;
@@ -257,7 +388,11 @@ export function quikyPercent(progress: QuikyProgress | null): number {
 }
 
 export function formatQuikyLabel(progress: QuikyProgress | null, title: QuikyTitle): string {
-  const idle = title.installed ? t("runners.quiky.installed") : t("runners.quiky.install");
+  const idle = title.installed
+    ? t("runners.quiky.installed")
+    : title.cached
+      ? t("runners.quiky.unpack")
+      : t("runners.quiky.install");
   if (!progress) return idle;
   switch (progress.phase) {
     case "queued":
@@ -269,7 +404,7 @@ export function formatQuikyLabel(progress: QuikyProgress | null, title: QuikyTit
     case "installed":
       return t("runners.quiky.installed");
     case "failed":
-      return t("runners.quiky.retry");
+      return title.cached ? t("runners.quiky.unpack") : t("runners.quiky.retry");
     case "cancelled":
       // A cancelled install left nothing behind, so the offer is the first one.
       return idle;
@@ -295,17 +430,32 @@ export function createQuikyController(client: QuikyClient): QuikyController {
    * keep reading "Installé" after the progress map is forgotten.
    */
   const markInstalled = (next: QuikyProgress): void => {
-    if (next.phase !== "installed") return;
     const index = status.titles.findIndex((title) => title.slug === next.slug);
     if (index < 0) return;
-    const titles = [...status.titles];
-    titles[index] = { ...titles[index], installed: true, installPath: next.installPath };
-    status = { ...status, titles };
+    if (next.phase === "installed") {
+      const titles = [...status.titles];
+      titles[index] = { ...titles[index], installed: true, cached: false, installPath: next.installPath };
+      status = { ...status, titles };
+    } else if (
+      next.phase === "extracting" ||
+      (next.phase === "downloading" && quikyPercent(next) >= 100)
+    ) {
+      if (status.titles[index].cached) return;
+      const titles = [...status.titles];
+      titles[index] = { ...titles[index], cached: true };
+      status = { ...status, titles };
+    }
   };
 
   const record = (next: QuikyProgress): void => {
-    progress.set(next.slug, next);
-    markInstalled(next);
+    const previous = progress.get(next.slug);
+    const merged: QuikyProgress = {
+      ...next,
+      title: next.title ?? previous?.title,
+      gameId: next.gameId !== undefined ? next.gameId : previous?.gameId,
+    };
+    progress.set(merged.slug, merged);
+    markInstalled(merged);
     notify();
   };
 
@@ -314,13 +464,18 @@ export function createQuikyController(client: QuikyClient): QuikyController {
     record(next);
   };
 
-  const failure = (slug: string, error: unknown): QuikyProgress => ({
-    slug,
-    phase: "failed",
-    percent: progress.get(slug)?.percent ?? 0,
-    message: quikyErrorMessage(error),
-    installPath: null,
-  });
+  const failure = (slug: string, error: unknown): QuikyProgress => {
+    const previous = progress.get(slug);
+    return {
+      slug,
+      title: previous?.title,
+      gameId: previous?.gameId,
+      phase: "failed",
+      percent: previous?.percent ?? 0,
+      message: quikyErrorMessage(error),
+      installPath: null,
+    };
+  };
 
   return {
     async load(signal) {
@@ -335,6 +490,11 @@ export function createQuikyController(client: QuikyClient): QuikyController {
       }
       if (disposed || signal.aborted) return;
       status = next;
+      if (Array.isArray(next.active)) {
+        for (const item of next.active) {
+          if (!progress.has(item.slug)) progress.set(item.slug, item);
+        }
+      }
       // Nothing to listen to while the plugin is absent, and no reason to hold
       // an event channel open for a feature that will never paint.
       if (status.available && !unsubscribe) unsubscribe = client.subscribe(onProgress);
@@ -362,11 +522,39 @@ export function createQuikyController(client: QuikyClient): QuikyController {
       return progress.get(slug) ?? null;
     },
 
+    titleForGame(gameId) {
+      if (!gameId) return null;
+      const entries = [...progress.values()].filter(
+        (entry) => entry.gameId === gameId || `quiky:${entry.slug}` === gameId,
+      );
+      const chosen = entries.find((entry) => isQuikyBusy(entry)) ?? entries[entries.length - 1];
+      if (!chosen) return null;
+      const existing = status.titles.find((entry) => entry.slug === chosen.slug);
+      if (existing) return existing;
+      return {
+        slug: chosen.slug,
+        title: chosen.title ?? chosen.slug,
+        matchTitles: [],
+        downloadBytes: 0,
+        installed: chosen.phase === "installed",
+        installPath: chosen.installPath,
+      };
+    },
+
     async install(slug, gameId = null) {
       if (disposed) return;
       // Optimistic: the shopper clicked now, the host answers in its own time.
       // Queued is where the host would put it anyway, so nothing is invented.
-      record({ slug, phase: "queued", percent: 0, message: "", installPath: null });
+      const known = status.titles.find((entry) => entry.slug === slug);
+      record({
+        slug,
+        title: known?.title,
+        gameId,
+        phase: "queued",
+        percent: 0,
+        message: "",
+        installPath: null,
+      });
       try {
         await client.startInstall(slug, gameId, lifetime.signal);
       } catch (error) {

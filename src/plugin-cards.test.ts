@@ -27,6 +27,18 @@ describe("pluginIcon", () => {
     expect(pluginIcon("wine", "Wine", "compatibility").querySelector("img")?.getAttribute("src")).toBe(
       "/media/plugins/wine.png",
     );
+    expect(pluginIcon("com.orivo.whisky", "Whisky", "compatibility").querySelector("img")?.getAttribute("src")).toBe(
+      "/media/plugins/whisky.png",
+    );
+    expect(pluginIcon("dolphin", "Dolphin", "emulation").querySelector("img")?.getAttribute("src")).toBe(
+      "/media/plugins/dolphin.png",
+    );
+    expect(pluginIcon("switch-emulator", "Switch", "emulation").querySelector("img")?.getAttribute("src")).toBe(
+      "/media/plugins/switch.png",
+    );
+    expect(pluginIcon("nxnative", "Native Switch", "emulation").querySelector("img")?.getAttribute("src")).toBe(
+      "/media/plugins/nxnative.png",
+    );
     expect(
       pluginIcon("com.orivo.gamestream", "Game streaming", "streaming").querySelector("img")?.getAttribute("src"),
     ).toBe("/media/plugins/moonlight.png");

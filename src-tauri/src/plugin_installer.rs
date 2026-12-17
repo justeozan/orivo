@@ -2119,12 +2119,14 @@ mod tests {
         let service = service(&root);
         let catalog = service.catalog();
         assert!(catalog.installed.is_empty());
+        // The one compiled-in entry needs a newer host than this fixture, and
+        // the Store installer is never offered as a download.
         assert!(
             catalog
                 .available
                 .iter()
-                .any(|entry| entry.id == "com.orivo.quiky"),
-            "the compiled-in registry survived validation"
+                .all(|entry| entry.id != "com.orivo.quiky"),
+            "the installer must only appear once it was added from a package"
         );
         assert!(
             catalog
@@ -2148,6 +2150,14 @@ mod tests {
                 .len(),
             "an entry of resources/plugin-registry.json was dropped by validation"
         );
+    }
+
+    /// The Store's installer is added from a package, not offered to download:
+    /// it must never reappear in the catalogue through the compiled registry.
+    #[test]
+    fn the_store_installer_is_not_offered_in_the_catalogue() {
+        let entries = crate::plugin_index::parse_unsigned_entries(REGISTRY_JSON.as_bytes());
+        assert!(entries.iter().all(|entry| entry.id != "com.orivo.quiky"));
     }
 
     const GAMESTREAM: &str = "com.orivo.gamestream";
