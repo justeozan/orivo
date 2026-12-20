@@ -313,6 +313,14 @@ describe("reportFailure", () => {
     expect(sdk.captureException).not.toHaveBeenCalled();
   });
 
+  it("does not report a file Windows cannot run", async () => {
+    const { reportFailure, sdk } = await started();
+
+    reportFailure("launch_game", "This file is not a program Windows can run. Use Locate to pick another one.");
+
+    expect(sdk.captureException).not.toHaveBeenCalled();
+  });
+
   it("still reports other failures of fetch_game_artwork", async () => {
     const { reportFailure, sdk } = await started();
 

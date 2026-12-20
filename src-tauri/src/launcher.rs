@@ -55,6 +55,10 @@ pub enum LaunchError {
     /// Windows' prompt.
     #[cfg_attr(not(windows), allow(dead_code))]
     ElevationDeclined(PathBuf),
+    /// Windows refused the file as a program (wrong architecture, empty or
+    /// truncated download, a script). Nothing a retry fixes: the player has to
+    /// point Orivo at another file.
+    NotRunnable,
     Process(io::Error),
 }
 
@@ -121,6 +125,7 @@ impl std::fmt::Display for LaunchError {
                 "{} needs administrator rights, and Windows' request was declined.",
                 path.file_name().unwrap_or_default().to_string_lossy()
             ),
+            Self::NotRunnable => write!(f, "{NOT_RUNNABLE_MESSAGE}"),
             Self::Process(error) => write!(f, "process could not be started: {error}"),
         }
     }
@@ -494,7 +499,26 @@ pub fn launch_direct_with_env(
                 game.working_directory.as_deref(),
             )
         }
-        Err(error) => Err(LaunchError::Process(error)),
+        Err(error) => Err(classify_spawn_error(error)),
+    }
+}
+
+/// `ERROR_BAD_EXE_FORMAT`, kept outside `cfg(windows)` so the classification
+/// is testable on any host.
+const ERROR_BAD_EXE_FORMAT: i32 = 193;
+
+/// Shown as is: it names no path, and the front matches it to keep this
+/// expected refusal out of Sentry (`EXPECTED_REFUSALS` in src/sentry.ts).
+const NOT_RUNNABLE_MESSAGE: &str =
+    "This file is not a program Windows can run. Use Locate to pick another one.";
+
+/// An OS code 193 is the file's fault, not a failure of Orivo; any other error
+/// stays a `Process` error.
+fn classify_spawn_error(error: io::Error) -> LaunchError {
+    if error.raw_os_error() == Some(ERROR_BAD_EXE_FORMAT) {
+        LaunchError::NotRunnable
+    } else {
+        LaunchError::Process(error)
     }
 }
 
@@ -853,6 +877,16 @@ fn is_executable(path: &std::path::Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bad_exe_format_is_not_runnable_and_other_errors_stay_process_errors() {
+        let bad = classify_spawn_error(io::Error::from_raw_os_error(ERROR_BAD_EXE_FORMAT));
+        assert!(matches!(bad, LaunchError::NotRunnable));
+        assert_eq!(bad.to_string(), NOT_RUNNABLE_MESSAGE);
+        assert!(!bad.to_string().contains('\\') && !bad.to_string().contains('/'));
+        let other = classify_spawn_error(io::Error::from_raw_os_error(5));
+        assert!(matches!(other, LaunchError::Process(_)));
+    }
     use crate::catalog::GameSource;
     use std::{collections::BTreeMap, path::PathBuf};
 
