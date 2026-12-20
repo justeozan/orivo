@@ -201,11 +201,26 @@ impl<T> EventLoopRunner<T> {
 
 /// Event dispatch functions.
 impl<T> EventLoopRunner<T> {
+  /// Once `loop_destroyed` ran, Windows can still deliver messages (WM_ENDSESSION destroys the
+  /// loop while the session is closing, then WM_PAINT/WM_DESTROY/timers keep coming). There is
+  /// no handler left to tell, so those events are dropped instead of hitting the
+  /// `Destroyed -> _` panic in `move_state_to`.
+  fn is_destroyed(&self) -> bool {
+    self.runner_state.get() == RunnerState::Destroyed
+  }
+
   pub(crate) unsafe fn poll(&self) {
+    if self.is_destroyed() {
+      return;
+    }
     self.move_state_to(RunnerState::HandlingMainEvents);
   }
 
   pub(crate) unsafe fn send_event(&self, event: Event<'_, T>) {
+    if self.is_destroyed() {
+      debug!("event dropped: the event loop is already destroyed");
+      return;
+    }
     if let Event::RedrawRequested(_) = event {
       if self.runner_state.get() != RunnerState::HandlingRedrawEvents {
         // TODO: Consider removing log once https://github.com/rust-windowing/winit/pull/2767 gets adopted.
@@ -228,10 +243,16 @@ impl<T> EventLoopRunner<T> {
   }
 
   pub(crate) unsafe fn main_events_cleared(&self) {
+    if self.is_destroyed() {
+      return;
+    }
     self.move_state_to(RunnerState::HandlingRedrawEvents);
   }
 
   pub(crate) unsafe fn redraw_events_cleared(&self) {
+    if self.is_destroyed() {
+      return;
+    }
     self.move_state_to(RunnerState::Idle);
   }
 
@@ -445,6 +466,33 @@ impl<T> BufferedEvent<T> {
           );
         }
       }
+    }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  // Windows only (like the rest of this module): not run on macOS/Linux, the Windows CI covers it.
+  #[test]
+  fn events_after_loop_destroyed_are_ignored() {
+    let runner = EventLoopRunner::<()>::new(HWND::default(), 0);
+    let calls = Rc::new(Cell::new(0u32));
+    let seen = calls.clone();
+    unsafe {
+      runner.set_event_handler(move |_, _| seen.set(seen.get() + 1));
+      runner.poll();
+      runner.loop_destroyed();
+      let before = calls.get();
+      assert!(before > 0);
+
+      // Same sequence Windows produces after WM_ENDSESSION.
+      runner.poll();
+      runner.send_event(Event::UserEvent(()));
+      runner.main_events_cleared();
+      runner.redraw_events_cleared();
+      assert_eq!(calls.get(), before);
     }
   }
 }
