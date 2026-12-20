@@ -130,6 +130,10 @@ use tauri::{
 /// matches this suffix to skip the report: the player is told on the card and
 /// it goes back to Install, so nothing is broken. Change both together.
 const NOT_ON_DEVICE_SUFFIX: &str = "is no longer on this device. Press Install to get it again.";
+/// Refusal when the Steam sign-in window is not yet on a Store page. The Steam
+/// panel shows it and the player just finishes signing in, so src/sentry.ts
+/// skips the report. Change both together.
+const STEAM_LOGIN_PENDING_MESSAGE: &str = "Finish sign-in on the Steam Store page, then try again.";
 const CATALOG_FILE: &str = "catalog.json";
 /// Enough distinct backups of one source schema to survive repeated recovery
 /// attempts without letting a loop fill the data directory.
@@ -6030,7 +6034,7 @@ fn complete_steam_web_login(app: AppHandle, state: State<'_, AppState>) -> Resul
         "Steam sign-in could not be checked. Return to the Steam Store window.".to_string()
     })?;
     if !is_steam_store_page(&url) {
-        return Err("Finish sign-in on the Steam Store page, then try again.".into());
+        return Err(STEAM_LOGIN_PENDING_MESSAGE.into());
     }
     attempt_steam_web_login(&app, &window, settled, true)
 }
@@ -10707,6 +10711,15 @@ pub(crate) mod tests {
         assert_eq!(
             NOT_ON_DEVICE_SUFFIX,
             "is no longer on this device. Press Install to get it again."
+        );
+    }
+
+    #[test]
+    fn steam_login_pending_message_matches_the_frontend_filter() {
+        // src/sentry.ts compares against this text to skip the report.
+        assert_eq!(
+            STEAM_LOGIN_PENDING_MESSAGE,
+            "Finish sign-in on the Steam Store page, then try again."
         );
     }
 
