@@ -348,6 +348,17 @@ describe("application shell", () => {
     expect(topbar.classList.contains("topbar--scrolled")).toBe(true);
   });
 
+  it("marks the topbar when a Game Detail page is open so mobile can hide it", async () => {
+    const topbar = root.querySelector<HTMLElement>(".topbar")!;
+    expect(topbar.classList.contains("topbar--game-detail")).toBe(false);
+
+    await goto("#/games/steam%3A42?from=library");
+    expect(topbar.classList.contains("topbar--game-detail")).toBe(true);
+
+    await goto("#/library");
+    expect(topbar.classList.contains("topbar--game-detail")).toBe(false);
+  });
+
   it("gives the settings tablist a single Tab stop", async () => {
     await goto("#/settings/plugins");
     const tabs = Array.from(root.querySelectorAll<HTMLButtonElement>("[role='tab']"));
@@ -1544,7 +1555,7 @@ describe("application shell against the desktop backend", () => {
     expect(launchedGameIds()).toEqual([]);
   });
 
-  it("gives the hero one line: the genre, then the studio", async () => {
+  it("shows the genre pill on the home hero without displaying the studio name", async () => {
     backend.library = [
       {
         ...alpha,
@@ -1561,7 +1572,9 @@ describe("application shell against the desktop backend", () => {
     const line = Array.from(
       root.querySelectorAll<HTMLElement>(".hero-meta > span:not([hidden])"),
     ).map((entry) => entry.textContent);
-    expect(line).toEqual(["Party", "E-Line Media"]);
+    expect(line).toEqual(["Party"]);
+    expect(root.querySelector("#hero-studio")).toBeNull();
+    expect(root.querySelector(".hero-content")?.textContent).not.toContain("E-Line Media");
   });
 
   it("leaves the pill off a game whose store published no genre", async () => {
@@ -1575,21 +1588,7 @@ describe("application shell against the desktop backend", () => {
     await settle();
 
     expect(root.querySelector<HTMLElement>("#hero-genre")?.hidden).toBe(true);
-    expect(root.querySelector<HTMLElement>("#hero-studio")?.textContent).toBe("E-Line Media");
-  });
-
-  it("keeps runtime state out of the studio", async () => {
-    // `metadata` is a mixed field: Steam fills it with install state, Wine with
-    // the runner name, the bundled demo with an achievement count. None of them
-    // is a company, so the hero reads `developer` and nothing else.
-    backend.library = [
-      { ...alpha, id: "steam:1", source: "steam", metadata: "Not installed" },
-      { ...alpha, id: "showcase:1", source: "showcase", metadata: "Achievements 67/82" },
-    ];
-    mount();
-    await settle();
-
-    expect(root.querySelector<HTMLElement>("#hero-studio")?.hidden).toBe(true);
+    expect(root.querySelector("#hero-studio")).toBeNull();
   });
 
   it("says a game has no macOS build in the Play button, and nowhere else", async () => {

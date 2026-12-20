@@ -29,6 +29,7 @@ describe("settings model", () => {
       // Absent from the record, so Orivo gets out of a started game's way.
       onGameStart: "step-aside",
       streamAnimation: "water",
+      deckSide: "left",
       showShowcaseGames: true,
       debugSampleSocial: true,
       // Absent from the record and so false: a beta surface is opt-in, and so
@@ -70,6 +71,13 @@ describe("settings model", () => {
     expect(normalisePreferences({ streamAnimation: "wormhole" }).streamAnimation).toBe("wormhole");
     expect(normalisePreferences({ stream_animation: "weave" }).streamAnimation).toBe("weave");
     expect(normalisePreferences({ streamAnimation: "lava" }).streamAnimation).toBe("water");
+  });
+
+  it("reads the chosen phone card stack side and rejects unknown values", () => {
+    expect(DEFAULT_PREFERENCES.deckSide).toBe("left");
+    expect(normalisePreferences({ deckSide: "right" }).deckSide).toBe("right");
+    expect(normalisePreferences({ deck_side: "right" }).deckSide).toBe("right");
+    expect(normalisePreferences({ deckSide: "center" }).deckSide).toBe("left");
   });
 
   it("normalises data usage without exposing paths", () => {

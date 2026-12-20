@@ -94,6 +94,15 @@ pub enum StreamAnimation {
     Weave,
 }
 
+/// Which side of the landscape phone home screen carries the stacked card deck.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DeckSide {
+    #[default]
+    Left,
+    Right,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PreferencesDto {
@@ -106,6 +115,8 @@ pub struct PreferencesDto {
     pub on_game_start: GameStartAction,
     #[serde(default)]
     pub stream_animation: StreamAnimation,
+    #[serde(default)]
+    pub deck_side: DeckSide,
     /// Debug-only: seed the library with the bundled demo (showcase) games.
     /// Off by default so a real library shows only the user's own games.
     #[serde(default)]
@@ -144,6 +155,7 @@ pub struct PreferencesUpdate {
     pub motion: Option<MotionPreference>,
     pub on_game_start: Option<GameStartAction>,
     pub stream_animation: Option<StreamAnimation>,
+    pub deck_side: Option<DeckSide>,
     pub show_showcase_games: Option<bool>,
     pub debug_sample_social: Option<bool>,
     pub beta_features: Option<bool>,
@@ -217,6 +229,9 @@ impl PreferencesService {
             }
             if let Some(stream_animation) = update.stream_animation {
                 preferences.stream_animation = stream_animation;
+            }
+            if let Some(deck_side) = update.deck_side {
+                preferences.deck_side = deck_side;
             }
             if let Some(show_showcase_games) = update.show_showcase_games {
                 preferences.show_showcase_games = show_showcase_games;
@@ -456,6 +471,7 @@ mod tests {
                 motion: Some(MotionPreference::Reduced),
                 on_game_start: Some(GameStartAction::Stay),
                 stream_animation: Some(StreamAnimation::Wormhole),
+                deck_side: Some(DeckSide::Right),
                 show_showcase_games: Some(true),
                 debug_sample_social: Some(true),
                 beta_features: Some(true),
@@ -471,6 +487,7 @@ mod tests {
         assert_eq!(saved.language, Language::Fr);
         assert_eq!(saved.on_game_start, GameStartAction::Stay);
         assert_eq!(saved.stream_animation, StreamAnimation::Wormhole);
+        assert_eq!(saved.deck_side, DeckSide::Right);
         assert!(saved.show_editorial_games);
     }
 
@@ -530,6 +547,23 @@ mod tests {
         assert!(
             serde_json::from_value::<PreferencesUpdate>(
                 serde_json::json!({ "streamAnimation": "lava" })
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn deck_side_defaults_to_left_and_accepts_closed_values() {
+        let update: PreferencesUpdate =
+            serde_json::from_value(serde_json::json!({ "deckSide": "right" })).unwrap();
+        assert_eq!(update.deck_side, Some(DeckSide::Right));
+        assert_eq!(
+            serde_json::to_value(PreferencesDto::default()).unwrap()["deckSide"],
+            "left"
+        );
+        assert!(
+            serde_json::from_value::<PreferencesUpdate>(
+                serde_json::json!({ "deckSide": "center" })
             )
             .is_err()
         );

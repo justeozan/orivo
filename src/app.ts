@@ -53,6 +53,8 @@ import {
 } from "./library-onboarding";
 import { isTauriRuntime, primeMediaDirectory, resolveMediaUrl, resolveMediaUrlSync } from "./media";
 import { prefersReducedMotion, rememberedMotionPreference, rememberMotionPreference } from "./motion";
+import { createPhoneDeck } from "./phone-deck";
+import { createPhonePageSwipe } from "./phone-page-swipe";
 import {
   LANGUAGE_NAMES,
   LANGUAGES,
@@ -144,6 +146,7 @@ import {
   SETTINGS_SECTIONS,
   type DataUsage,
   type QuikyCacheUsage,
+  type DeckSide,
   type GameStartAction,
   type MotionPreference,
   type Preferences,
@@ -532,7 +535,7 @@ const INSTALL_WATCH_GRACE_TICKS = 48;
  * right moment, but a shell that never goes idle would otherwise leave the
  * first visit to the Store paying for the download.
  */
-const WARM_UP_DEADLINE_MS = 3_000;
+const WARM_UP_DEADLINE_MS = 450;
 /** How long the automatic update check waits for the shell to go quiet. */
 const AUTOMATIC_UPDATE_CHECK_DELAY_MS = 4_000;
 /**
@@ -576,6 +579,27 @@ const SHELF_FADE_PX = 72;
 
 /** How far a library card leans toward the pointer at its edges, each way. */
 const CARD_TILT_DEGREES = 14;
+
+const DECK_SIDE_STORAGE_KEY = "orivo:deck-side";
+
+function rememberedDeckSide(): DeckSide | null {
+  try {
+    const raw = typeof localStorage !== "undefined" ? localStorage.getItem(DECK_SIDE_STORAGE_KEY) : null;
+    return raw === "left" || raw === "right" ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+function rememberDeckSide(side: DeckSide): void {
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(DECK_SIDE_STORAGE_KEY, side);
+    }
+  } catch {
+    // Private mode or restricted storage: preference still lives on disk via Rust.
+  }
+}
 
 /** What the hero's main button will do, and so how it is dressed. */
 type PlayButtonKind =
@@ -736,10 +760,11 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
       pendingDeleteProfileId: "",
     },
     launchFeedback: null,
-    // Until the host answers, the motion last applied stands, not the default.
+    // Until the host answers, the motion and deck side last applied stand.
     preferences: {
       ...DEFAULT_PREFERENCES,
       motion: rememberedMotionPreference() ?? DEFAULT_PREFERENCES.motion,
+      deckSide: rememberedDeckSide() ?? DEFAULT_PREFERENCES.deckSide,
     },
     dataUsage: { derivedCacheBytes: 0, derivedCacheEntries: 0, refreshedAt: null },
     quikyCacheUsage: { bytes: 0, entries: 0, activeEntries: 0 },
@@ -756,6 +781,10 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
   // The `Update` handle returned by the last successful check. It owns the
   // download, so it has to survive between the two button presses.
   let pendingUpdate: UpdateHandle | null = null;
+
+  // Apply the remembered phone deck side before the first paint so a right-side
+  // layout never flashes on the left while waiting for Rust preferences.
+  document.documentElement.dataset.deckSide = state.preferences.deckSide;
 
   root.innerHTML = shell();
 
@@ -780,7 +809,6 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
     missing: get<HTMLElement>("#hero-missing"),
     title: get<HTMLElement>("#hero-title"),
     logo: get<HTMLImageElement>("#hero-logo"),
-    studio: get<HTMLElement>("#hero-studio"),
     cards: get<HTMLElement>("#game-cards"),
     railTitle: get<HTMLElement>("#recently-played-title"),
     browseSegments: get<HTMLElement>("#browse-segments"),
@@ -1041,6 +1069,71 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
     railWindowStart = Math.min(Math.max(0, start), lastStart);
     return games.slice(railWindowStart, railWindowStart + MAX_RENDERED_LIBRARY_CARDS);
   };
+
+  const isPhoneDeckActive = (): boolean => document.documentElement.dataset.device === "phone";
+  const phoneDeck = createPhoneDeck({
+    container: refs.cards,
+    isActive: isPhoneDeckActive,
+    prefersReducedMotion,
+    onSelectIndex(index) {
+      const game = visibleGames()[index];
+      if (game && game.id !== state.selectedId) selectGame(game.id, false);
+    },
+    onOpenIndex(index) {
+      const game = visibleGames()[index];
+      if (game) openGameDetail(game.id);
+    },
+  });
+
+  const navigateTopLevelPage = (page: string): void => {
+    closeLibraryMenu();
+    if (page === "store") {
+      if (currentRoute.page === "store") return;
+      navigate({ page: "store", store: "all", query: "" });
+    } else if (page === "me") {
+      if (currentRoute.page === "me") return;
+      navigate({ page: "me" });
+    } else if (page === "settings") {
+      if (currentRoute.page === "settings") return;
+      navigate({ page: "settings", section: "general", attachGameId: null });
+    } else {
+      if (currentRoute.page === "library") return;
+      navigate({ page: "library" });
+    }
+  };
+
+  const pageElementForTopLevel = (page: string): HTMLElement | null => {
+    if (page === "library") return refs.libraryPage;
+    if (page === "store") return refs.storePage;
+    if (page === "me") return refs.mePage;
+    if (page === "settings") return refs.settingsPage;
+    return null;
+  };
+
+  const phonePageSwipe = createPhonePageSwipe({
+    root,
+    isActive: isPhoneDeckActive,
+    isBlocked: () =>
+      state.libraryMenuOpen ||
+      state.notifications.open ||
+      !refs.playLaunchMenu.hidden ||
+      !refs.onboarding.hidden,
+    prefersReducedMotion,
+    getPages: () =>
+      refs.navLinks
+        .filter((link) => !link.hidden)
+        .map((link) => link.dataset.navPage ?? "")
+        .filter(Boolean),
+    getCurrentPage: () => currentRoute.page,
+    getActivePageElement: () => pageElementForTopLevel(currentRoute.page),
+    getPageElement: pageElementForTopLevel,
+    onPreparePage: (page) => {
+      if (page === "store" || page === "me") {
+        void pageHosts[page].premount().catch(() => {});
+      }
+    },
+    onNavigate: navigateTopLevelPage,
+  });
 
   const selectedGame = (): LibraryGame => {
     const visible = visibleGames();
@@ -1520,6 +1613,11 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
     }
     railFollowsSelection = true;
     renderSelection();
+    if (isPhoneDeckActive()) {
+      const idx = Math.max(0, games.findIndex((game) => game.id === state.selectedId));
+      phoneDeck.goTo(idx, !kept);
+      return;
+    }
     if (!kept) {
       refs.cards.scrollTo?.({ left: 0, behavior: prefersReducedMotion() ? "auto" : "smooth" });
       return;
@@ -1596,7 +1694,8 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
 
   const renderCards = (targetStart?: number): LibraryGame[] => {
     const windowBefore = railWindowStart;
-    const games = railGames(visibleGames(), targetStart);
+    const allVisible = visibleGames();
+    const games = railGames(allVisible, targetStart);
     // Only a window that moved can shift the shelf under the eye, and reading
     // an offset forces a layout, so nothing is measured on an ordinary repaint.
     const anchor = windowBefore === railWindowStart ? null : railAnchor();
@@ -1608,6 +1707,7 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
         empty.textContent = t("app.rail.empty");
         refs.cards.replaceChildren(empty);
       }
+      phoneDeck.sync({ windowStart: 0, totalCount: 0, selectedIndex: 0 });
       return games;
     }
 
@@ -1650,9 +1750,19 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
       // and how urgently: the shelf starts at the selection, or at the centre
       // of a window the player scrolled to by hand.
       const distance = Math.abs(index - focalIndex);
-      const nearSelected = selectedIndex >= 0 && Math.abs(index - selectedIndex) <= 1;
+      // Every visible layer in the phone vertical deck shows landscape art.
+      const landscapeReach = isPhoneDeckActive() ? 3 : 1;
+      const nearSelected = selectedIndex >= 0 && Math.abs(index - selectedIndex) <= landscapeReach;
       syncGameCard(card, game, distance, game.id === state.selectedId, nearSelected);
     }
+
+    const globalSelected = Math.max(0, allVisible.findIndex((game) => game.id === state.selectedId));
+    phoneDeck.sync({
+      windowStart: railWindowStart,
+      totalCount: allVisible.length,
+      selectedIndex: globalSelected,
+    });
+    if (isPhoneDeckActive()) return games;
 
     if (!anchor) return games;
     const moved = Array.from(refs.cards.querySelectorAll<HTMLButtonElement>(".game-card")).find(
@@ -1779,7 +1889,10 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
       const id = card.dataset.gameId;
       pressedWhileDeployed = id !== undefined && id === state.selectedId;
     });
-    card.addEventListener("click", () => {
+    card.addEventListener("click", (event) => {
+      // On phone landscape the vertical deck owns tap vs drag disambiguation;
+      // keyboard activations (`detail === 0`) still pass through.
+      if (phoneDeck.handlesPointer() && event.detail !== 0) return;
       const id = card.dataset.gameId;
       if (!id) return;
       if (pressedWhileDeployed) {
@@ -2111,18 +2224,6 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
     const isEpicInstalling = game.installState === "installing";
     const offersStoreChoices = hasStoreChoices(game);
     const isLocatable = isLocatableGame(game);
-    // Which store a game came from is no longer written on the artwork: the
-    // rail, the game's page and the Sources menu all say it, and repeating it
-    // here cost the hero a whole line to name something the player chose.
-    // The studio is what is left, and it stands on its own beside the genre.
-    //
-    // It reads `developer`, never `metadata`. `metadata` is a mixed field — a
-    // store fills it with the studio, Steam with install state, Wine with the
-    // runner name, the bundled demo with an achievement count — so printing it
-    // here billed "Achievements 67/82" as a company.
-    const studio = (game.developer ?? "").trim();
-    refs.studio.textContent = studio;
-    refs.studio.hidden = studio === "";
     // A game with no build for this machine's OS cannot be played or installed
     // here whatever its store client would accept, so the button says which
     // and goes quiet.
@@ -2229,6 +2330,14 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
     // under it, so an open list would be answering a question nobody asked.
     closeLaunchMenu();
     renderSelection();
+
+    if (isPhoneDeckActive()) {
+      if (scroll) {
+        const idx = Math.max(0, visibleGames().findIndex((game) => game.id === id));
+        phoneDeck.goTo(idx);
+      }
+      return;
+    }
 
     if (scroll) {
       requestAnimationFrame(() => {
@@ -6643,6 +6752,12 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
     rememberMotionPreference(value);
   };
 
+  const applyDeckSidePreference = (): void => {
+    const value = state.preferences.deckSide;
+    document.documentElement.dataset.deckSide = value;
+    rememberDeckSide(value);
+  };
+
   /**
    * What Orivo does once a game is on screen. The row exists only where Orivo
    * can actually get out of the way, which the host says once it has answered.
@@ -6660,6 +6775,7 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
     syncSegmented(segmented("language"), state.preferences.language);
     syncSegmented(segmented("motion"), state.preferences.motion);
     syncSegmented(segmented("streamAnimation"), state.preferences.streamAnimation);
+    syncSegmented(segmented("deckSide"), state.preferences.deckSide);
     const storeRegion = root.querySelector<HTMLSelectElement>("#preference-store-region");
     if (storeRegion) storeRegion.value = state.preferences.storeRegion;
     renderGameStartPreference();
@@ -6677,6 +6793,7 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
     if (trailerSound) trailerSound.checked = !state.preferences.trailerMuted;
     applyBetaFeatures();
     applyMotionPreference();
+    applyDeckSidePreference();
   };
 
   /**
@@ -6927,7 +7044,8 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
   const playSettingsEntrance = (enteringPage: boolean): void => {
     const layout = refs.settingsLayout;
     const sidebar = refs.settingsSidebar;
-    if (!layout || prefersReducedMotion()) {
+    // Skip forced-reflow stagger on phones so tab switches and swipes paint on frame 0.
+    if (!layout || prefersReducedMotion() || isPhoneDeckActive()) {
       return;
     }
     const setDelay = (element: HTMLElement, delayMs: number): void => {
@@ -7421,6 +7539,7 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
   // (not scrolled) nothing is masked, and the first card is fully drawn.
   let shelfFadeFrame = 0;
   const syncShelfFade = (): void => {
+    if (isPhoneDeckActive()) return;
     cancelAnimationFrame(shelfFadeFrame);
     shelfFadeFrame = requestAnimationFrame(() => {
       slideRailWindowForScroll();
@@ -7442,6 +7561,30 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
     });
   };
   refs.cards.addEventListener("scroll", syncShelfFade, { passive: true });
+  const syncPhoneDeckLayout = (): void => {
+    if (isPhoneDeckActive()) {
+      renderCards();
+      return;
+    }
+    const allVisible = visibleGames();
+    const globalSelected = Math.max(0, allVisible.findIndex((game) => game.id === state.selectedId));
+    phoneDeck.sync({
+      windowStart: railWindowStart,
+      totalCount: allVisible.length,
+      selectedIndex: globalSelected,
+    });
+  };
+  if (typeof MutationObserver !== "undefined") {
+    new MutationObserver(syncPhoneDeckLayout).observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-device"],
+    });
+  }
+  if (typeof ResizeObserver !== "undefined") {
+    new ResizeObserver(() => {
+      if (isPhoneDeckActive()) syncPhoneDeckLayout();
+    }).observe(refs.cards);
+  }
 
   refs.cards.addEventListener(NAV_STEP_EVENT, (event) => {
     event.preventDefault();
@@ -8220,6 +8363,9 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
     // scrim there would draw a line the wash does not have, so that page drops
     // the veil and keeps only the blur.
     refs.topbar.classList.toggle("topbar--over-wash", route.page === "settings");
+    // On a phone the Game Detail page hides the topbar so "Back to Library"
+    // moves into the top-left corner and the artwork opens up across the frame.
+    refs.topbar.classList.toggle("topbar--game-detail", route.page === "game");
     syncTopbarScrolled(route);
     for (const link of refs.navLinks) {
       const active = link.dataset.navPage === current;
@@ -8312,8 +8458,10 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
       pendingPluginView = null;
       pluginsSectionShown = route.section === "plugins";
       renderSettingsRoute(route, enteringPage);
-      renderPluginList();
-      renderWineSettingsPanel();
+      if (route.section === "plugins") {
+        renderPluginList();
+        renderWineSettingsPanel();
+      }
       void loadPreferences(request);
 
       if (route.section === "libraries") {
@@ -8375,8 +8523,6 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
       state.pluginView = "list";
       pluginsSectionShown = false;
       state.wineSettings.pendingDeleteProfileId = "";
-      renderPluginList();
-      renderWineSettingsPanel();
       // Closing through the setter is what cancels an in-flight Steam web
       // login; assigning `open` directly orphans the `steam-auth` window.
       setSteamAccountPanelOpen(false);
@@ -8506,20 +8652,13 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
       if ((mode === "keyboard" || mode === "gamepad") && !link.classList.contains("is-active")) link.click();
     });
     link.addEventListener("click", () => {
-      closeLibraryMenu();
       const page = link.dataset.navPage;
-      if (page === "store") {
-        if (currentRoute.page === "store") return;
-        navigate({ page: "store", store: "all", query: "" });
-      } else if (page === "me") {
-        if (currentRoute.page === "me") return;
-        navigate({ page: "me" });
-      } else if (page === "settings") {
-        if (currentRoute.page === "settings") return;
-        navigate({ page: "settings", section: "general", attachGameId: null });
-      } else {
+      if (page === "library") {
+        closeLibraryMenu();
         navigate({ page: "library" });
+        return;
       }
+      if (page) navigateTopLevelPage(page);
     });
   }
 
@@ -8672,6 +8811,8 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
         void savePreferences({ motion: segment.value as MotionPreference });
       } else if (segment.preference === "streamAnimation") {
         void savePreferences({ streamAnimation: segment.value as StreamAnimation });
+      } else if (segment.preference === "deckSide") {
+        void savePreferences({ deckSide: segment.value as DeckSide });
       }
       return;
     }
@@ -9226,7 +9367,7 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
     for (const page of ["store", "game", "me"] as const) {
       // A warm-up that fails must stay silent: the navigation that actually
       // needs the page asks again and reports through the toast.
-      void pageHosts[page].load().catch(() => {});
+      void pageHosts[page].premount().catch(() => {});
     }
   };
   const idleWarmUp = window.requestIdleCallback;
@@ -9338,6 +9479,8 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
 
   return () => {
     cancelAnimationFrame(shelfFadeFrame);
+    phoneDeck.destroy();
+    phonePageSwipe.destroy();
     stopRouting();
     attached.abort();
     runnerManager.dispose();
@@ -9961,10 +10104,10 @@ function shell(): string {
             <span class="nav-indicator" aria-hidden="true"></span>
             <!-- Glyphs only. Each button carries its page's name as its label,
                  for a screen reader. The filled glyph is the current page's. -->
-            <button type="button" class="nav-link is-active" data-nav-page="library" aria-current="page" aria-label="${t("app.nav.library")}" data-nav-selected>${navGlyph("library")}</button>
-            <button type="button" class="nav-link" data-nav-page="store" aria-label="${t("app.nav.store")}">${navGlyph("store")}</button>
-            <button type="button" class="nav-link" data-nav-page="me" aria-label="${t("app.nav.me")}">${navGlyph("me")}</button>
-            <button type="button" class="nav-link" data-nav-page="settings" aria-label="${t("app.nav.settings")}">${navGlyph("settings")}</button>
+            <button type="button" class="nav-link is-active" data-nav-page="library" aria-current="page" aria-label="${t("app.nav.library")}" data-nav-selected>${navGlyph("library")}<span class="nav-link__label" aria-hidden="true">${t("app.nav.library")}</span></button>
+            <button type="button" class="nav-link" data-nav-page="store" aria-label="${t("app.nav.store")}">${navGlyph("store")}<span class="nav-link__label" aria-hidden="true">${t("app.nav.store")}</span></button>
+            <button type="button" class="nav-link" data-nav-page="me" aria-label="${t("app.nav.me")}">${navGlyph("me")}<span class="nav-link__label" aria-hidden="true">${t("app.nav.me")}</span></button>
+            <button type="button" class="nav-link" data-nav-page="settings" aria-label="${t("app.nav.settings")}">${navGlyph("settings")}<span class="nav-link__label" aria-hidden="true">${t("app.nav.settings")}</span></button>
           </nav>
           <span class="topbar-capsule__divider" aria-hidden="true"></span>
           <label class="search-control" id="topbar-search-control">
@@ -10039,7 +10182,6 @@ function shell(): string {
           <div class="hero-meta" aria-label="${t("app.hero.metadata")}">
             <span id="hero-missing" class="genre-chip genre-chip--missing" hidden>${t("app.card.notInstalled")}</span>
             <span id="hero-genre" class="genre-chip"></span>
-            <span id="hero-studio" class="hero-studio"></span>
           </div>
         </div>
         <!-- The launch status sits above the button, not below it. Below, it
@@ -10227,6 +10369,13 @@ function shell(): string {
                     { value: "water", label: t("app.streamAnimation.water"), title: t("app.streamAnimation.waterHint") },
                     { value: "wormhole", label: t("app.streamAnimation.wormhole"), title: t("app.streamAnimation.wormholeHint") },
                     { value: "weave", label: t("app.streamAnimation.weave"), title: t("app.streamAnimation.weaveHint") },
+                  ])}
+                </div>
+                <div class="settings-row" id="preference-deck-side-row">
+                  <span class="settings-row__copy"><strong id="deck-side-title">${t("app.deckSide.title")}</strong></span>
+                  ${segmentedControl("deckSide", "deck-side-title", [
+                    { value: "left", label: t("app.deckSide.left"), title: t("app.deckSide.leftHint") },
+                    { value: "right", label: t("app.deckSide.right"), title: t("app.deckSide.rightHint") },
                   ])}
                 </div>
                 <label class="settings-row settings-choice settings-choice--toggle" title="${t("app.appearance.autoplayHint")}">

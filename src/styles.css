@@ -88,7 +88,10 @@
 
 
 
-* { box-sizing: border-box; }
+* {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
 
 html, body, #app { width: 100%; min-width: 320px; min-height: 100%; margin: 0; }
 
@@ -97,10 +100,20 @@ body { overflow: hidden; background: #0b0b0d; }
 button, input { font: inherit; }
 
 button { border: 0; cursor: pointer; }
+button, a, [role="button"] { touch-action: manipulation; }
+
+/* Ensure Sentry's Shadow DOM feedback form buttons always render with crisp white labels. */
+#sentry-feedback {
+  --foreground: #ffffff;
+  --button-color: #ffffff;
+  --button-primary-color: #ffffff;
+}
 
 /* Focus paints nothing: the app already shows state where it matters (caret,
    active tab, selected row) and a ring around every stop was noise. */
-:focus-visible { outline: none; }
+:focus-visible,
+button:focus:not(:focus-visible),
+a:focus:not(:focus-visible) { outline: none; }
 
 .icon { width: 18px; height: 18px; flex: none; }
 
@@ -496,6 +509,7 @@ button { border: 0; cursor: pointer; }
 /* Glyphs never move or grow: a state changes their weight and their light,
    not their size. */
 .nav-link .icon { flex: none; width: var(--halo-icon); height: var(--halo-icon); }
+.nav-link__label { display: none; }
 /* Outline elsewhere, filled where you are. */
 .nav-link .nav-glyph--fill, .nav-link.is-active .nav-glyph--line { display: none; }
 .nav-link.is-active .nav-glyph--fill { display: block; }
@@ -531,8 +545,7 @@ button { border: 0; cursor: pointer; }
   html:not([data-motion="full"]) .nav-indicator.is-moving { transition-duration: 0ms; }
 }
 [data-motion="reduced"] .nav-indicator.is-moving { transition-duration: 0ms; }
-/* The phone gives every link its own plate; the travelling one stays home. */
-html[data-device="phone"] .nav-indicator { display: none; }
+/* The phone uses the sliding indicator inside its centered top navigation pill. */
 
 /* Search is a magnifier in the capsule until it is reached — focus, the keys,
    or a query already typed — and then the field opens out of it, widening the
@@ -788,7 +801,9 @@ html[data-device="phone"] .nav-indicator { display: none; }
   flex: 1 1 0;
   flex-direction: column;
   justify-content: flex-end;
-  overflow: hidden;
+  /* Keep visible so `.hero-logo`'s drop-shadow feathers out without a hard box clip;
+     fallback `h1` titles already clamp and clip themselves. */
+  overflow: visible;
 }
 
 /* The pill hugs its label: a long genre keeps one line and truncates rather
@@ -854,9 +869,7 @@ html[data-device="phone"] .nav-indicator { display: none; }
 /* The meta's flex `display` rules outrank the UA `[hidden]` rule, so restore it
    explicitly — otherwise a game with no genre still paints an empty pill. */
 .hero-meta [hidden] { display: none !important; }
-/* The studio yields first: it truncates so the pill beside it keeps its shape,
-   rather than both being squeezed into ellipses. */
-.hero-studio { overflow: hidden; color: #e4e1e8; font-weight: 500; text-overflow: ellipsis; }
+.hero-meta:not(:has(> :not([hidden]))) { display: none; }
 
 /* `flex: none` and a fixed height: the row is the fixed point of the scene, so
    nothing inside it may resize it. */
@@ -3846,68 +3859,132 @@ html[data-form-factor="compact"] .browse-bar__segment-mark { width: 15px; height
    window dragged as short keeps every one of them.
    --------------------------------------------------------------------------- */
 html[data-device="phone"] {
-  --fs-hero-title: clamp(17px, 5.4svh, 25px);
-  --play-w: 100px;
-  --play-h: 36px;
-  --fs-play: 13px;
-  /* The same portrait card, a size down; its width and the selected card's
-     2.5:1 follow from the height in the compact block. 174 = 6 under the
-     topbar + 84 of hero + 16 of gap + 24 of rail header + 16 of focus room
-     + 28 of browse bar. */
-  --rail-card-height: clamp(80px, calc(100svh - var(--topbar-height) - 174px - var(--edge-bottom)), 100px);
-  --rail-bottom: calc(var(--edge-bottom) + 28px);
+  --deck-card-h: clamp(148px, 48svh, 220px);
+  --deck-card-w: min(50vw, calc(var(--deck-card-h) * 1.72));
+  --deck-left: calc(var(--edge-left) + 8px);
+  --deck-edge-right: calc(var(--edge-right) + 8px);
+  --deck-gap: clamp(18px, 3vw, 34px);
+  --topbar-inset-left: var(--deck-left);
+  --topbar-inset-right: var(--deck-edge-right);
+  --hero-left: calc(var(--deck-left) + var(--deck-card-w) + var(--deck-gap));
+  --fs-hero-title: clamp(20px, 6.2svh, 30px);
+  --play-w: 124px;
+  --play-h: 44px;
+  --fs-play: 14px;
+  --rail-bottom: calc(var(--edge-bottom) + 42px);
   --fs-rail-title: 11px;
   --fs-bar: 10px;
 }
 
-/* No capsule on a phone: the bar is the mark — the coin with the player's
-   picture — on the left and the bell, when there is one, on the right, each a
-   finger's size. The search goes. */
+/* Phone topbar: Library / Store / Settings aligned top-left in a floating glass
+   capsule; Feedback, Notifications and Profile grouped on the top right. Hidden
+   on the Game Detail page so Back to Library moves up and the art breathes. */
 html[data-device="phone"] {
-  --halo-item: 44px;
+  --halo-item: 40px;
   --halo-pad: 0px;
-  --halo-icon: 20px;
+  --halo-icon: 18px;
 }
+html[data-device="phone"] .topbar.topbar--game-detail { display: none; }
 html[data-device="phone"] .topbar-capsule {
   width: 100%;
+  min-height: 44px;
+  justify-content: flex-start;
   gap: 6px;
 }
 html[data-device="phone"] .topbar-capsule::before { display: none; }
-html[data-device="phone"] .notifications-control { margin-left: auto; }
 html[data-device="phone"] .search-control,
 html[data-device="phone"] .topbar-capsule__divider { display: none; }
-/* Icons carry the nav on a phone, a finger's width each. */
-html[data-device="phone"] .nav-link,
-html[data-device="phone"] .nav-link.is-active { width: var(--halo-item); padding: 0; }
 
-/* Hidden rather than removed: the pills keep their place, so nothing in the
-   bar moves when they come out of the mark. `visibility` waits for the fade on
-   the way out and goes first on the way in. */
+html[data-device="phone"] .feedback-button { order: 1; }
+html[data-device="phone"] .notifications-control { order: 2; margin-left: 0; }
+html[data-device="phone"] .library-menu-control { order: 3; }
+html[data-device="phone"] .library-source-menu { right: 0; left: auto; }
+html[data-device="phone"] .brand-mark-button {
+  border: 0;
+  background: transparent;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+html[data-device="phone"] .brand-coin {
+  inset: 0;
+}
+html[data-device="phone"] .brand-coin__face {
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .24), 0 4px 14px rgba(0, 0, 0, .35);
+}
+
 html[data-device="phone"] .primary-nav {
-  transition: opacity 160ms ease, transform 240ms cubic-bezier(.2, .8, .2, 1), visibility 0s linear 240ms;
+  position: relative;
+  order: 0;
+  margin-right: auto;
+  gap: 2px;
+  padding: 4px;
+  border: 1px solid rgba(255,255,255,.14);
+  border-radius: 999px;
+  background: rgba(16,15,20,.58);
+  box-shadow: 0 8px 24px rgba(0,0,0,.28), inset 0 1px rgba(255,255,255,.07);
+  -webkit-backdrop-filter: blur(22px) saturate(140%);
+  backdrop-filter: blur(22px) saturate(140%);
 }
-html[data-device="phone"] .topbar:not(.is-library-menu-open) .primary-nav {
-  visibility: hidden;
-  opacity: 0;
-  transform: translateX(-12px);
+html[data-device="phone"] .nav-indicator {
+  display: block;
+  border: 1px solid rgba(255,255,255,.22);
+  background: rgba(255,255,255,.18);
+  box-shadow: inset 0 1px rgba(255,255,255,.14);
 }
-html[data-device="phone"] .topbar.is-library-menu-open .primary-nav { transition-delay: 0s; }
+html[data-device="phone"] .nav-indicator.is-moving {
+  transition: transform 170ms cubic-bezier(.22, 1, .36, 1), opacity 140ms ease, box-shadow 140ms ease, background 140ms ease;
+}
+html[data-device="phone"] .nav-link,
+html[data-device="phone"] .nav-link.is-active {
+  width: auto;
+  height: 34px;
+  gap: 6px;
+  padding: 0 13px;
+  border: 0;
+  background: transparent;
+  font-size: 12px;
+  font-weight: 560;
+  letter-spacing: -.005em;
+  transition: transform 65ms ease, opacity 120ms ease;
+}
+html[data-device="phone"] .nav-link:active,
+html[data-device="phone"] .feedback-button:active,
+html[data-device="phone"] .notifications-button:active,
+html[data-device="phone"] .brand-mark-button:active,
+html[data-device="phone"] .browse-bar__segment:active {
+  transform: scale(.93);
+}
+html[data-device="phone"] .nav-link .icon { width: 15px; height: 15px; opacity: .68; }
+html[data-device="phone"] .nav-link.is-active .icon { opacity: 1; }
+html[data-device="phone"] .nav-link__label {
+  display: inline;
+  color: #f4f2f7;
+  opacity: .68;
+  transition: opacity 180ms ease;
+}
+html[data-device="phone"] .nav-link.is-active .nav-link__label {
+  opacity: 1;
+  font-weight: 620;
+}
+@media (max-width: 720px) {
+  html[data-device="phone"] .nav-link,
+  html[data-device="phone"] .nav-link.is-active,
+  html[data-device="phone"] .browse-bar__mode { padding: 0 10px; gap: 5px; font-size: 11px; }
+}
 
-/* Out of the mark the pills are buttons over the artwork, and an icon has no
-   text shadow to stand on: each wears the glass plate the current page's pill
-   already has, a shade lighter. So do the feedback button and the bell beside
-   it — a white glyph on a white glint was a dot floating on its own. */
-html[data-device="phone"] .primary-nav { gap: 6px; }
-html[data-device="phone"] .nav-link:not(.is-active),
 html[data-device="phone"] .feedback-button,
 html[data-device="phone"] .notifications-button {
-  border: 1px solid rgba(255,255,255,.12);
-  color: #e4e1e8;
-  background: rgba(18,17,22,.4);
+  border: 1px solid rgba(255,255,255,.14);
+  color: #ffffff;
+  background: rgba(18,17,22,.46);
   -webkit-backdrop-filter: blur(18px) saturate(130%);
   backdrop-filter: blur(18px) saturate(130%);
+  transition: transform 65ms ease, background 140ms ease, border-color 140ms ease;
 }
-html[data-device="phone"] .nav-link:not(.is-active)[data-nav-focus],
+html[data-device="phone"] .feedback-button svg,
+html[data-device="phone"] .notifications-button svg {
+  opacity: .94;
+}
 html[data-device="phone"] .feedback-button[data-nav-focus],
 html[data-device="phone"] .notifications-button[data-nav-focus],
 html[data-device="phone"] .notifications-button[aria-expanded="true"] {
@@ -3915,27 +3992,246 @@ html[data-device="phone"] .notifications-button[aria-expanded="true"] {
   color: #fff;
   background: rgba(40,38,46,.62);
 }
-/* With every pill on a plate, the current page is the lit one. */
-html[data-device="phone"] .nav-link.is-active {
-  border-color: rgba(255,255,255,.3);
-  color: #fff;
-  background: rgba(255,255,255,.2);
+
+/* Horizontal swipe between top-level menus (`src/phone-page-swipe.ts`):
+   `pan-y` keeps native vertical scroll on Store/Settings while letting
+   horizontal pointer drags flow uninterrupted on Android WebView. */
+html[data-device="phone"] .app-page--library,
+html[data-device="phone"] .app-page--store,
+html[data-device="phone"] .app-page--me,
+html[data-device="phone"] .app-page--settings {
+  touch-action: pan-y;
+}
+/* While a horizontal swipe transitions between two menus, keep both pages on
+   their own compositor layers so the slide stays locked at 120 Hz with no gap. */
+html[data-device="phone"] .app-page[data-swipe-layer] {
+  display: block;
+  will-change: transform;
+  contain: layout style;
+}
+html[data-device="phone"] .app-page[data-swipe-layer="preview"],
+html[data-device="phone"] .app-page[data-swipe-layer="leaving"] {
+  pointer-events: none;
 }
 
-html[data-device="phone"] .hero-logo { --hero-logo-box: clamp(36px, 12svh, 58px); }
-html[data-device="phone"] .play-button { gap: 7px; }
-html[data-device="phone"] .play-button .icon { width: 12px; height: 12px; }
-/* Scaled with the card, so a smaller card is the same shape and not a
-   rounder one. */
-html[data-device="phone"] .game-card { --card-radius: 10px; }
+/* Phone landscape split scene: light scrim behind the card stack and a tight
+   floor under the browse bar so the wallpaper stays bright and vivid; wordmark
+   + Play sit vertically centered on the opposite side. */
+html[data-device="phone"] .scene-overlay--left {
+  background: linear-gradient(90deg, rgba(8, 9, 13, .34) 0%, rgba(8, 9, 13, .12) 26%, rgba(8, 9, 13, 0) 48%);
+}
+html[data-device="phone"] .scene-overlay--bottom {
+  background: linear-gradient(0deg, rgba(8, 9, 13, .52) 0%, rgba(8, 9, 13, .18) 12%, rgba(8, 9, 13, 0) 24%);
+}
+html[data-device="phone"] .hero-content {
+  top: calc(var(--topbar-height) + 4px);
+  right: var(--deck-edge-right);
+  bottom: var(--rail-bottom);
+  left: var(--hero-left);
+  width: auto;
+  justify-content: center;
+  align-items: flex-end;
+  text-align: right;
+}
+html[data-device="phone"] .hero-identity {
+  flex: 0 1 auto;
+  justify-content: flex-end;
+  align-items: flex-end;
+}
+html[data-device="phone"] .hero-logo {
+  --hero-logo-box: clamp(44px, 18svh, 88px);
+  margin: 0 0 8px;
+  object-position: right bottom;
+  filter: drop-shadow(0 3px 14px rgba(4, 4, 8, .72));
+}
+html[data-device="phone"] .hero-content h1 {
+  margin: 0 0 6px;
+  text-align: right;
+  -webkit-line-clamp: 2;
+}
+html[data-device="phone"] .hero-meta {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 2px;
+  font-size: 12px;
+}
+html[data-device="phone"] .genre-chip {
+  height: 22px;
+  padding: 0 9px;
+  font-size: 11px;
+}
+html[data-device="phone"] .hero-actions {
+  justify-content: flex-end;
+  margin-top: 10px;
+}
+html[data-device="phone"] .play-button { gap: 8px; }
+html[data-device="phone"] .play-button .icon { width: 13px; height: 13px; }
+html[data-device="phone"] .play-launch-menu {
+  right: 0;
+  left: auto;
+  max-width: min(280px, calc(100vw - var(--edge-left) - var(--edge-right) - 16px));
+}
 
-html[data-device="phone"] .browse-bar { gap: 10px; }
-html[data-device="phone"] .browse-bar__segments { gap: 16px; }
-html[data-device="phone"] .browse-bar__segment { font-size: var(--fs-bar); }
-html[data-device="phone"] .browse-bar__segment { gap: 6px; }
+/* Vertical card stack (`src/phone-deck.ts`). */
+html[data-device="phone"] .recently-played {
+  top: calc(var(--topbar-height) + 4px);
+  right: auto;
+  bottom: var(--rail-bottom);
+  left: var(--deck-left);
+  display: flex;
+  width: var(--deck-card-w);
+  align-items: center;
+}
+html[data-device="phone"] .rail-header { display: none; }
+html[data-device="phone"] .game-cards {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: var(--deck-card-h);
+  min-height: 0;
+  padding: 0;
+  overflow: visible;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+html[data-device="phone"] .game-card,
+html[data-device="phone"] .game-card.is-tilting,
+html[data-device="phone"] .game-card.is-selected,
+html[data-device="phone"] .game-card.is-selected:hover {
+  --card-radius: 14px;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  flex: none;
+  flex-basis: auto;
+  transform-origin: 14% 50%;
+  background: rgba(14, 15, 20, .36);
+  -webkit-backdrop-filter: blur(22px) saturate(125%);
+  backdrop-filter: blur(22px) saturate(125%);
+  will-change: transform, opacity;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, .48);
+  transition: border-color 180ms ease, box-shadow 220ms ease;
+}
+html[data-device="phone"] .game-card .card-media {
+  background: transparent;
+  opacity: var(--deck-art-opacity, 1);
+}
+html[data-device="phone"] .game-card:not(.is-deck-front)::before,
+html[data-device="phone"] .game-card:not(.is-deck-front)::after {
+  opacity: 0;
+}
+html[data-device="phone"] .game-cards[data-deck-wrap] .game-card.is-deck-front::before {
+  filter:
+    drop-shadow(0 0 8px rgba(176, 152, 255, .85))
+    drop-shadow(0 10px 18px rgba(125, 84, 244, .65));
+}
+/* Every card in the phone stack uses crisp landscape art once loaded; the card
+   shell itself carries the frosted backdrop-filter so cards behind it blur
+   smoothly when `--deck-art-opacity` makes receding art translucent. */
+html[data-device="phone"] .game-card .card-art {
+  filter: brightness(var(--deck-brightness, 1));
+  transform: scale(1.07) translate3d(0, var(--deck-art-y, 0px), 0);
+  transition: opacity 220ms ease;
+}
+html[data-device="phone"] .game-card.is-missing .card-art {
+  filter: grayscale(.9) brightness(calc(var(--deck-brightness, 1) * .5));
+}
+html[data-device="phone"] .game-card .card-art--portrait { opacity: 0; }
+html[data-device="phone"] .game-card .card-art--landscape { opacity: 1; }
+html[data-device="phone"] .game-card:not(:has(.card-art--landscape.is-ready)) .card-art--portrait { opacity: 1; }
+html[data-device="phone"] .game-card:not(:has(.card-art--landscape.is-ready)) .card-art--landscape { opacity: 0; }
+html[data-device="phone"][data-motion="reduced"] .game-card .card-art { transform: scale(1); }
+@media (prefers-reduced-motion: reduce) {
+  html[data-device="phone"]:not([data-motion="full"]) .game-card .card-art { transform: scale(1); }
+}
+
+/* Quick sort/filter pill shares the navbar glass & typography; a 3-track grid
+   keeps the source segments mathematically centered regardless of pill width. */
+html[data-device="phone"] .browse-bar {
+  display: grid;
+  grid-template-columns: 1fr minmax(0, auto) 1fr;
+  align-items: center;
+  right: var(--deck-edge-right);
+  left: var(--deck-left);
+  gap: 10px;
+}
+html[data-device="phone"] .browse-bar__mode {
+  grid-row: 1;
+  grid-column: 1;
+  justify-self: start;
+  order: 0;
+  height: 34px;
+  min-height: 0;
+  gap: 6px;
+  padding: 0 13px;
+  border: 1px solid rgba(255,255,255,.14);
+  border-radius: 999px;
+  color: #f4f2f7;
+  background: rgba(16,15,20,.58);
+  box-shadow: 0 8px 24px rgba(0,0,0,.28), inset 0 1px rgba(255,255,255,.07);
+  -webkit-backdrop-filter: blur(22px) saturate(140%);
+  backdrop-filter: blur(22px) saturate(140%);
+  font-size: 12px;
+  font-weight: 560;
+  letter-spacing: -.005em;
+  text-shadow: none;
+}
+html[data-device="phone"] .browse-bar__mode-icon { width: 15px; height: 15px; opacity: .85; }
+html[data-device="phone"] .browse-bar__segments {
+  grid-row: 1;
+  grid-column: 2;
+  justify-self: center;
+  max-width: 100%;
+  gap: 16px;
+  margin-block: -6px;
+  padding: 6px 14px;
+}
+html[data-device="phone"] .browse-bar__segment { font-size: var(--fs-bar); gap: 6px; }
 html[data-device="phone"] .browse-bar__segment-mark { width: 13px; height: 13px; }
-html[data-device="phone"] .browse-bar__mode-icon { width: 12px; height: 12px; }
-html[data-device="phone"] .browse-bar__mode { height: 26px; min-height: 0; padding: 0 12px; font-size: var(--fs-bar); }
+
+/* Full mirror when the user puts the card stack on the right in Settings. */
+html[data-device="phone"][data-deck-side="right"] .scene-overlay--left {
+  background: linear-gradient(270deg, rgba(8, 9, 13, .34) 0%, rgba(8, 9, 13, .12) 26%, rgba(8, 9, 13, 0) 48%);
+}
+html[data-device="phone"][data-deck-side="right"] .recently-played {
+  right: var(--deck-edge-right);
+  left: auto;
+}
+html[data-device="phone"][data-deck-side="right"] .game-card,
+html[data-device="phone"][data-deck-side="right"] .game-card.is-selected,
+html[data-device="phone"][data-deck-side="right"] .game-card.is-selected:hover {
+  transform-origin: 86% 50%;
+}
+html[data-device="phone"][data-deck-side="right"] .hero-content {
+  right: calc(var(--deck-edge-right) + var(--deck-card-w) + var(--deck-gap));
+  left: var(--deck-left);
+  align-items: flex-start;
+  text-align: left;
+}
+html[data-device="phone"][data-deck-side="right"] .hero-identity {
+  align-items: flex-start;
+}
+html[data-device="phone"][data-deck-side="right"] .hero-logo {
+  object-position: left bottom;
+}
+html[data-device="phone"][data-deck-side="right"] .hero-content h1 {
+  text-align: left;
+}
+html[data-device="phone"][data-deck-side="right"] .hero-meta,
+html[data-device="phone"][data-deck-side="right"] .hero-actions {
+  justify-content: flex-start;
+}
+html[data-device="phone"][data-deck-side="right"] .play-launch-menu {
+  right: auto;
+  left: 0;
+}
+html[data-device="phone"][data-deck-side="right"] .browse-bar__mode {
+  grid-column: 3;
+  justify-self: end;
+}
 
 /* Wallpaper Searcher settings: one compact block per source. */
 .ws-source--recommended .plugin-field__label::after { content: " ★"; color: #c9b8ff; font-size: 11px; }

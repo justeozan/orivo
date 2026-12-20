@@ -18,12 +18,15 @@ export const MOTION_PREFERENCES = ["full", "system", "reduced"] as const;
 export const GAME_START_ACTIONS = ["step-aside", "stay"] as const;
 /** Which animation plays on the launch splash while a streamed game connects. */
 export const STREAM_ANIMATIONS = ["water", "wormhole", "weave"] as const;
+/** Which side of the phone landscape screen carries the vertical card stack. */
+export const DECK_SIDES = ["left", "right"] as const;
 
 export type StartPage = (typeof START_PAGES)[number];
 export type StoreRegion = (typeof STORE_REGIONS)[number];
 export type MotionPreference = (typeof MOTION_PREFERENCES)[number];
 export type GameStartAction = (typeof GAME_START_ACTIONS)[number];
 export type StreamAnimation = (typeof STREAM_ANIMATIONS)[number];
+export type DeckSide = (typeof DECK_SIDES)[number];
 
 export interface Preferences {
   startPage: StartPage;
@@ -33,6 +36,7 @@ export interface Preferences {
   motion: MotionPreference;
   onGameStart: GameStartAction;
   streamAnimation: StreamAnimation;
+  deckSide: DeckSide;
   /** Debug-only: seed the library with the bundled demo (showcase) games. */
   showShowcaseGames: boolean;
   /** Debug-only: fill detail pages with sample achievements, friends and activity. */
@@ -59,6 +63,7 @@ export interface PreferencesUpdate {
   motion?: MotionPreference;
   onGameStart?: GameStartAction;
   streamAnimation?: StreamAnimation;
+  deckSide?: DeckSide;
   showShowcaseGames?: boolean;
   debugSampleSocial?: boolean;
   betaFeatures?: boolean;
@@ -90,6 +95,7 @@ export const DEFAULT_PREFERENCES: Readonly<Preferences> = Object.freeze({
   motion: "full",
   onGameStart: "step-aside",
   streamAnimation: "water",
+  deckSide: "left",
   showShowcaseGames: false,
   debugSampleSocial: false,
   betaFeatures: false,
@@ -171,6 +177,12 @@ export function normalisePreferences(value: unknown): Preferences {
       ["streamAnimation", "stream_animation"],
       STREAM_ANIMATIONS,
       DEFAULT_PREFERENCES.streamAnimation,
+    ),
+    deckSide: readEnum(
+      record,
+      ["deckSide", "deck_side"],
+      DECK_SIDES,
+      DEFAULT_PREFERENCES.deckSide,
     ),
     showShowcaseGames: record.showShowcaseGames === true || record.show_showcase_games === true,
     debugSampleSocial: record.debugSampleSocial === true || record.debug_sample_social === true,

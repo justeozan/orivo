@@ -166,4 +166,25 @@ describe("PageLifecycleHost", () => {
 
     expect(container.hidden).toBe(true);
   });
+
+  it("premounts a lazy page while keeping it hidden and inert, without double-mounting on activate", async () => {
+    const container = document.createElement("section");
+    const mount = vi.fn();
+    const activate = vi.fn();
+    const load = vi.fn(async () => ({ mount, activate, deactivate: () => null }));
+    const host = new PageLifecycleHost(container, load);
+
+    await host.premount();
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(mount).toHaveBeenCalledTimes(1);
+    expect(container.hidden).toBe(true);
+    expect(container.inert).toBe(true);
+
+    await host.activate(libraryRoute);
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(mount).toHaveBeenCalledTimes(1);
+    expect(activate).toHaveBeenCalledTimes(1);
+    expect(container.hidden).toBe(false);
+    expect(container.inert).toBe(false);
+  });
 });
