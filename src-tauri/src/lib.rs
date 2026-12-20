@@ -130,6 +130,10 @@ use tauri::{
 /// matches this suffix to skip the report: the player is told on the card and
 /// it goes back to Install, so nothing is broken. Change both together.
 const NOT_ON_DEVICE_SUFFIX: &str = "is no longer on this device. Press Install to get it again.";
+/// What follows "The {store} sign-in window" when the player closes it before
+/// the account is connected. src/sentry.ts matches this suffix to skip the
+/// report: closing the window is a choice, not a failure. Change both together.
+const SOURCE_SIGN_IN_CLOSED_SUFFIX: &str = " was closed before the account was connected.";
 const CATALOG_FILE: &str = "catalog.json";
 /// Enough distinct backups of one source schema to survive repeated recovery
 /// attempts without letting a loop fill the data directory.
@@ -6319,6 +6323,13 @@ impl SourceLoginSession {
     }
 }
 
+fn source_sign_in_closed_message(provider: sources::SourceProvider) -> String {
+    format!(
+        "The {} sign-in window{SOURCE_SIGN_IN_CLOSED_SUFFIX}",
+        provider.label()
+    )
+}
+
 fn source_window_label(provider: sources::SourceProvider) -> String {
     // Xbox and Microsoft Store share a sign-in, so they share a window too.
     format!(
@@ -6635,10 +6646,7 @@ async fn connect_token_source(
             return;
         }
         if matches!(event, WindowEvent::Destroyed)
-            && session_for_close.settle(Err(format!(
-                "The {} sign-in window was closed before the account was connected.",
-                provider.label()
-            )))
+            && session_for_close.settle(Err(source_sign_in_closed_message(provider)))
         {
             let _ = app_for_close.emit_to(
                 MAIN_WINDOW_LABEL,
@@ -10708,6 +10716,26 @@ pub(crate) mod tests {
             NOT_ON_DEVICE_SUFFIX,
             "is no longer on this device. Press Install to get it again."
         );
+    }
+
+    #[test]
+    fn source_sign_in_closed_message_ends_with_the_frontend_filter() {
+        // src/sentry.ts skips reports whose text ends with this suffix.
+        assert_eq!(
+            SOURCE_SIGN_IN_CLOSED_SUFFIX,
+            " was closed before the account was connected."
+        );
+        for provider in sources::SourceProvider::all() {
+            let message = source_sign_in_closed_message(provider);
+            assert!(message.ends_with(SOURCE_SIGN_IN_CLOSED_SUFFIX), "{message}");
+            assert_eq!(
+                message,
+                format!(
+                    "The {} sign-in window was closed before the account was connected.",
+                    provider.label()
+                )
+            );
+        }
     }
 
     /// The Library's Source mode files a game by the runner it starts through,
