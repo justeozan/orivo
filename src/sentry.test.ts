@@ -313,6 +313,27 @@ describe("reportFailure", () => {
     expect(sdk.captureException).not.toHaveBeenCalled();
   });
 
+  it("does not report a closed store sign-in window, whatever the store", async () => {
+    const { reportFailure, sdk } = await started();
+
+    for (const store of ["Xbox", "Epic Games", "Microsoft Store"]) {
+      reportFailure(
+        "connect_source_account",
+        `The ${store} sign-in window was closed before the account was connected.`,
+      );
+    }
+
+    expect(sdk.captureException).not.toHaveBeenCalled();
+  });
+
+  it("still reports other failures of connect_source_account", async () => {
+    const { reportFailure, sdk } = await started();
+
+    reportFailure("connect_source_account", "The Xbox sign-in window could not open: no display.");
+
+    expect(sdk.captureException).toHaveBeenCalledTimes(1);
+  });
+
   it("still reports other failures of fetch_game_artwork", async () => {
     const { reportFailure, sdk } = await started();
 

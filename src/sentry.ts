@@ -65,8 +65,8 @@ const MAX_FAILURE_KINDS = 20;
  * pattern.
  *
  * The texts are `NOT_PUBLISHED_MESSAGE` in src-tauri/src/plugin_index.rs and
- * `NOT_ON_DEVICE_SUFFIX` in src-tauri/src/lib.rs, locked there by tests;
- * change both together.
+ * `NOT_ON_DEVICE_SUFFIX` and `SOURCE_SIGN_IN_CLOSED_SUFFIX` in
+ * src-tauri/src/lib.rs, locked there by tests; change both together.
  */
 const EXPECTED_REFUSALS: ReadonlyMap<
   string,
@@ -78,6 +78,9 @@ const EXPECTED_REFUSALS: ReadonlyMap<
       exact: new Set(["This plugin has not been published yet. Install it from a .orivo-plugin file."]),
     },
   ],
+  // "The Xbox sign-in window was closed…": the player shut it, nothing broke.
+  // "…could not open" is a real failure and is still reported.
+  ["connect_source_account", { suffixes: [" sign-in window was closed before the account was connected."] }],
   ["launch_game", { suffixes: [" is no longer on this device. Press Install to get it again."] }],
 ]);
 
