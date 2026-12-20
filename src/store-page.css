@@ -316,6 +316,12 @@
 .store-mast--enter .store-console { animation: store-rise 720ms cubic-bezier(0.2, 0.8, 0.2, 1) both; }
 .store-mast--enter .store-console--left { animation-delay: 90ms; }
 .store-mast--enter .store-console--right { animation-delay: 160ms; }
+/* Keep Store immediately visible on phones so swiping and tapping into Store
+   never reveal a blank masthead waiting on a 720ms entrance animation. */
+html[data-device="phone"] .store-mast--enter .store-mast__brand,
+html[data-device="phone"] .store-mast--enter .store-console {
+  animation: none;
+}
 
 @keyframes store-rise {
   from { opacity: 0; transform: translateY(22px) scale(0.97); }

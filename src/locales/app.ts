@@ -478,6 +478,11 @@ export const en = {
   "app.streamAnimation.wormholeHint": "Draws a wormhole tunnel while the stream connects.",
   "app.streamAnimation.weave": "Strings",
   "app.streamAnimation.weaveHint": "Draws the original loom of light strings across the artwork.",
+  "app.deckSide.title": "Card stack side",
+  "app.deckSide.left": "Left",
+  "app.deckSide.leftHint": "Keep the card stack on the left and Play on the right.",
+  "app.deckSide.right": "Right",
+  "app.deckSide.rightHint": "Mirror the home screen with the card stack on the right and Play on the left.",
   "app.appearance.autoplay": "Autoplay trailers",
   "app.appearance.autoplayHint":
     "A game's page starts its first trailer on its own. Off, the trailer waits for you.",
@@ -1021,6 +1026,11 @@ export const fr: Partial<Record<keyof typeof en, string>> = {
   "app.streamAnimation.wormholeHint": "Traverse un trou de ver pendant la connexion au stream.",
   "app.streamAnimation.weave": "Cordes",
   "app.streamAnimation.weaveHint": "Affiche les cordes lumineuses d’origine sur l’image.",
+  "app.deckSide.title": "Côté de la pile",
+  "app.deckSide.left": "Gauche",
+  "app.deckSide.leftHint": "Place la pile de cartes à gauche et Jouer à droite.",
+  "app.deckSide.right": "Droite",
+  "app.deckSide.rightHint": "Inverse l’accueil avec la pile de cartes à droite et Jouer à gauche.",
   "app.appearance.autoplay": "Bandes-annonces auto",
   "app.appearance.autoplayHint":
     "La page d’un jeu lance sa première bande-annonce toute seule. Désactivé, la bande-annonce attend que tu la lances.",

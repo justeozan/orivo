@@ -25,6 +25,7 @@ export class PageLifecycleHost {
   readonly #source: AppPageSource;
   #page: AppPage | null;
   #loading: Promise<AppPage> | null = null;
+  #mounting: Promise<void> | null = null;
   #mounted = false;
   #generation = 0;
   #controller: AbortController | null = null;
@@ -59,6 +60,39 @@ export class PageLifecycleHost {
     return this.#loading;
   }
 
+  #ensureMounted(page: AppPage): Promise<void> | null {
+    if (this.#mounted) return null;
+    if (!this.#mounting) {
+      const result = page.mount(this.#container);
+      if (result && typeof (result as PromiseLike<void>).then === "function") {
+        this.#mounting = Promise.resolve(result).then(
+          () => {
+            this.#mounted = true;
+            this.#mounting = null;
+          },
+          (error: unknown) => {
+            this.#mounting = null;
+            throw error;
+          },
+        );
+      } else {
+        this.#mounted = true;
+        return null;
+      }
+    }
+    return this.#mounting;
+  }
+
+  /**
+   * Download and mount a lazy page while keeping its container hidden and inert,
+   * so the first visit or touch swipe renders with zero mount stall.
+   */
+  async premount(): Promise<void> {
+    const page = this.#page ?? (await this.load());
+    const pendingMount = this.#ensureMounted(page);
+    if (pendingMount) await pendingMount;
+  }
+
   async activate(route: AppRoute, restoreState: PageRestoreState | null = null): Promise<void> {
     this.#controller?.abort();
     const controller = new AbortController();
@@ -67,10 +101,8 @@ export class PageLifecycleHost {
     // Resolving before mount() keeps the container hidden until the chunk and
     // its stylesheet have both landed, so a lazy page never paints unstyled.
     const page = this.#page ?? (await this.load());
-    if (!this.#mounted) {
-      await page.mount(this.#container);
-      this.#mounted = true;
-    }
+    const pendingMount = this.#ensureMounted(page);
+    if (pendingMount) await pendingMount;
     // A deactivate() that lands while mount() is pending — the beta gate walking
     // a deep link to #/me back to the Library, say — has to win: unhiding now
     // would stack a stale page over the one that replaced it.

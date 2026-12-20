@@ -259,7 +259,7 @@ export function initErrorReporting(
             // the violet of --violet running into the blue of the Play ring.
             themeDark: {
               background: "rgba(22, 20, 23, 0.96)",
-              foreground: "#f4f2f7",
+              foreground: "#ffffff",
               accentBackground: "linear-gradient(105deg, #7d54f4 0%, #4d63ff 100%)",
               accentForeground: "#ffffff",
               successColor: "#67da94",
