@@ -130,6 +130,11 @@ use tauri::{
 /// matches this suffix to skip the report: the player is told on the card and
 /// it goes back to Install, so nothing is broken. Change both together.
 const NOT_ON_DEVICE_SUFFIX: &str = "is no longer on this device. Press Install to get it again.";
+/// Refusal when a Windows game has no Wine or Whisky to start through. The
+/// player is told on the card, so src/sentry.ts matches this whole text to skip
+/// the report. Change both together.
+const WINDOWS_RUNNER_MISSING_MESSAGE: &str =
+    "This is a Windows game. Install Whisky or Wine-Staging so Orivo can run it automatically.";
 const CATALOG_FILE: &str = "catalog.json";
 /// Enough distinct backups of one source schema to survive repeated recovery
 /// attempts without letting a loop fill the data directory.
@@ -8070,10 +8075,7 @@ async fn launch_game_inner(
             }
         }
         if wine_launch.is_none() {
-            return Err(
-                "This is a Windows game. Install Whisky or Wine-Staging so Orivo can run it automatically."
-                    .into(),
-            );
+            return Err(WINDOWS_RUNNER_MISSING_MESSAGE.into());
         }
     }
 
@@ -10707,6 +10709,15 @@ pub(crate) mod tests {
         assert_eq!(
             NOT_ON_DEVICE_SUFFIX,
             "is no longer on this device. Press Install to get it again."
+        );
+    }
+
+    #[test]
+    fn windows_runner_missing_message_matches_the_frontend_filter() {
+        // src/sentry.ts compares against this text to skip the report.
+        assert_eq!(
+            WINDOWS_RUNNER_MISSING_MESSAGE,
+            "This is a Windows game. Install Whisky or Wine-Staging so Orivo can run it automatically."
         );
     }
 
