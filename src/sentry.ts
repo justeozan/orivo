@@ -65,13 +65,20 @@ const MAX_FAILURE_KINDS = 20;
  * pattern.
  *
  * The texts are `NOT_PUBLISHED_MESSAGE` in src-tauri/src/plugin_index.rs and
- * `NOT_ON_DEVICE_SUFFIX` in src-tauri/src/lib.rs, locked there by tests;
+ * `NOT_ON_DEVICE_SUFFIX` in src-tauri/src/lib.rs and `GAME_GONE_MESSAGE` in
+ * src-tauri/src/emulator_commands.rs, locked there by tests;
  * change both together.
  */
+const GAME_GONE = "This game is no longer in the library.";
+
 const EXPECTED_REFUSALS: ReadonlyMap<
   string,
   { exact?: ReadonlySet<string>; suffixes?: readonly string[] }
 > = new Map([
+  // All three resolve the game through `game()` on the host.
+  ["game_emulator", { exact: new Set([GAME_GONE]) }],
+  ["set_game_emulator", { exact: new Set([GAME_GONE]) }],
+  ["choose_game_rom", { exact: new Set([GAME_GONE]) }],
   [
     "install_plugin_from_registry",
     {

@@ -757,6 +757,11 @@ pub struct GameEmulatorView {
     options: Vec<OptionView>,
 }
 
+/// Refusal when the game left the catalogue (removed, resynced, stale id).
+/// `src/sentry.ts` compares this text to keep that expected refusal out of
+/// Sentry, so change both together; a test locks it.
+pub(crate) const GAME_GONE_MESSAGE: &str = "This game is no longer in the library.";
+
 fn game(state: &State<'_, AppState>, game_id: &str) -> Result<Game, String> {
     state
         .catalog
@@ -766,7 +771,7 @@ fn game(state: &State<'_, AppState>, game_id: &str) -> Result<Game, String> {
         .iter()
         .find(|game| game.id == game_id)
         .cloned()
-        .ok_or_else(|| "This game is no longer in the library.".to_string())
+        .ok_or_else(|| GAME_GONE_MESSAGE.to_string())
 }
 
 fn game_view(settings: &Settings, game: &Game) -> Option<GameEmulatorView> {
@@ -871,6 +876,12 @@ pub async fn choose_game_rom(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn game_gone_message_matches_the_frontend_filter() {
+        // src/sentry.ts compares this exact text.
+        assert_eq!(GAME_GONE_MESSAGE, "This game is no longer in the library.");
+    }
 
     #[test]
     fn a_custom_emulator_gets_an_id_no_other_has() {
