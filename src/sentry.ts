@@ -90,6 +90,17 @@ const EXPECTED_REFUSAL_PREFIXES: ReadonlyMap<string, readonly string[]> = new Ma
   ["fetch_game_artwork", ["No cover art was found for "]],
 ]);
 
+/**
+ * Refusals that wrap a game title between a fixed start and end, matched on
+ * source, prefix and suffix. They are `ARTWORK_DOWNLOAD_FAILED_PREFIX` and
+ * `ARTWORK_DOWNLOAD_FAILED_SUFFIX` in src-tauri/src/lib.rs, locked there by a
+ * test; change both together.
+ */
+const EXPECTED_REFUSAL_FRAMES: ReadonlyMap<string, readonly { prefix: string; suffix: string }[]> = new Map([
+  ["reset_game_artwork", [{ prefix: "The artwork for \u201c", suffix: "\u201d could not be downloaded." }]],
+  ["fetch_game_artwork", [{ prefix: "The artwork for \u201c", suffix: "\u201d could not be downloaded." }]],
+]);
+
 /** What `captureException` takes as its second argument, in the part Orivo uses. */
 interface CaptureScope {
   extra?: Record<string, unknown>;
@@ -364,6 +375,14 @@ export function reportFailure(source: string, error: unknown): void {
     return;
   }
   if (EXPECTED_REFUSAL_PREFIXES.get(source)?.some((prefix) => message.startsWith(prefix))) return;
+  if (
+    EXPECTED_REFUSAL_FRAMES.get(source)?.some(
+      ({ prefix, suffix }) =>
+        message.length >= prefix.length + suffix.length && message.startsWith(prefix) && message.endsWith(suffix),
+    )
+  ) {
+    return;
+  }
   const fingerprint = [source, fingerprintOf(message)];
   const key = fingerprint.join("\n");
   if (reportedFailures.has(key) || reportedFailures.size >= MAX_FAILURE_KINDS) return;

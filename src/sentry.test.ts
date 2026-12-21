@@ -313,6 +313,29 @@ describe("reportFailure", () => {
     expect(sdk.captureException).not.toHaveBeenCalled();
   });
 
+  it("does not report a failed artwork download, whatever the title", async () => {
+    const { reportFailure, sdk } = await started();
+
+    for (const source of ["reset_game_artwork", "fetch_game_artwork"]) {
+      for (const title of ["SHRAPNEL", "Pokémon “Rouge”", "Half-Life (1998) .*"]) {
+        reportFailure(source, `The artwork for \u201c${title}\u201d could not be downloaded.`);
+      }
+    }
+
+    expect(sdk.captureException).not.toHaveBeenCalled();
+  });
+
+  it("still reports other failures of reset_game_artwork", async () => {
+    const { reportFailure, sdk } = await started();
+
+    reportFailure("reset_game_artwork", "This game is no longer in your library.");
+    reportFailure("reset_game_artwork", "The artwork server returned status 500.");
+    reportFailure("reset_game_artwork", "The artwork for SHRAPNEL could not be downloaded.");
+    reportFailure("launch_game", "The artwork for \u201cX\u201d could not be downloaded.");
+
+    expect(sdk.captureException).toHaveBeenCalledTimes(4);
+  });
+
   it("still reports other failures of fetch_game_artwork", async () => {
     const { reportFailure, sdk } = await started();
 
