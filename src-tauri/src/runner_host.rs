@@ -285,6 +285,11 @@ impl std::fmt::Display for RunnerHostError {
     }
 }
 
+/// The streaming refusal for a game whose details are missing. The frontend
+/// filters this exact text out of Sentry (`EXPECTED_REFUSALS` in
+/// src/sentry.ts); change both together.
+pub const STREAM_REFRESH_MESSAGE: &str = "Orivo can't find this game's details. Open Settings › Plugins › Game streaming and press Refresh games.";
+
 impl RunnerHostError {
     /// Say this refusal the way a streaming user can act on it.
     ///
@@ -297,7 +302,6 @@ impl RunnerHostError {
     /// alone, so a plugin's own words and the placeholder refusals survive.
     pub fn in_streaming_words(self) -> Self {
         const SET_UP: &str = "Game streaming isn't set up properly. Open Settings › Plugins › Game streaming to finish setting it up.";
-        const REFRESH: &str = "Orivo can't find this game's details. Open Settings › Plugins › Game streaming and press Refresh games.";
         match self {
             Self::ApplicationUnavailable => Self::Streaming(
                 "Moonlight isn't installed anymore. Reinstall it or choose it again in Settings › Plugins › Game streaming.",
@@ -312,7 +316,7 @@ impl RunnerHostError {
             | Self::DirectoryUnavailable
             | Self::InventoryMissing
             | Self::GameUnresolvable
-            | Self::GameOutsideScope => Self::Streaming(REFRESH),
+            | Self::GameOutsideScope => Self::Streaming(STREAM_REFRESH_MESSAGE),
             other => other,
         }
     }
@@ -1971,6 +1975,17 @@ fn sha256_of(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_game_details_say_the_text_the_frontend_filters() {
+        assert_eq!(
+            STREAM_REFRESH_MESSAGE,
+            "Orivo can't find this game's details. Open Settings \u{203a} Plugins \u{203a} Game streaming and press Refresh games."
+        );
+        for error in [RunnerHostError::InventoryMissing, RunnerHostError::GameUnresolvable] {
+            assert_eq!(error.in_streaming_words().to_string(), STREAM_REFRESH_MESSAGE);
+        }
+    }
 
     fn prepared(arguments: &[&str]) -> PreparedRunnerLaunch {
         PreparedRunnerLaunch {
