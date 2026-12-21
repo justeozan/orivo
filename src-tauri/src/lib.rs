@@ -4883,6 +4883,18 @@ fn no_artwork_message(title: &str) -> String {
     format!("{NO_ARTWORK_PREFIX}\u{201c}{title}\u{201d}.")
 }
 
+/// Start and end of the refusal when no artwork could be downloaded for a
+/// reset. src/sentry.ts matches on the end (the title in between varies) to
+/// keep this expected outcome out of Sentry; change both together.
+const ARTWORK_DOWNLOAD_FAILED_PREFIX: &str = "The artwork for ";
+const ARTWORK_DOWNLOAD_FAILED_SUFFIX: &str = " could not be downloaded.";
+
+fn artwork_download_failed_message(title: &str) -> String {
+    format!(
+        "{ARTWORK_DOWNLOAD_FAILED_PREFIX}\u{201c}{title}\u{201d}{ARTWORK_DOWNLOAD_FAILED_SUFFIX}"
+    )
+}
+
 /// Download best-effort cover/hero art for a game via the keyless Steam Store
 /// and persist it onto the catalog record, so both the library card and the
 /// detail hero paint it. Used right after a manual import and from the game
@@ -5281,9 +5293,7 @@ async fn apply_resolved_artwork(
         .collect::<Vec<_>>();
 
     if downloaded.is_empty() {
-        return Err(format!(
-            "The artwork for \u{201c}{title}\u{201d} could not be downloaded."
-        ));
+        return Err(artwork_download_failed_message(&title));
     }
 
     let mut replaced = Vec::new();
@@ -10699,6 +10709,19 @@ pub(crate) mod tests {
             no_artwork_message("Death Road to Canada-3611"),
             "No cover art was found for \u{201c}Death Road to Canada-3611\u{201d}."
         );
+    }
+
+    /// src/sentry.ts filters this refusal by its suffix; the player-facing text
+    /// must stay the same.
+    #[test]
+    fn artwork_download_failed_message_keeps_the_suffix_the_frontend_filters_on() {
+        let message = artwork_download_failed_message("Death Stranding");
+        assert_eq!(
+            message,
+            "The artwork for \u{201c}Death Stranding\u{201d} could not be downloaded."
+        );
+        assert!(message.starts_with(ARTWORK_DOWNLOAD_FAILED_PREFIX));
+        assert!(message.ends_with(" could not be downloaded."));
     }
 
     #[test]
