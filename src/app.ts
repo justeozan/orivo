@@ -3186,6 +3186,7 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
   // Its ⋯ menu also carries the plugin's own entries (update, removal, the
   // version line): there is no other detail above it to hold them.
   const gamestreamView = mountGameStreamSetup(refs.gamestreamSetupBody, gamestreamSetup, {
+    canPickClient: () => platformFeatures.streamClientPicker,
     pluginMenu: () => {
       const plugin = pluginManager.catalog().installed.find((entry) => entry.id === GAMESTREAM_PLUGIN_ID);
       return plugin ? pluginMenuEntries(plugin, { withUpdate: true }) : [];
