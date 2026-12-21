@@ -65,8 +65,8 @@ const MAX_FAILURE_KINDS = 20;
  * pattern.
  *
  * The texts are `NOT_PUBLISHED_MESSAGE` in src-tauri/src/plugin_index.rs and
- * `NOT_ON_DEVICE_SUFFIX` in src-tauri/src/lib.rs, locked there by tests;
- * change both together.
+ * `NOT_ON_DEVICE_SUFFIX` and `ARTWORK_DOWNLOAD_FAILED_SUFFIX` in
+ * src-tauri/src/lib.rs, locked there by tests; change both together.
  */
 const EXPECTED_REFUSALS: ReadonlyMap<
   string,
@@ -79,6 +79,7 @@ const EXPECTED_REFUSALS: ReadonlyMap<
     },
   ],
   ["launch_game", { suffixes: [" is no longer on this device. Press Install to get it again."] }],
+  ["reset_game_artwork", { suffixes: [" could not be downloaded."] }],
 ]);
 
 /**
