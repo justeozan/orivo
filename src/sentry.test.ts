@@ -321,6 +321,37 @@ describe("reportFailure", () => {
     expect(sdk.captureException).toHaveBeenCalledTimes(1);
   });
 
+  it("does not report Steam's expected account refusals on sync", async () => {
+    const { reportFailure, sdk } = await started();
+
+    for (const message of [
+      "Your Steam session expired. Reconnect Steam, then try the sync again.",
+      "Connect a Steam account before syncing its library.",
+      "Steam rejected the account connection. Connect Steam again.",
+      "Orivo could not access the secure Steam connection in the system keychain. Connect Steam again.",
+    ]) {
+      reportFailure("sync_steam_account_library", message);
+    }
+
+    expect(sdk.captureException).not.toHaveBeenCalled();
+  });
+
+  it("still reports Steam network failures on sync", async () => {
+    const { reportFailure, sdk } = await started();
+
+    reportFailure("sync_steam_account_library", "Steam could not be reached. Check your connection and try again.");
+
+    expect(sdk.captureException).toHaveBeenCalledTimes(1);
+  });
+
+  it("still reports the expired-session text from another command", async () => {
+    const { reportFailure, sdk } = await started();
+
+    reportFailure("sync_source_library", "Your Steam session expired. Reconnect Steam, then try the sync again.");
+
+    expect(sdk.captureException).toHaveBeenCalledTimes(1);
+  });
+
   it("still reports other failures of launch_game", async () => {
     const { reportFailure, sdk } = await started();
 
