@@ -843,28 +843,17 @@ pub fn save_credential(
     let base = provider.credential_namespace().keychain_account();
     let chunks = chunks_for_platform(&encoded);
 
-    // Overflow parts land before the primary entry, so a failure keeps the
-    // previous credential addressable; anything that did land is wiped rather
-    // than left behind for a later read to join into a torn value.
-    let mut highest = 0usize;
-    for (index, chunk) in chunks.iter().enumerate().skip(1) {
-        let entry = match Entry::new(KEYRING_SERVICE, &chunk_account(base, index)) {
-            Ok(entry) => entry,
-            Err(error) => return Err(keychain_error(provider, "open", error)),
-        };
-        match entry.set_password(chunk) {
-            Ok(()) => highest = index,
-            Err(error) => {
-                wipe_credential_chunks(base, index);
-                return Err(keychain_error(provider, "write", error));
-            }
-        }
-    }
-    let primary = credential_chunk_entry(provider, base)?;
-    if let Err(error) = primary.set_password(&chunks[0]) {
-        wipe_credential_chunks(base, highest.max(chunks.len() - 1));
-        return Err(keychain_error(provider, "write", error));
-    }
+    write_credential_chunks(
+        provider,
+        &chunks,
+        |index, chunk| {
+            let entry = credential_chunk_entry(provider, &chunk_account(base, index))?;
+            entry
+                .set_password(chunk)
+                .map_err(|error| keychain_error(provider, "write", error))
+        },
+        |highest| wipe_credential_chunks(base, highest),
+    )?;
 
     // On Windows a shorter multi-chunk value must not leave a stale tail behind
     // for the reader to join. On non-Windows platforms chunk 0 holds the entire
@@ -887,6 +876,44 @@ pub fn save_credential(
 
     cache_credential(base, credential);
     remember_connection(provider, credential.account_label());
+    Ok(())
+}
+
+/// Write credential chunks in reverse-risk order: overflow parts land before
+/// chunk 0 so a failure only wipes when overflow parts already modified the
+/// keychain. On a single-entry write nothing landed before chunk 0 failed, so
+/// wiping chunk 0 would destroy a still-valid prior credential.
+fn write_credential_chunks<W, D>(
+    provider: SourceProvider,
+    chunks: &[String],
+    mut write_chunk: W,
+    mut wipe_through: D,
+) -> Result<(), SourceError>
+where
+    W: FnMut(usize, &str) -> Result<(), SourceError>,
+    D: FnMut(usize),
+{
+    let Some(first) = chunks.first() else {
+        return Err(SourceError::Keychain(provider));
+    };
+    let mut highest = 0usize;
+    for (index, chunk) in chunks.iter().enumerate().skip(1) {
+        match write_chunk(index, chunk) {
+            Ok(()) => highest = index,
+            Err(error) => {
+                if highest > 0 {
+                    wipe_through(highest);
+                }
+                return Err(error);
+            }
+        }
+    }
+    if let Err(error) = write_chunk(0, first) {
+        if highest > 0 {
+            wipe_through(highest);
+        }
+        return Err(error);
+    }
     Ok(())
 }
 
@@ -1703,5 +1730,58 @@ mod tests {
         })
         .unwrap();
         assert_eq!(decoded, credential);
+    }
+
+    #[test]
+    fn failed_single_entry_write_does_not_wipe_existing_credential() {
+        let chunks = vec!["new-payload".to_string()];
+        let mut wiped = Vec::new();
+        let result = write_credential_chunks(
+            SourceProvider::Epic,
+            &chunks,
+            |_index, _chunk| Err(SourceError::Keychain(SourceProvider::Epic)),
+            |highest| wiped.push(highest),
+        );
+        assert!(matches!(result, Err(SourceError::Keychain(SourceProvider::Epic))));
+        assert!(wiped.is_empty());
+    }
+
+    #[test]
+    fn failed_multi_chunk_write_wipes_only_after_overflow_chunks_land() {
+        let chunks = vec!["part0".to_string(), "part1".to_string(), "part2".to_string()];
+
+        // Failing on chunk 1 before anything landed leaves the previous entry intact.
+        let mut wiped = Vec::new();
+        let result = write_credential_chunks(
+            SourceProvider::Epic,
+            &chunks,
+            |index, _chunk| {
+                if index == 1 {
+                    Err(SourceError::Keychain(SourceProvider::Epic))
+                } else {
+                    Ok(())
+                }
+            },
+            |highest| wiped.push(highest),
+        );
+        assert!(matches!(result, Err(SourceError::Keychain(SourceProvider::Epic))));
+        assert!(wiped.is_empty());
+
+        // Failing on chunk 0 after chunks 1 and 2 landed wipes through chunk 2.
+        let mut wiped = Vec::new();
+        let result = write_credential_chunks(
+            SourceProvider::Epic,
+            &chunks,
+            |index, _chunk| {
+                if index == 0 {
+                    Err(SourceError::Keychain(SourceProvider::Epic))
+                } else {
+                    Ok(())
+                }
+            },
+            |highest| wiped.push(highest),
+        );
+        assert!(matches!(result, Err(SourceError::Keychain(SourceProvider::Epic))));
+        assert_eq!(wiped, vec![2]);
     }
 }

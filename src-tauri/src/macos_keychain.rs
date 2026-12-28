@@ -30,6 +30,7 @@ use keyring_core::{Entry, Error as KeyringError, Result as KeyringResult};
 
 const PROBE_SERVICE: &str = "io.orivo.desktop.dpk-probe";
 const PROBE_ACCOUNT: &str = "probe";
+const PROBE_VALUE: &[u8] = b"orivo-dpk-probe";
 const INIT_SENTINEL_SERVICE: &str = "io.orivo.desktop.keyring-init";
 const INIT_SENTINEL_ACCOUNT: &str = "init";
 
@@ -77,16 +78,27 @@ fn install_store(store: Arc<CredentialStore>) {
     keyring_core::set_default_store(store);
 }
 
-/// Probe whether Data Protection Keychain is entitled for the running binary.
+/// Probe whether Data Protection Keychain is actually writable for the running
+/// binary.
 ///
-/// A read of a non-existent item never displays UI: macOS returns `NoEntry`
-/// (`-25300`) when entitled and `PlatformFailure` (`-34018`,
-/// `errSecMissingEntitlement`) when the bundle has no provisioning profile.
+/// A read-only probe is not enough on macOS: `SecItemCopyMatching` with
+/// `kSecUseDataProtectionKeychain` returns `errSecItemNotFound` (`-25300`)
+/// even when the bundle has no provisioning profile or keychain access-group
+/// entitlement, and `secd` only rejects with `errSecMissingEntitlement`
+/// (`-34018`) on `SecItemAdd` / `SecItemDelete`. Writing, reading back, and
+/// immediately deleting a probe item exercises the real entitlement check
+/// without ever showing UI (Data Protection items use access groups, never
+/// legacy ACL prompts).
 fn probe_protected_available(store: &CredentialStore) -> bool {
     let Ok(entry) = store.build(PROBE_SERVICE, PROBE_ACCOUNT, None) else {
         return false;
     };
-    matches!(entry.get_secret(), Ok(_) | Err(KeyringError::NoEntry))
+    if entry.set_secret(PROBE_VALUE).is_err() {
+        return false;
+    }
+    let readable = entry.get_secret().ok().as_deref() == Some(PROBE_VALUE);
+    let _ = entry.delete_credential();
+    readable
 }
 
 /// Credential store that prefers `primary` (Data Protection Keychain) and reads
@@ -181,11 +193,26 @@ impl std::fmt::Debug for HybridCred {
 
 impl CredentialApi for HybridCred {
     fn set_secret(&self, secret: &[u8]) -> KeyringResult<()> {
-        // Write only to Data Protection. Deleting an old legacy item here would
-        // call `find_generic_password` in the legacy store and could trigger a
-        // Keychain password prompt on an entry we no longer read once `primary`
-        // holds the credential.
-        self.primary.set_secret(secret)
+        // Write to Data Protection first. Deleting an old legacy item on
+        // success would call `find_generic_password` in the legacy store and
+        // could trigger a Keychain password prompt on an entry we no longer
+        // read once `primary` holds the credential.
+        //
+        // If Data Protection refuses the write anyway (for example a missing
+        // entitlement or a transient `secd` failure), fall back to the legacy
+        // keychain rather than breaking sign-in or token refreshes. Clear any
+        // stale primary item best-effort first so a later read cannot shadow
+        // the freshly written legacy credential.
+        match self.primary.set_secret(secret) {
+            Ok(()) => Ok(()),
+            Err(primary_error) => {
+                eprintln!(
+                    "[macos] data-protection write failed ({primary_error}); falling back to legacy keychain"
+                );
+                let _ = self.primary.delete_credential();
+                self.legacy.set_secret(secret)
+            }
+        }
     }
 
     fn get_secret(&self) -> KeyringResult<Vec<u8>> {
@@ -229,11 +256,11 @@ impl CredentialApi for HybridCred {
     fn get_credential(&self) -> KeyringResult<Option<Arc<Credential>>> {
         match self.primary.get_credential() {
             Ok(_) => Ok(None),
-            Err(KeyringError::NoEntry) => {
-                self.legacy.get_credential()?;
-                Ok(None)
-            }
-            Err(error) => Err(error),
+            Err(primary_error) => match self.legacy.get_credential() {
+                Ok(_) => Ok(None),
+                Err(KeyringError::NoEntry) => Err(primary_error),
+                Err(error) => Err(error),
+            },
         }
     }
 
@@ -263,6 +290,7 @@ mod tests {
         writes: AtomicUsize,
         deletes: AtomicUsize,
         fail_all: bool,
+        fail_writes: bool,
     }
 
     impl MemoryStore {
@@ -273,6 +301,16 @@ mod tests {
         fn failing() -> Arc<Self> {
             Arc::new(Self {
                 fail_all: true,
+                ..Self::default()
+            })
+        }
+
+        /// Mirrors macOS Data Protection Keychain on a binary without a
+        /// provisioning profile: reads return `NoEntry`, while writes fail
+        /// with `errSecMissingEntitlement` (`-34018`).
+        fn failing_writes() -> Arc<Self> {
+            Arc::new(Self {
+                fail_writes: true,
                 ..Self::default()
             })
         }
@@ -315,7 +353,7 @@ mod tests {
     impl CredentialApi for MemoryCred {
         fn set_secret(&self, secret: &[u8]) -> KeyringResult<()> {
             self.store.writes.fetch_add(1, Ordering::SeqCst);
-            if self.store.fail_all {
+            if self.store.fail_all || self.store.fail_writes {
                 return Err(KeyringError::PlatformFailure("missing entitlement".into()));
             }
             self.store
@@ -522,6 +560,23 @@ mod tests {
     }
 
     #[test]
+    fn primary_write_failure_falls_back_to_legacy_and_clears_stale_primary() {
+        let primary = MemoryStore::failing_writes().with_item("svc", "epic", b"stale-primary");
+        let legacy = MemoryStore::new();
+        let hybrid = HybridStore::new(wrap(&primary), wrap(&legacy));
+
+        let entry = hybrid.build("svc", "epic", None).unwrap();
+        entry.set_secret(b"fresh-token").unwrap();
+
+        assert!(primary.raw("svc", "epic").is_none());
+        assert_eq!(
+            legacy.raw("svc", "epic").as_deref(),
+            Some(&b"fresh-token"[..])
+        );
+        assert_eq!(entry.get_secret().unwrap(), b"fresh-token");
+    }
+
+    #[test]
     fn delete_credential_removes_from_both_primary_and_legacy() {
         let primary = MemoryStore::new().with_item("svc", "epic", b"new-token");
         let legacy = MemoryStore::new().with_item("svc", "epic", b"old-token");
@@ -537,14 +592,14 @@ mod tests {
     }
 
     #[test]
-    fn probe_accepts_no_entry_and_rejects_missing_entitlement() {
+    fn probe_requires_writable_store_and_cleans_up_probe_item() {
         let entitled_empty = MemoryStore::new();
-        let entitled_present =
-            MemoryStore::new().with_item(PROBE_SERVICE, PROBE_ACCOUNT, b"ok");
+        let unentitled_read_only = MemoryStore::failing_writes();
         let missing_entitlement = MemoryStore::failing();
 
         assert!(probe_protected_available(wrap(&entitled_empty).as_ref()));
-        assert!(probe_protected_available(wrap(&entitled_present).as_ref()));
+        assert!(entitled_empty.raw(PROBE_SERVICE, PROBE_ACCOUNT).is_none());
+        assert!(!probe_protected_available(wrap(&unentitled_read_only).as_ref()));
         assert!(!probe_protected_available(wrap(&missing_entitlement).as_ref()));
     }
 
@@ -567,5 +622,15 @@ mod tests {
         if let Ok(legacy) = apple_native_keyring_store::keychain::Store::new() {
             keyring_core::set_default_store(legacy);
         }
+    }
+
+    #[test]
+    fn real_protected_store_is_rejected_without_keychain_entitlements() {
+        // The test binary has no provisioning profile or keychain access group
+        // entitlement, just like Developer ID direct-download builds. macOS
+        // returns `errSecItemNotFound` on a read-only probe, so the probe must
+        // verify write access and report Data Protection unavailable here.
+        let protected = apple_native_keyring_store::protected::Store::new().unwrap();
+        assert!(!probe_protected_available(protected.as_ref()));
     }
 }
