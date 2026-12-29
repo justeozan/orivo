@@ -313,6 +313,32 @@ describe("reportFailure", () => {
     expect(sdk.captureException).not.toHaveBeenCalled();
   });
 
+  it("does not report a failed artwork reset download, whatever the title", async () => {
+    const { reportFailure, sdk } = await started();
+
+    for (const title of ["Death Stranding", "Pokémon: Café (Édition)"]) {
+      reportFailure("reset_game_artwork", `The artwork for \u201c${title}\u201d could not be downloaded.`);
+    }
+
+    expect(sdk.captureException).not.toHaveBeenCalled();
+  });
+
+  it("still reports other failures of reset_game_artwork", async () => {
+    const { reportFailure, sdk } = await started();
+
+    reportFailure("reset_game_artwork", "The artwork download was interrupted.");
+
+    expect(sdk.captureException).toHaveBeenCalledTimes(1);
+  });
+
+  it("still reports the artwork download sentence from another command", async () => {
+    const { reportFailure, sdk } = await started();
+
+    reportFailure("launch_game", "The artwork for \u201cX\u201d could not be downloaded.");
+
+    expect(sdk.captureException).toHaveBeenCalledTimes(1);
+  });
+
   it("still reports other failures of fetch_game_artwork", async () => {
     const { reportFailure, sdk } = await started();
 
