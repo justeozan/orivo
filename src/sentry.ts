@@ -67,6 +67,11 @@ const MAX_FAILURE_KINDS = 20;
  * The texts are `NOT_PUBLISHED_MESSAGE` in src-tauri/src/plugin_index.rs and
  * `NOT_ON_DEVICE_SUFFIX` in src-tauri/src/lib.rs, locked there by tests;
  * change both together.
+ *
+ * The Steam texts are the `Display` of `SteamAccountError::{NotConnected,
+ * Keychain, InvalidCredential, SessionExpired}` in src-tauri/src/steam_account.rs,
+ * locked there by a test. Network, rate-limit and unreadable-response errors
+ * are deliberately absent: those are signals.
  */
 const EXPECTED_REFUSALS: ReadonlyMap<
   string,
@@ -76,6 +81,17 @@ const EXPECTED_REFUSALS: ReadonlyMap<
     "install_plugin_from_registry",
     {
       exact: new Set(["This plugin has not been published yet. Install it from a .orivo-plugin file."]),
+    },
+  ],
+  [
+    "sync_steam_account_library",
+    {
+      exact: new Set([
+        "Connect a Steam account before syncing its library.",
+        "Orivo could not access the secure Steam connection in the system keychain. Connect Steam again.",
+        "Steam rejected the account connection. Connect Steam again.",
+        "Your Steam session expired. Reconnect Steam, then try the sync again.",
+      ]),
     },
   ],
   ["launch_game", { suffixes: [" is no longer on this device. Press Install to get it again."] }],

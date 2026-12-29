@@ -1005,6 +1005,28 @@ fn validate_account_name(value: &str) -> Result<String, SteamAccountError> {
 mod tests {
     use super::*;
 
+    /// `EXPECTED_REFUSALS` in src/sentry.ts hides these four from Sentry by
+    /// their text; a reworded message must change both together.
+    #[test]
+    fn expected_refusal_messages_match_the_frontend_filter() {
+        assert_eq!(
+            SteamAccountError::NotConnected.to_string(),
+            "Connect a Steam account before syncing its library."
+        );
+        assert_eq!(
+            SteamAccountError::Keychain.to_string(),
+            "Orivo could not access the secure Steam connection in the system keychain. Connect Steam again."
+        );
+        assert_eq!(
+            SteamAccountError::InvalidCredential.to_string(),
+            "Steam rejected the account connection. Connect Steam again."
+        );
+        assert_eq!(
+            SteamAccountError::SessionExpired.to_string(),
+            "Your Steam session expired. Reconnect Steam, then try the sync again."
+        );
+    }
+
     #[test]
     fn accepts_direct_and_json_wrapped_web_login_results() {
         let direct = r#"{"steamId":"76561198000000000","accessToken":"token-value"}"#;
