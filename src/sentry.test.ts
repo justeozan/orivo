@@ -321,6 +321,28 @@ describe("reportFailure", () => {
     expect(sdk.captureException).toHaveBeenCalledTimes(1);
   });
 
+  it("does not report the streaming refusal to refresh the game's details", async () => {
+    const { reportFailure, sdk } = await started();
+
+    reportFailure(
+      "launch_game",
+      "Orivo can't find this game's details. Open Settings \u203a Plugins \u203a Game streaming and press Refresh games.",
+    );
+
+    expect(sdk.captureException).not.toHaveBeenCalled();
+  });
+
+  it("still reports the refresh sentence from another command", async () => {
+    const { reportFailure, sdk } = await started();
+
+    reportFailure(
+      "set_game_cover",
+      "Orivo can't find this game's details. Open Settings \u203a Plugins \u203a Game streaming and press Refresh games.",
+    );
+
+    expect(sdk.captureException).toHaveBeenCalledTimes(1);
+  });
+
   it("still reports other failures of launch_game", async () => {
     const { reportFailure, sdk } = await started();
 
