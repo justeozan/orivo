@@ -20,4 +20,7 @@ strip = "symbols"
 [patch.crates-io]
 wry = { path = "src-tauri/patches/wry-0.55.1" }
 tauri-runtime-wry = { path = "src-tauri/patches/tauri-runtime-wry-2.11.4" }
+# tao 0.35.3 is patched twice: the iOS launch crash (527ffe2) and, on Windows, the
+# "cannot move state from Destroyed" panic when messages arrive after WM_ENDSESSION
+# (runner.rs ignores events once the loop is destroyed). Drop the second when upstream fixes it.
 tao = { path = "src-tauri/patches/tao-0.35.3" }
