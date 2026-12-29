@@ -570,18 +570,7 @@ pub fn cover(app: &AppHandle, on: bool) {
 
 /// Bring Orivo back where it was, in front.
 fn come_back(app: &AppHandle) {
-    cover(app, false);
-    #[cfg(target_os = "macos")]
-    let _ = app.show();
-    #[cfg(desktop)]
-    {
-        use tauri::Manager;
-        if let Some(window) = app.get_webview_window(crate::MAIN_WINDOW_LABEL) {
-            let _ = window.unminimize();
-            let _ = window.show();
-            let _ = window.set_focus();
-        }
-    }
+    crate::game_session::come_back(app);
 }
 
 /// `quit <host>`, bounded: it ends with Moonlight's own answer or is ended.

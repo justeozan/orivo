@@ -46,6 +46,9 @@ pub struct EpicInstallation {
     pub manifest_path: PathBuf,
     pub install_location: PathBuf,
     pub staging_location: Option<PathBuf>,
+    /// Launch executable relative to `install_location`, when the manifest
+    /// publishes one. Used to match the running game process without guessing.
+    pub launch_executable: Option<String>,
     /// Size of the finished install, in bytes, as the launcher computed it.
     pub install_size: u64,
     /// Set while a download or repair is still running.
@@ -348,6 +351,8 @@ struct Manifest {
     install_location: String,
     #[serde(default, rename = "StagingLocation")]
     staging_location: String,
+    #[serde(default, rename = "LaunchExecutable")]
+    launch_executable: String,
     #[serde(default, rename = "InstallSize")]
     install_size: u64,
     #[serde(default, rename = "bIsIncompleteInstall")]
@@ -385,12 +390,15 @@ fn parse_manifest(contents: &str) -> Option<EpicInstallation> {
     }
     let staging_location = (!manifest.staging_location.trim().is_empty())
         .then(|| PathBuf::from(manifest.staging_location));
+    let launch_executable = (!manifest.launch_executable.trim().is_empty())
+        .then(|| manifest.launch_executable.trim().to_owned());
 
     Some(EpicInstallation {
         app_name: manifest.app_name,
         manifest_path: PathBuf::new(),
         install_location,
         staging_location,
+        launch_executable,
         install_size: manifest.install_size,
         incomplete: manifest.incomplete,
     })
@@ -593,6 +601,7 @@ mod tests {
             manifest_path: PathBuf::new(),
             install_location: PathBuf::from("/definitely/not/an/epic/install"),
             staging_location: None,
+            launch_executable: None,
             install_size: 4096,
             incomplete: false,
         };

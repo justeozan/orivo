@@ -23,6 +23,7 @@ mod game_artwork;
 mod game_detail;
 mod game_folder;
 mod game_media;
+mod game_session;
 mod gamestream;
 mod launcher;
 mod ios_app;
@@ -1257,6 +1258,7 @@ pub fn run() {
             console_commands::connect_console_rom_folder,
             console_commands::import_console_roms,
             launch_game,
+            active_game_session,
             step_aside_for_game,
             stream_session::stream_session_control,
             install_steam_game,
@@ -7540,18 +7542,21 @@ fn record_session(app: &AppHandle, game_id: &str, started: Instant) {
     record_play(app, game_id, Some(seconds));
 }
 
-/// Wait for a game process Orivo started and record how long it ran. This also
-/// reaps it, so a direct launch no longer leaves a zombie behind.
+/// Wait for a game process Orivo started (plus any descendants or install-dir
+/// game processes it hands off to), record play time, notify the WebView, and
+/// bring Orivo back when it closes.
 fn watch_game_session(
     app: AppHandle,
     game_id: String,
-    mut child: launcher::GameProcess,
+    child: launcher::GameProcess,
+    spec: game_session::GameTrackSpec,
 ) {
-    let started = Instant::now();
-    thread::spawn(move || {
-        let _ = child.wait();
-        record_session(&app, &game_id, started);
-    });
+    game_session::watch_owned(app, game_id, child, spec, record_session);
+}
+
+#[tauri::command]
+fn active_game_session() -> Option<game_session::ActiveGameSessionView> {
+    game_session::active_session()
 }
 
 fn monitor_wine_startup(
@@ -7559,87 +7564,137 @@ fn monitor_wine_startup(
     game_id: String,
     graphics_label: &'static str,
     mut child: std::process::Child,
+    spec: game_session::GameTrackSpec,
     epic_cloud_sync: Option<epic_cloud_save::PreparedCloudSync>,
 ) {
     let started = Instant::now();
+    let owned_pid = child.id();
+    let initial = game_session::snapshot_processes();
+    let (run_id, cancelled) = game_session::register_managed_session(&game_id);
     thread::spawn(move || {
+        let mut matcher = game_session::SessionMatcher::new(
+            spec,
+            &initial,
+            Some(owned_pid),
+            Duration::from_millis(2_500),
+        );
         let deadline = started + WINE_EARLY_EXIT_WINDOW;
+        let mut child_exited_early = false;
         loop {
+            if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+                let _ = child.wait();
+                return;
+            }
             match child.try_wait() {
                 Ok(Some(_)) => {
-                    let _ = app.emit_to(
-            MAIN_WINDOW_LABEL,
-                        WINE_LAUNCH_STATUS_EVENT,
-                        WineLaunchStatusEvent {
-                            game_id,
-                            phase: "failed",
-                            message: "The game closed before it finished starting. Try again in compatibility mode."
-                                .into(),
-                        },
-                    );
-                    return;
-                }
-                Err(_) => {
-                    let _ = app.emit_to(
-            MAIN_WINDOW_LABEL,
-                        WINE_LAUNCH_STATUS_EVENT,
-                        WineLaunchStatusEvent {
-                            game_id,
-                            phase: "failed",
-                            message: "Orivo couldn't tell whether the game started. Try again in compatibility mode."
-                                .into(),
-                        },
-                    );
-                    return;
-                }
-                Ok(None) if Instant::now() >= deadline => {
+                    // Some Windows games start through a short-lived bootstrapper
+                    // that spawns the real game inside the install folder and
+                    // exits immediately. Check for a surviving game process
+                    // before treating an early exit as a launch failure.
+                    let snapshot = game_session::snapshot_processes();
+                    if matcher.poll(Instant::now(), false, false, &snapshot)
+                        == game_session::MatchStep::Running
+                    {
+                        thread::sleep(Duration::from_millis(400));
+                        let confirm = game_session::snapshot_processes();
+                        if matcher.poll(Instant::now(), false, false, &confirm)
+                            == game_session::MatchStep::Running
+                        {
+                            child_exited_early = true;
+                            break;
+                        }
+                    }
                     let _ = app.emit_to(
                         MAIN_WINDOW_LABEL,
                         WINE_LAUNCH_STATUS_EVENT,
                         WineLaunchStatusEvent {
                             game_id: game_id.clone(),
-                            phase: "started",
-                            // Plain words: which translation layer and which
-                            // renderer run the game is not the player's
-                            // business (`graphics_label` is kept for logs).
-                            message: "Running".into(),
+                            phase: "failed",
+                            message: "The game closed before it finished starting. Try again in compatibility mode."
+                                .into(),
                         },
                     );
-                    eprintln!("[wine] {game_id} running with {graphics_label}");
-                    // Reap the direct Wine process once it exits, but do not
-                    // turn a normal end-of-session into a launch failure; say
-                    // that it ended, so the "running" line goes away.
-                    let _ = child.wait();
-                    record_session(&app, &game_id, started);
+                    game_session::complete_managed_session(&app, run_id, &game_id, None, true);
+                    return;
+                }
+                Err(_) => {
                     let _ = app.emit_to(
                         MAIN_WINDOW_LABEL,
                         WINE_LAUNCH_STATUS_EVENT,
                         WineLaunchStatusEvent {
-                            game_id,
-                            phase: "ended",
-                            message: String::new(),
+                            game_id: game_id.clone(),
+                            phase: "failed",
+                            message: "Orivo couldn't tell whether the game started. Try again in compatibility mode."
+                                .into(),
                         },
                     );
-                    if let Some(prepared) = epic_cloud_sync {
-                        tauri::async_runtime::spawn(async move {
-                            let app_name = prepared.app_name.clone();
-                            match epic_cloud_save::upload_for_exit(&prepared).await {
-                                Ok(epic_cloud_save::UploadOutcome::Uploaded { files, chunks }) => {
-                                    eprintln!(
-                                        "Uploaded {files} Epic cloud save file(s) ({chunks} chunk(s)) for {app_name}"
-                                    );
-                                }
-                                Ok(_) => {}
-                                Err(error) => {
-                                    eprintln!("Epic cloud save upload for {app_name} skipped: {error}");
-                                }
-                            }
-                        });
-                    }
+                    game_session::complete_managed_session(&app, run_id, &game_id, None, true);
                     return;
                 }
+                Ok(None) if Instant::now() >= deadline => break,
                 Ok(None) => thread::sleep(Duration::from_millis(75)),
             }
+        }
+
+        game_session::announce_managed_running(&app, run_id, &game_id);
+        let _ = app.emit_to(
+            MAIN_WINDOW_LABEL,
+            WINE_LAUNCH_STATUS_EVENT,
+            WineLaunchStatusEvent {
+                game_id: game_id.clone(),
+                phase: "started",
+                // Plain words: which translation layer and which
+                // renderer run the game is not the player's
+                // business (`graphics_label` is kept for logs).
+                message: "Running".into(),
+            },
+        );
+        eprintln!("[wine] {game_id} running with {graphics_label}");
+
+        // Follow the Wine process and any child/game executable it spawned
+        // until all of them have exited.
+        if !child_exited_early {
+            while matches!(child.try_wait(), Ok(None)) {
+                if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+                    let _ = child.wait();
+                    return;
+                }
+                let snapshot = game_session::snapshot_processes();
+                matcher.poll(Instant::now(), true, false, &snapshot);
+                thread::sleep(Duration::from_millis(500));
+            }
+        }
+        game_session::wait_for_remaining_processes(&mut matcher, &cancelled);
+        if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        record_session(&app, &game_id, started);
+        let seconds = Some(started.elapsed().as_secs());
+        let _ = app.emit_to(
+            MAIN_WINDOW_LABEL,
+            WINE_LAUNCH_STATUS_EVENT,
+            WineLaunchStatusEvent {
+                game_id: game_id.clone(),
+                phase: "ended",
+                message: String::new(),
+            },
+        );
+        game_session::complete_managed_session(&app, run_id, &game_id, seconds, true);
+        if let Some(prepared) = epic_cloud_sync {
+            tauri::async_runtime::spawn(async move {
+                let app_name = prepared.app_name.clone();
+                match epic_cloud_save::upload_for_exit(&prepared).await {
+                    Ok(epic_cloud_save::UploadOutcome::Uploaded { files, chunks }) => {
+                        eprintln!(
+                            "Uploaded {files} Epic cloud save file(s) ({chunks} chunk(s)) for {app_name}"
+                        );
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        eprintln!("Epic cloud save upload for {app_name} skipped: {error}");
+                    }
+                }
+            });
         }
     });
 }
@@ -7943,6 +7998,7 @@ async fn launch_game_inner(
             app.clone(),
             game.id.clone(),
             launcher::GameProcess::Child(child),
+            game_session::GameTrackSpec::default(),
         );
         return Ok(LaunchResult {
             status: format!("Launching {resolved_title}"),
@@ -8198,11 +8254,16 @@ async fn launch_game_inner(
                 *catalog = next;
                 drop(catalog);
                 let child = prepared.spawn()?;
+                let track_spec = game_session::GameTrackSpec::for_wine(
+                    prepared.executable(),
+                    Some(prepared.working_directory()),
+                );
                 monitor_wine_startup(
                     app_for_monitor,
                     game_id_for_monitor,
                     wine_graphics_backend_label(selected_backend),
                     child,
+                    track_spec,
                     None,
                 );
                 Ok((selected_backend, macos_retina_mode_enabled))
@@ -8309,6 +8370,12 @@ async fn launch_game_inner(
         }
         let game_id_for_monitor = game.id.clone();
         let app_for_monitor = app.clone();
+        let epic_track_spec = epic_macos::record(&app_name)
+            .map(|record| {
+                let exe = record.install_dir.join(&record.launch_exe);
+                game_session::GameTrackSpec::for_wine(&exe, Some(&record.install_dir))
+            })
+            .unwrap_or_default();
         let launched_title = tauri::async_runtime::spawn_blocking(move || {
             let (title, child) = epic_macos::launch(&app_name, auth.as_ref(), false)?;
             monitor_wine_startup(
@@ -8316,6 +8383,7 @@ async fn launch_game_inner(
                 game_id_for_monitor,
                 "D3DMetal",
                 child,
+                epic_track_spec,
                 prepared_cloud_sync,
             );
             Ok::<_, String>(title)
@@ -8334,9 +8402,12 @@ async fn launch_game_inner(
     if cfg!(target_os = "macos")
         && platform::CURRENT.steam_windows_macos
         && let LaunchTarget::Steam { app_id } = game.launch_target
-        && steam_macos::record(app_id).is_some()
+        && let Some((game_dir, install_dir_name)) = steam_macos::game_dir(app_id)
     {
+        let app_for_watch = app.clone();
+        let game_id_for_watch = game.id.clone();
         let launched_title = tauri::async_runtime::spawn_blocking(move || {
+            let prelaunch = game_session::snapshot_processes();
             let (title, mut child) = steam_macos::launch(app_id)?;
             // Reap the launcher process in the background. `Steam.exe -applaunch`
             // legitimately exits with status 0 right away when handing off to an
@@ -8345,6 +8416,18 @@ async fn launch_game_inner(
             thread::spawn(move || {
                 let _ = child.wait();
             });
+            let spec = game_session::GameTrackSpec::for_steam_macos_whisky(
+                app_id,
+                &game_dir,
+                &install_dir_name,
+            );
+            game_session::watch_external(
+                app_for_watch,
+                game_id_for_watch,
+                spec,
+                prelaunch,
+                record_session,
+            );
             Ok::<_, String>(title)
         })
         .await
@@ -8366,12 +8449,16 @@ async fn launch_game_inner(
                 started.executable_path = Some(plan.program);
                 started.arguments = plan.arguments;
                 started.working_directory = plan.working_directory;
+                let track_spec = game_session::GameTrackSpec::for_direct(
+                    started.executable_path.as_deref(),
+                    started.working_directory.as_deref(),
+                );
                 let child = tauri::async_runtime::spawn_blocking(move || launcher::launch_owned(&started))
                     .await
                     .map_err(|error| format!("Launch request did not finish: {error}"))?
                     .map_err(|error| error.to_string())?;
                 if let Some(child) = child {
-                    watch_game_session(app.clone(), game.id.clone(), child);
+                    watch_game_session(app.clone(), game.id.clone(), child, track_spec);
                 }
                 return Ok(LaunchResult {
                     status: format!("Launching {title} with {label}"),
@@ -8409,15 +8496,41 @@ async fn launch_game_inner(
     } else {
         handoff
     };
-    let child = tauri::async_runtime::spawn_blocking(move || match nxnative_env {
-        Some(env) => launcher::launch_direct_with_env(&game, &env),
-        None => launcher::launch_owned(&game),
+    let direct_track_spec = game_session::GameTrackSpec::for_direct(
+        game.executable_path.as_deref(),
+        game.installation_path.as_deref(),
+    );
+    let external_track_spec = match (&game.launch_target, game.executable_path.as_deref()) {
+        (LaunchTarget::Direct, Some(path)) if launcher::is_shortcut_file(path) => {
+            Some(game_session::GameTrackSpec::for_shortcut(path))
+        }
+        (LaunchTarget::Steam { app_id }, _) => Some(game_session::GameTrackSpec::for_steam(
+            *app_id,
+            game.installation_path.as_deref(),
+        )),
+        (LaunchTarget::Provider { provider, app_ref }, _) => {
+            Some(game_session::GameTrackSpec::for_provider(provider, app_ref))
+        }
+        _ => None,
+    };
+    let should_snapshot = external_track_spec
+        .as_ref()
+        .is_some_and(game_session::GameTrackSpec::has_tracking_signal);
+    let (child, prelaunch_snapshot) = tauri::async_runtime::spawn_blocking(move || {
+        let prelaunch = if should_snapshot {
+            game_session::snapshot_processes()
+        } else {
+            Vec::new()
+        };
+        let child = match nxnative_env {
+            Some(env) => launcher::launch_direct_with_env(&game, &env),
+            None => launcher::launch_owned(&game),
+        }?;
+        Ok::<_, launcher::LaunchError>((child, prelaunch))
     })
-        .await
-        .map_err(|error| format!("Launch request did not finish: {error}"))?
-        .map_err(|error| error.to_string())?;
-    // Only a direct launch leaves a process of Orivo's own to time; a store
-    // client's hand-off ends when the client has accepted the request.
+    .await
+    .map_err(|error| format!("Launch request did not finish: {error}"))?
+    .map_err(|error| error.to_string())?;
     if let Some(child) = child {
         match child {
             // Only a plain child process has a window to watch for; nxnative
@@ -8427,11 +8540,22 @@ async fn launch_game_inner(
                     app.clone(),
                     game_id_for_session,
                     child,
+                    direct_track_spec,
                     record_session,
                 );
             }
-            child => watch_game_session(app.clone(), game_id_for_session, child),
+            child => watch_game_session(app.clone(), game_id_for_session, child, direct_track_spec),
         }
+    } else if let Some(spec) = external_track_spec
+        && spec.has_tracking_signal()
+    {
+        game_session::watch_external(
+            app.clone(),
+            game_id_for_session,
+            spec,
+            prelaunch_snapshot,
+            record_session,
+        );
     }
     Ok(LaunchResult {
         status: format!("Launching {title}"),

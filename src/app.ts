@@ -650,8 +650,17 @@ function playKindFor(game: LibraryGame): "play" | "stream" | "emulate" {
   return "play";
 }
 const GAME_ARTWORK_PROGRESS_EVENT = "game-artwork-progress";
+const GAME_SESSION_EVENT = "game-session";
 const WINLATOR_SHORTCUTS_WAITING_EVENT = "winlator-shortcuts-waiting";
 const WINE_LAUNCH_STATUS_EVENT = "wine-launch-status";
+
+type GameSessionState = "starting" | "running" | "ended";
+
+interface GameSessionEvent {
+  gameId: string;
+  state: GameSessionState;
+  seconds?: number;
+}
 /** The launch option a phone offers to download an Epic game rather than stream it (`moonlight_android.rs`). */
 const INSTALL_ON_PHONE_OPTION = "install-on-phone";
 /** The launch option of a game's own iPhone version, once it has opened (`ios_app.rs`). */
@@ -3358,6 +3367,47 @@ export function mountApp(root: HTMLElement, options: MountAppOptions = {}): () =
         if (game) showToast(t("app.launch.failed", { title: game.title }));
       }
     });
+  }
+  // Any tracked game process (direct, Wine, emulator, Steam, Epic, or launcher):
+  // show when it is running, drop a still-open launch splash if it exits early,
+  // and refresh play time once it finishes (`game_session.rs`).
+  const applyGameSession = (payload: GameSessionEvent): void => {
+    if (!payload || typeof payload.gameId !== "string") return;
+    if (payload.state === "running") {
+      const title =
+        state.games.find((candidate) => candidate.id === payload.gameId)?.title ??
+        t("app.launch.theGame");
+      state.launchFeedback = {
+        gameId: payload.gameId,
+        phase: "started",
+        message: t("app.launch.running", { title }),
+      };
+      renderLaunchFeedback();
+      return;
+    }
+    if (payload.state === "ended") {
+      launchSplash.failed(payload.gameId);
+      if (
+        state.launchFeedback?.gameId === payload.gameId &&
+        state.launchFeedback.phase !== "failed"
+      ) {
+        state.launchFeedback = null;
+        renderLaunchFeedback();
+      }
+      if (typeof payload.seconds === "number") {
+        void refreshLibrary();
+      }
+    }
+  };
+  if (isTauriRuntime()) {
+    void listen<GameSessionEvent>(GAME_SESSION_EVENT, ({ payload }) => {
+      applyGameSession(payload);
+    });
+    void invoke<GameSessionEvent | null>("active_game_session")
+      .then((active) => {
+        if (root.isConnected && active) applyGameSession(active);
+      })
+      .catch(() => undefined);
   }
   let gamestreamSetupOpen = false;
 

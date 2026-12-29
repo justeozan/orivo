@@ -143,6 +143,25 @@ pub enum GameProcess {
 }
 
 impl GameProcess {
+    /// OS process id, when the handle exposes one.
+    pub fn id(&self) -> Option<u32> {
+        match self {
+            Self::Child(child) => Some(child.id()),
+            #[cfg(windows)]
+            Self::Elevated(process) => process.id(),
+        }
+    }
+
+    /// Non-blocking exit check: `Ok(true)` once the process has exited,
+    /// `Ok(false)` while it is still running.
+    pub fn try_wait(&mut self) -> io::Result<bool> {
+        match self {
+            Self::Child(child) => Ok(child.try_wait()?.is_some()),
+            #[cfg(windows)]
+            Self::Elevated(process) => process.try_wait(),
+        }
+    }
+
     /// Block until the game has exited.
     pub fn wait(&mut self) -> io::Result<()> {
         match self {
@@ -512,8 +531,8 @@ mod elevated {
         path::Path,
     };
     use windows_sys::Win32::{
-        Foundation::ERROR_CANCELLED,
-        System::Threading::{INFINITE, WaitForSingleObject},
+        Foundation::{ERROR_CANCELLED, WAIT_TIMEOUT},
+        System::Threading::{GetProcessId, INFINITE, WaitForSingleObject},
         UI::Shell::{
             SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW,
         },
@@ -527,6 +546,24 @@ mod elevated {
     pub struct ElevatedProcess(OwnedHandle);
 
     impl ElevatedProcess {
+        pub fn id(&self) -> Option<u32> {
+            // SAFETY: the handle is owned and open for as long as `self` lives.
+            let pid = unsafe { GetProcessId(self.0.as_raw_handle()) };
+            (pid != 0).then_some(pid)
+        }
+
+        pub fn try_wait(&mut self) -> io::Result<bool> {
+            // SAFETY: the handle is owned and open for as long as `self` lives.
+            let result = unsafe { WaitForSingleObject(self.0.as_raw_handle(), 0) };
+            if result == WAIT_OBJECT_0 {
+                Ok(true)
+            } else if result == WAIT_TIMEOUT {
+                Ok(false)
+            } else {
+                Err(io::Error::last_os_error())
+            }
+        }
+
         pub fn wait(&mut self) -> io::Result<()> {
             // SAFETY: the handle is owned and open for as long as `self` lives.
             let result = unsafe { WaitForSingleObject(self.0.as_raw_handle(), INFINITE) };
