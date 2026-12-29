@@ -65,7 +65,8 @@ const MAX_FAILURE_KINDS = 20;
  * pattern.
  *
  * The texts are `NOT_PUBLISHED_MESSAGE` in src-tauri/src/plugin_index.rs and
- * `NOT_ON_DEVICE_SUFFIX` in src-tauri/src/lib.rs, locked there by tests;
+ * `NOT_ON_DEVICE_SUFFIX` and `WINDOWS_RUNNER_MISSING_MESSAGE` in
+ * src-tauri/src/lib.rs, locked there by tests;
  * change both together.
  */
 const EXPECTED_REFUSALS: ReadonlyMap<
@@ -78,7 +79,17 @@ const EXPECTED_REFUSALS: ReadonlyMap<
       exact: new Set(["This plugin has not been published yet. Install it from a .orivo-plugin file."]),
     },
   ],
-  ["launch_game", { suffixes: [" is no longer on this device. Press Install to get it again."] }],
+  [
+    "launch_game",
+    {
+      // The second text is the wording of builds already out there.
+      exact: new Set([
+        "This is a Windows game. Install Whisky or Wine-Staging so Orivo can run it automatically.",
+        "This is a Windows game. Install Wine-Staging so Orivo can run it automatically.",
+      ]),
+      suffixes: [" is no longer on this device. Press Install to get it again."],
+    },
+  ],
 ]);
 
 /**

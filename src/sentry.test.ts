@@ -313,6 +313,24 @@ describe("reportFailure", () => {
     expect(sdk.captureException).not.toHaveBeenCalled();
   });
 
+  it("does not report the missing Windows runner refusal, current or older wording", async () => {
+    const { reportFailure, sdk } = await started();
+
+    reportFailure("launch_game", "This is a Windows game. Install Whisky or Wine-Staging so Orivo can run it automatically.");
+    reportFailure("launch_game", "This is a Windows game. Install Wine-Staging so Orivo can run it automatically.");
+
+    expect(sdk.captureException).not.toHaveBeenCalled();
+  });
+
+  it("still reports the Windows runner sentence from another command or with more text", async () => {
+    const { reportFailure, sdk } = await started();
+
+    reportFailure("install_game", "This is a Windows game. Install Whisky or Wine-Staging so Orivo can run it automatically.");
+    reportFailure("launch_game", "This is a Windows game. Wine crashed.");
+
+    expect(sdk.captureException).toHaveBeenCalledTimes(2);
+  });
+
   it("still reports other failures of fetch_game_artwork", async () => {
     const { reportFailure, sdk } = await started();
 
