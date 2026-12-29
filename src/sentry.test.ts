@@ -294,6 +294,25 @@ describe("reportFailure", () => {
     expect(sdk.captureException).toHaveBeenCalledTimes(1);
   });
 
+  it("does not report a game that left the library, for the emulator commands", async () => {
+    const { reportFailure, sdk } = await started();
+
+    for (const source of ["game_emulator", "set_game_emulator", "choose_game_rom"]) {
+      reportFailure(source, "This game is no longer in the library.");
+    }
+
+    expect(sdk.captureException).not.toHaveBeenCalled();
+  });
+
+  it("still reports other emulator failures and that sentence from other commands", async () => {
+    const { reportFailure, sdk } = await started();
+
+    reportFailure("game_emulator", "The game catalog is temporarily unavailable");
+    reportFailure("launch_game", "This game is no longer in the library.");
+
+    expect(sdk.captureException).toHaveBeenCalledTimes(2);
+  });
+
   it("does not report a missing cover, whatever the title", async () => {
     const { reportFailure, sdk } = await started();
 
