@@ -313,6 +313,16 @@ describe("reportFailure", () => {
     expect(sdk.captureException).not.toHaveBeenCalled();
   });
 
+  it("does not report the Steam sign-in still pending, but reports its other failures", async () => {
+    const { reportFailure, sdk } = await started();
+
+    reportFailure("complete_steam_web_login", "Finish sign-in on the Steam Store page, then try again.");
+    expect(sdk.captureException).not.toHaveBeenCalled();
+
+    reportFailure("complete_steam_web_login", "The Steam sign-in window is no longer open.");
+    expect(sdk.captureException).toHaveBeenCalledTimes(1);
+  });
+
   it("still reports other failures of fetch_game_artwork", async () => {
     const { reportFailure, sdk } = await started();
 

@@ -65,7 +65,8 @@ const MAX_FAILURE_KINDS = 20;
  * pattern.
  *
  * The texts are `NOT_PUBLISHED_MESSAGE` in src-tauri/src/plugin_index.rs and
- * `NOT_ON_DEVICE_SUFFIX` in src-tauri/src/lib.rs, locked there by tests;
+ * `NOT_ON_DEVICE_SUFFIX` and `STEAM_LOGIN_PENDING_MESSAGE` in
+ * src-tauri/src/lib.rs, locked there by tests;
  * change both together.
  */
 const EXPECTED_REFUSALS: ReadonlyMap<
@@ -77,6 +78,10 @@ const EXPECTED_REFUSALS: ReadonlyMap<
     {
       exact: new Set(["This plugin has not been published yet. Install it from a .orivo-plugin file."]),
     },
+  ],
+  [
+    "complete_steam_web_login",
+    { exact: new Set(["Finish sign-in on the Steam Store page, then try again."]) },
   ],
   ["launch_game", { suffixes: [" is no longer on this device. Press Install to get it again."] }],
 ]);
