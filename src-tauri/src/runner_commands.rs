@@ -1884,6 +1884,12 @@ fn pick_application() -> Result<PathBuf, String> {
 /// The same picker, worded for someone setting up game streaming rather than an
 /// emulator. The refusal text is matched by the setup (`PICKER_CANCELLED` in
 /// `gamestream-setup.ts`) so closing the dialog is silent.
+/// Shown to the player as is. `src/sentry.ts` matches this exact text for
+/// `create_gamestream_profile` to keep the refusal out of crash reports, so
+/// change both together.
+#[cfg_attr(desktop, allow(dead_code))]
+const STREAM_CLIENT_UNSUPPORTED_MESSAGE: &str = "Game streaming cannot be set up on this device yet.";
+
 #[cfg(desktop)]
 fn pick_stream_client() -> Result<PathBuf, String> {
     rfd::FileDialog::new()
@@ -1894,7 +1900,7 @@ fn pick_stream_client() -> Result<PathBuf, String> {
 
 #[cfg(mobile)]
 fn pick_stream_client() -> Result<PathBuf, String> {
-    Err("Game streaming cannot be set up on this device yet.".into())
+    Err(STREAM_CLIENT_UNSUPPORTED_MESSAGE.into())
 }
 
 #[cfg(desktop)]
@@ -1927,6 +1933,15 @@ fn stream_folder_with_games(catalog: &Catalog, profile: &RunnerProfile) -> Optio
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stream_client_refusal_matches_the_frontend_filter() {
+        // src/sentry.ts compares against this text to skip the report.
+        assert_eq!(
+            STREAM_CLIENT_UNSUPPORTED_MESSAGE,
+            "Game streaming cannot be set up on this device yet."
+        );
+    }
     use crate::catalog::{LaunchTarget, RunnerLaunchMode};
     use crate::plugin_manifest::{
         ArtifactDescriptor, ArtifactKind, PLUGIN_SDK_V1, PluginCapability, PluginExtension,

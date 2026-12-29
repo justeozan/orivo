@@ -753,6 +753,18 @@ describe("the setup view", () => {
     expect(host.openedLinks).toEqual(["moonlight"]);
   });
 
+  it("offers no pick by hand where the host cannot open a picker", async () => {
+    const host = createFakeHost();
+    host.clients = [];
+    const { setup } = mountFor(host, { canPickClient: () => false });
+    await setup.open();
+
+    expect(screen()).toBe("missing");
+    expect(button("install-moonlight")).not.toBeNull();
+    expect(button("check-again")).not.toBeNull();
+    expect(root.querySelector("[data-gs-action='choose-client']")).toBeNull();
+  });
+
   it("asks which PC with the address field when Orivo knows none", async () => {
     const host = createFakeHost();
     const { setup } = mountFor(host);

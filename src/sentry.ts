@@ -78,6 +78,10 @@ const EXPECTED_REFUSALS: ReadonlyMap<
       exact: new Set(["This plugin has not been published yet. Install it from a .orivo-plugin file."]),
     },
   ],
+  [
+    "create_gamestream_profile",
+    { exact: new Set(["Game streaming cannot be set up on this device yet."]) },
+  ],
   ["launch_game", { suffixes: [" is no longer on this device. Press Install to get it again."] }],
 ]);
 

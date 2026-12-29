@@ -46,6 +46,9 @@ pub struct PlatformFeatures {
     /// direct macOS builds via Whisky / D3DMetal. Off on Mac App Store, iOS,
     /// Android, Windows, and Linux.
     pub steam_windows_macos: bool,
+    /// The streaming app can be picked by hand in a file dialog. Desktop only:
+    /// a phone has no such dialog (`pick_stream_client` refuses there).
+    pub stream_client_picker: bool,
 }
 
 pub const CURRENT: PlatformFeatures = for_target(
@@ -80,6 +83,7 @@ pub const fn for_target(
         shows_data_folder: !mobile,
         epic_self_download: (!ios && mobile) || (macos && !app_store),
         steam_windows_macos: macos && !app_store,
+        stream_client_picker: !mobile,
     }
 }
 
@@ -106,6 +110,7 @@ mod tests {
                 shows_data_folder: false,
                 epic_self_download: false,
                 steam_windows_macos: false,
+                stream_client_picker: false,
             }
         );
     }
@@ -124,6 +129,7 @@ mod tests {
                 shows_data_folder: false,
                 epic_self_download: true,
                 steam_windows_macos: false,
+                stream_client_picker: false,
             }
         );
     }
@@ -142,6 +148,7 @@ mod tests {
                 shows_data_folder: true,
                 epic_self_download: true,
                 steam_windows_macos: true,
+                stream_client_picker: true,
             }
         );
     }
@@ -160,6 +167,7 @@ mod tests {
                 shows_data_folder: true,
                 epic_self_download: false,
                 steam_windows_macos: false,
+                stream_client_picker: true,
             }
         );
     }
@@ -178,6 +186,7 @@ mod tests {
                 shows_data_folder: true,
                 epic_self_download: false,
                 steam_windows_macos: false,
+                stream_client_picker: true,
             }
         );
     }
@@ -197,6 +206,7 @@ mod tests {
                 "showsDataFolder": false,
                 "epicSelfDownload": false,
                 "steamWindowsMacos": false,
+                "streamClientPicker": false,
             })
         );
     }

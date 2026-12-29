@@ -264,6 +264,16 @@ describe("reportFailure", () => {
     expect(messages).toEqual(["a: an Error", 'b: {"code":12,"reason":"no"}']);
   });
 
+  it("does not report a phone's refusal to pick a streaming app, but other failures of that command", async () => {
+    const { reportFailure, sdk } = await started();
+
+    reportFailure("create_gamestream_profile", "Game streaming cannot be set up on this device yet.");
+    expect(sdk.captureException).not.toHaveBeenCalled();
+
+    reportFailure("create_gamestream_profile", "The profile could not be saved");
+    expect(sdk.captureException).toHaveBeenCalledTimes(1);
+  });
+
   it("does not report the registry's not-published refusal", async () => {
     const { reportFailure, sdk } = await started();
 

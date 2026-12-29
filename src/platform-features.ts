@@ -45,6 +45,8 @@ export interface PlatformFeatures {
    * and Linux.
    */
   steamWindowsMacos: boolean;
+  /** The streaming app can be picked by hand in a file dialog. Off on a phone. */
+  streamClientPicker: boolean;
 }
 
 export const DESKTOP_FEATURES: PlatformFeatures = {
@@ -57,6 +59,7 @@ export const DESKTOP_FEATURES: PlatformFeatures = {
   showsDataFolder: true,
   epicSelfDownload: false,
   steamWindowsMacos: false,
+  streamClientPicker: true,
 };
 
 function isTauriRuntime(): boolean {
@@ -79,6 +82,7 @@ export function readPlatformFeatures(value: unknown): PlatformFeatures {
     showsDataFolder: flag("showsDataFolder"),
     epicSelfDownload: flag("epicSelfDownload"),
     steamWindowsMacos: flag("steamWindowsMacos"),
+    streamClientPicker: flag("streamClientPicker"),
   };
 }
 

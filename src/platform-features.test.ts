@@ -25,6 +25,7 @@ describe("platform features", () => {
         showsDataFolder: false,
         epicSelfDownload: false,
         steamWindowsMacos: false,
+        streamClientPicker: false,
       }),
     ).toEqual({
       downloadablePlugins: false,
@@ -36,6 +37,7 @@ describe("platform features", () => {
       showsDataFolder: false,
       epicSelfDownload: false,
       steamWindowsMacos: false,
+      streamClientPicker: false,
     });
   });
 

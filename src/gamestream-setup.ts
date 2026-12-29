@@ -915,6 +915,8 @@ export interface GameStreamViewOptions {
    * removal, the version line — which only the plugin list knows about.
    */
   pluginMenu?: () => MoreMenuEntry[];
+  /** Whether a streaming app can be picked by hand here; true when absent. */
+  canPickClient?: () => boolean;
 }
 
 /**
@@ -930,6 +932,7 @@ export function mountGameStreamSetup(
   options: GameStreamViewOptions = {},
 ): { render: () => void } {
   let menuOpen = false;
+  const canPickClient = (): boolean => options.canPickClient?.() ?? true;
 
   function question(text: string): HTMLElement {
     return element("h3", "gs-flow__q", text);
@@ -952,14 +955,18 @@ export function mountGameStreamSetup(
     const again = action(t("runners.setup.checkAgain"), "check-again");
     again.disabled = view.client.busy;
     again.addEventListener("click", () => void setup.checkAgain());
-    const choose = action(t("runners.setup.chooseApp"), "choose-client");
-    choose.disabled = view.client.busy;
-    choose.addEventListener("click", () => void setup.chooseClientByHand());
+    const secondary = [again];
+    if (canPickClient()) {
+      const choose = action(t("runners.setup.chooseApp"), "choose-client");
+      choose.disabled = view.client.busy;
+      choose.addEventListener("click", () => void setup.chooseClientByHand());
+      secondary.push(choose);
+    }
     const nodes: HTMLElement[] = [
       mark,
       question(t("runners.flow.missingApp", { app: view.client.label })),
       install,
-      row(again, choose),
+      row(...secondary),
     ];
     if (view.client.stillMissing) nodes.push(element("p", "gs-flow__note", SETUP_COPY.stillNotFound));
     return nodes;
@@ -976,12 +983,14 @@ export function mountGameStreamSetup(
       choice.addEventListener("click", () => setup.selectClient(client.id));
       tiles.append(choice);
     }
-    const other = tile(t("runners.flow.other"), "plus", "choose-client", {
-      ghost: true,
-      disabled: view.client.busy,
-    });
-    other.addEventListener("click", () => void setup.chooseClientByHand());
-    tiles.append(other);
+    if (canPickClient()) {
+      const other = tile(t("runners.flow.other"), "plus", "choose-client", {
+        ghost: true,
+        disabled: view.client.busy,
+      });
+      other.addEventListener("click", () => void setup.chooseClientByHand());
+      tiles.append(other);
+    }
     const done = action(t("runners.setup.done"), "done-editing", "primary");
     done.addEventListener("click", () => setup.stopEditing());
     return [question(t("runners.flow.whichApp")), tiles, done];
@@ -1103,7 +1112,7 @@ export function mountGameStreamSetup(
     );
     start.addEventListener("click", () => void setup.startPairing());
     nodes.push(start);
-    if (pairing.phase === "clientMissing") {
+    if (pairing.phase === "clientMissing" && canPickClient()) {
       const choose = action(t("runners.setup.chooseApp"), "choose-client");
       choose.addEventListener("click", () => void setup.chooseClientByHand());
       nodes.push(row(choose));
