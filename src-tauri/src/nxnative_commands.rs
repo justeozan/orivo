@@ -1021,11 +1021,22 @@ pub fn watch_console_start(
     app: AppHandle,
     game_id: String,
     mut child: std::process::Child,
+    spec: crate::game_session::GameTrackSpec,
     record: fn(&AppHandle, &str, std::time::Instant),
 ) {
     let started = std::time::Instant::now();
+    let owned_pid = child.id();
+    let initial = crate::game_session::snapshot_processes();
+    let (run_id, cancelled) = crate::game_session::register_managed_session(&game_id);
+    crate::game_session::announce_managed_running(&app, run_id, &game_id);
     thread::spawn(move || {
-        let launcher = child.id() as i32;
+        let mut matcher = crate::game_session::SessionMatcher::new(
+            spec,
+            &initial,
+            Some(owned_pid),
+            std::time::Duration::from_millis(2_500),
+        );
+        let launcher = owned_pid as i32;
         let mut shown = false;
         loop {
             if !matches!(child.try_wait(), Ok(None)) {
@@ -1047,8 +1058,22 @@ pub fn watch_console_start(
                 shown,
             },
         );
-        let _ = child.wait();
+        while matches!(child.try_wait(), Ok(None)) {
+            if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+                let _ = child.wait();
+                return;
+            }
+            let snapshot = crate::game_session::snapshot_processes();
+            matcher.poll(std::time::Instant::now(), true, false, &snapshot);
+            thread::sleep(std::time::Duration::from_millis(500));
+        }
+        crate::game_session::wait_for_remaining_processes(&mut matcher, &cancelled);
+        if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
         record(&app, &game_id, started);
+        let seconds = Some(started.elapsed().as_secs());
+        crate::game_session::complete_managed_session(&app, run_id, &game_id, seconds, true);
     });
 }
 

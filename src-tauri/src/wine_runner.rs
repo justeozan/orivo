@@ -910,9 +910,12 @@ impl PreparedWineLaunch {
             .map_err(|_| WineRunnerError::ProcessStart)
     }
 
-    #[cfg(test)]
-    fn executable(&self) -> &Path {
+    pub fn executable(&self) -> &Path {
         &self.executable
+    }
+
+    pub fn working_directory(&self) -> &Path {
+        &self.working_directory
     }
 }
 

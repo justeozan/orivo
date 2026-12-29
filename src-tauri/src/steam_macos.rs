@@ -162,6 +162,11 @@ pub fn record(app_id: u32) -> Option<SteamMacosInstallRecord> {
         .find(|entry| entry.app_id == app_id && game_dir_exists(entry))
 }
 
+pub fn game_dir(app_id: u32) -> Option<(PathBuf, String)> {
+    let entry = record(app_id)?;
+    Some((game_dir_for(&entry), entry.install_dir_name))
+}
+
 fn game_dir_for(entry: &SteamMacosInstallRecord) -> PathBuf {
     steam_client_dir(&entry.wine_prefix)
         .join("steamapps")

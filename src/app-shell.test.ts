@@ -13,6 +13,7 @@ import { NAV_STEP_EVENT } from "./spatial-nav";
 const tauri = vi.hoisted(() => ({
   invoke: vi.fn<(command: string, args?: Record<string, unknown>) => Promise<unknown>>(),
   detailOptions: null as GameDetailPageOptions | null,
+  listeners: new Map<string, Set<(event: { payload: unknown }) => void>>(),
 }));
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -20,7 +21,17 @@ vi.mock("@tauri-apps/api/core", () => ({
   convertFileSrc: (path: string) => path,
 }));
 vi.mock("@tauri-apps/api/event", () => ({
-  listen: () => Promise.resolve(() => {}),
+  listen: (event: string, handler: (event: { payload: unknown }) => void) => {
+    let handlers = tauri.listeners.get(event);
+    if (!handlers) {
+      handlers = new Set();
+      tauri.listeners.set(event, handlers);
+    }
+    handlers.add(handler);
+    return Promise.resolve(() => {
+      handlers?.delete(handler);
+    });
+  },
 }));
 vi.mock("@tauri-apps/api/app", () => ({
   getVersion: () => Promise.resolve("0.0.0-test"),
@@ -2883,6 +2894,7 @@ describe("starting a game from the shell", () => {
     backend.preferences = {};
     backend.features = undefined;
     (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
+    tauri.listeners.clear();
     tauri.invoke.mockReset();
     tauri.invoke.mockImplementation(async (command, args) => {
       switch (command) {
@@ -3004,6 +3016,37 @@ describe("starting a game from the shell", () => {
 
     // The launch carries on, and its answer arriving later reopens nothing.
     accept({ status: "Launching Alpha", handoff: "process" });
+    coverOrivo();
+    await settle();
+    expect(calls("step_aside_for_game")).toEqual([]);
+  });
+
+  it("tracks running state from game-session events and clears on exit", async () => {
+    mount();
+    await settle();
+
+    const emitSession = (payload: { gameId: string; state: string; seconds?: number }): void => {
+      for (const handler of tauri.listeners.get("game-session") ?? []) {
+        handler({ payload });
+      }
+    };
+    const feedback = (): HTMLElement => root.querySelector<HTMLElement>("#launch-feedback")!;
+
+    root.querySelector<HTMLButtonElement>("#play-button")!.click();
+    await settle();
+
+    emitSession({ gameId: alpha.id, state: "running" });
+    expect(feedback().hidden).toBe(false);
+    expect(feedback().textContent).toContain("Alpha is running");
+
+    const libraryCallsBeforeEnd = calls("get_library").length;
+    emitSession({ gameId: alpha.id, state: "ended", seconds: 42 });
+    await settle();
+
+    expect(feedback().hidden).toBe(true);
+    expect(splash().classList.contains("is-open")).toBe(false);
+    expect(calls("get_library").length).toBeGreaterThan(libraryCallsBeforeEnd);
+    // An ended game never hides Orivo even if visibility changes afterwards.
     coverOrivo();
     await settle();
     expect(calls("step_aside_for_game")).toEqual([]);
